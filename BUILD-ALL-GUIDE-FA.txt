@@ -51,6 +51,7 @@
    - VITE_API_BASE_URL: نشانی API سرور
    فایل کلید و رمزها را گم نکنید؛ برای به‌روزرسانی همان برنامه به همان کلید نیاز دارید.
    نسخهٔ APK از frontend\package.json خوانده می‌شود. با نسخهٔ 0.6.2 نتیجه چنین است: versionName=0.6.2 و versionCode=602. برای نسخهٔ تازه، مقدار version را در package.json بالا ببرید تا نصب روی نسخهٔ قبلی کار کند.
+   راهنمای کامل secretها و تبدیل کلید به base64 در docs\release-signing.md است.
    در GitHub Actions کار اختیاری «Android release APK (optional)» همین کار را انجام می‌دهد. برای فعال شدن آن این secretها را در مخزن بگذارید: ANDROID_KEYSTORE_BASE64 (فایل کلید به base64)، ANDROID_KEYSTORE_PASSWORD، ANDROID_KEY_ALIAS و ANDROID_KEY_PASSWORD. بدون این secretها کار فقط پیام می‌دهد و رد می‌شود.
 
 نکات مهم:
