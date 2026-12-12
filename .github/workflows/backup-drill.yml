@@ -1,0 +1,69 @@
+name: Backup restore drill
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  drill:
+    name: PostgreSQL backup and restore drill
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_DB: gomrok
+          POSTGRES_USER: gomrok
+          POSTGRES_PASSWORD: change-me
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U gomrok -d gomrok"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      POSTGRES_HOST: 127.0.0.1
+      POSTGRES_DB: gomrok
+      POSTGRES_USER: gomrok
+      POSTGRES_PASSWORD: change-me
+      BACKUP_ENCRYPTION_KEY: drill-test-key-please-change
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Seed the database and files
+        run: |
+          export PGPASSWORD="$POSTGRES_PASSWORD"
+          psql --host "$POSTGRES_HOST" --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" -v ON_ERROR_STOP=1 -c "CREATE TABLE drill (id integer, name text); INSERT INTO drill VALUES (1, 'before-backup');"
+          sudo mkdir -p /documents /exports /backups
+          sudo chown -R "$(id -u):$(id -g)" /documents /exports /backups
+          echo "document-content" > /documents/a.txt
+          echo "export-content" > /exports/b.txt
+
+      - name: Run the encrypted backup
+        run: |
+          sudo mkdir -p /backups
+          sudo chmod 777 /backups /documents /exports
+          sh deployment/backup/backup_once.sh
+          ls -l /backups
+
+      - name: Break the data and files
+        run: |
+          export PGPASSWORD="$POSTGRES_PASSWORD"
+          psql --host "$POSTGRES_HOST" --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" -v ON_ERROR_STOP=1 -c "DROP TABLE drill;"
+          sudo rm -f /documents/a.txt /exports/b.txt
+
+      - name: Restore from the backup
+        run: |
+          stamp="$(ls /backups/database-*.sql.gz.enc | sed 's#.*/database-##; s#\.sql\.gz\.enc##' | head -1)"
+          echo "Restoring stamp: $stamp"
+          sh deployment/backup/restore_backup.sh "$stamp"
+
+      - name: Verify the restore
+        run: |
+          export PGPASSWORD="$POSTGRES_PASSWORD"
+          psql --host "$POSTGRES_HOST" --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" -v ON_ERROR_STOP=1 -c "SELECT * FROM drill;" | grep before-backup
+          test -f /documents/a.txt
+          test -f /exports/b.txt
+          echo "Backup restore drill passed."
