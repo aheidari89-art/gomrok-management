@@ -123,6 +123,16 @@ bash scripts/bump_version.sh 1.0.0    # نسخهٔ دقیق
 ```
 
 روی ویندوز: `scripts\bump_version.bat` با همان آرگومان‌ها. اسکریپت `versionCode` را هم چاپ می‌کند. بعد از اجرا فقط فایل‌های نسخه را commit کنید و APK را دوباره بسازید.
+
+هنگام بالا رفتن نسخه، CHANGELOG و مستندات را هم به‌روز کنید. مرحلهٔ «Check the docs when the version changes» در pull request ها اجرا می‌شود. اگر نسخهٔ `frontend/package.json` با شاخهٔ پایه فرق کند و یکی از فایل‌های زیر نسخهٔ تازه را نداشته باشد، اجرا قرمز می‌شود:
+
+`CHANGELOG.md`، `README.md`، `docs/testing.md`، `docs/api.md`، `docs/known_limitations.md`، `docs/user_guide.md` و `BUILD-ALL-GUIDE-FA.txt`.
+
+این بررسی را می‌توانید محلی هم اجرا کنید:
+
+```bash
+bash scripts/check_version_docs.sh main
+```
 - اگر یکی شکست بخورد، آن مرحله در تب Actions قرمز می‌شود و در پول‌ریکوئست به‌صورت بررسی ناموفق نشان داده می‌شود.
 
 این فایل باید در ریشهٔ همان مخزنی باشد که به GitHub فرستاده می‌شود. اگر مخزن از پوشهٔ بالاتر شروع می‌شود، مسیرهای `backend/` و `frontend/` را با پیشوند پوشهٔ پروژه به‌روز کنید.
