@@ -144,10 +144,16 @@ jobs:
         if: github.event_name == 'pull_request'
         run: |
           git fetch --no-tags --depth=1 origin "${GITHUB_BASE_REF}"
-          git show "origin/${GITHUB_BASE_REF}:openapi.json" > openapi.base.json
+          if git cat-file -e "origin/${GITHUB_BASE_REF}:openapi.json" 2>/dev/null; then
+            git show "origin/${GITHUB_BASE_REF}:openapi.json" > openapi.base.json
+            echo "BASE_EXISTS=true" >> "$GITHUB_ENV"
+          else
+            echo "No base spec on ${GITHUB_BASE_REF}; skipping the breaking check."
+            echo "BASE_EXISTS=false" >> "$GITHUB_ENV"
+          fi
 
       - name: Check for breaking API changes
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && env.BASE_EXISTS == 'true'
         uses: oasdiff/oasdiff-action/breaking@v0
         with:
           base: openapi.base.json
