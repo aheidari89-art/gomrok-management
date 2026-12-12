@@ -72,7 +72,7 @@ bash scripts/test_all.sh
 bash scripts/test_all.sh && (cd frontend && npm run build)
 ```
 
-همین دو مجموعه در GitHub Actions هم اجرا می‌شوند: فایل `.github/workflows/ci.yml` روی هر push و هر پول‌ریکوئست اجرا می‌شود و خطا را در همان پول‌ریکوئست نشان می‌دهد. بعد از تست فرانت‌اند، مرحلهٔ build (`tsc -b && vite build`) هم اجرا می‌شود تا خطای TypeScript و Vite پیش از merge دیده شود.
+همین دو مجموعه در GitHub Actions هم اجرا می‌شوند: فایل `.github/workflows/ci.yml` روی هر push و هر پول‌ریکوئست اجرا می‌شود و خطا را در همان پول‌ریکوئست نشان می‌دهد. بعد از تست فرانت‌اند، مرحلهٔ build (`tsc -b && vite build`) هم اجرا می‌شود تا خطای TypeScript و Vite پیش از merge دیده شود. یک کار اختیاری هم APK دیباگ اندروید را می‌سازد و به‌عنوان artifact نگه می‌دارد؛ شکست آن merge را نمی‌بندد، ولی در پول‌ریکوئست دیده می‌شود.
 
 ## نسخه تک‌کاربره (پیش‌فرض برنامه ویندوز)
 
