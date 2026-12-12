@@ -36,9 +36,10 @@ jobs:
         run: |
           export PGPASSWORD="$POSTGRES_PASSWORD"
           psql --host "$POSTGRES_HOST" --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" -v ON_ERROR_STOP=1 -c "CREATE TABLE drill (id integer, name text); INSERT INTO drill VALUES (1, 'before-backup');"
-          sudo mkdir -p /documents /exports
-          echo "document-content" | sudo tee /documents/a.txt >/dev/null
-          echo "export-content" | sudo tee /exports/b.txt >/dev/null
+          sudo mkdir -p /documents /exports /backups
+          sudo chown -R "$(id -u):$(id -g)" /documents /exports /backups
+          echo "document-content" > /documents/a.txt
+          echo "export-content" > /exports/b.txt
 
       - name: Run the encrypted backup
         run: |
