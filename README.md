@@ -1,5 +1,7 @@
 # سامانه جامع مدیریت عملیات گمرکی و ترخیص تریلی
 
+[![CI](https://github.com/aheidari89-art/gomrok-management/actions/workflows/ci.yml/badge.svg)](https://github.com/aheidari89-art/gomrok-management/actions/workflows/ci.yml)
+
 **نام فنی:** Gomrok Management System  
 **نسخه:** 0.6.2 (واریزی، حساب بانکی و صورتحساب بانکی)  
 **زبان رابط:** فارسی و راست‌چین  
