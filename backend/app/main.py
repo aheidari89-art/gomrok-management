@@ -4,11 +4,13 @@ from uuid import uuid4
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.base import BaseHTTPMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import select, text
 
 from app.api.router import router
 from app.core.config import settings
+from app.core.rate_limit import SlidingWindowLimiter
 
 import sentry_sdk
 from sentry_sdk.integrations.fastapi import FastApiIntegration
@@ -105,6 +107,32 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title=settings.app_name, version=settings.app_version,
               description="API سامانه جامع مدیریت عملیات گمرکی و ترخیص تریلی",
               docs_url="/docs", redoc_url="/redoc", lifespan=lifespan)
+
+_rate_limiter = SlidingWindowLimiter(settings.rate_limit_per_minute)
+
+
+class RateLimitMiddleware(BaseHTTPMiddleware):
+    """Reject a client IP that sends more than settings.rate_limit_per_minute requests in a minute.
+
+    /ready is not under /api, so container readiness probes are never limited.
+    """
+
+    async def dispatch(self, request, call_next):
+        if settings.rate_limit_per_minute > 0 and request.url.path.startswith("/api/"):
+            key = request.client.host if request.client else "unknown"
+            # The desktop app calls its own bundled service on loopback; a large offline
+            # sync must not throttle itself. Remote callers keep the limit.
+            if key in {"127.0.0.1", "::1"}:
+                return await call_next(request)
+            if not _rate_limiter.allow(key):
+                return JSONResponse(status_code=429, content={
+                    "detail": "تعداد درخواست‌ها بیش از حد مجاز است؛ کمی بعد دوباره تلاش کنید"},
+                    headers={"Retry-After": str(_rate_limiter.retry_after(key))})
+        return await call_next(request)
+
+
+# Added before CORS, so CORS stays the outer layer and a 429 still carries CORS headers.
+app.add_middleware(RateLimitMiddleware)
 app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origin_list,
                    allow_credentials=True, allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
                    allow_headers=["Authorization", "Content-Type", "If-Match", "X-Device-ID", "Idempotency-Key", "X-Local-Token"],

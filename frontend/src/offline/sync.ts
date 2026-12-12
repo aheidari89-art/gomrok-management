@@ -75,6 +75,12 @@ export async function syncPending(ownerUserId: string, onProgress?: (done: numbe
         // Network dropped: keep the item for the next run and stop; nothing later can succeed either.
         item.status = 'FAILED'; item.error = 'اتصال به سرور قطع شد'; await updateQueue(item); failed += 1; break;
       }
+      if (error.status === 429) {
+        // The server rate-limited this client. Keep the item and stop the run so later
+        // operations stay PENDING instead of failing one by one.
+        item.status = 'FAILED'; item.error = 'سرور درخواست‌های زیاد را موقتاً محدود کرد؛ کمی بعد دوباره تلاش کنید';
+        await updateQueue(item); failed += 1; break;
+      }
       item.status = error.status === 409 ? 'CONFLICT' : 'FAILED'; item.error = error.message || 'خطای همگام‌سازی';
       item.server_detail = error.body?.detail || null; await updateQueue(item); failed += 1;
       // Preserve ordering for dependants only: block the records this item touches.
