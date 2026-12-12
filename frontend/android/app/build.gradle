@@ -1,5 +1,12 @@
 apply plugin: 'com.android.application'
 
+// The APK version follows frontend/package.json. versionCode must grow with every
+// release, so the app can be installed over the previous build.
+def appPackage = new groovy.json.JsonSlurper().parseText(file("../../package.json").text)
+def appVersionParts = appPackage.version.tokenize('.').collect { it as int }
+def appVersionCode = appVersionParts[0] * 10000 + appVersionParts[1] * 100 + appVersionParts[2]
+def appVersionName = appPackage.version
+
 // The release build is signed only when these environment variables point to a
 // keystore. Without them Gradle produces an unsigned release APK, so a debug
 // build or a CI run never needs the signing key.
@@ -13,8 +20,8 @@ android {
         applicationId "ir.gomrok.management"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0"
+        versionCode appVersionCode
+        versionName appVersionName
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
