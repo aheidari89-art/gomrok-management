@@ -1,0 +1,108 @@
+import { getLocalDeviceId } from '../platform/device';
+const DESKTOP_ORIGIN = (window as unknown as { gomrokDesktop?: { backendOrigin?: string } }).gomrokDesktop?.backendOrigin;
+const DEFAULT_API_BASE = (DESKTOP_ORIGIN ? `${DESKTOP_ORIGIN}/api` : (import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000/api')).replace(/\/$/, '');
+const API_BASE_KEY = 'gm_api_base';
+/** Server address can be changed on the login screen, so the APK need not be rebuilt when the server is ready. */
+function normalizeApiBase(value: string): string {
+  let v = value.trim().replace(/\/+$/, '');
+  if (!v) return '';
+  if (!/^https?:\/\//i.test(v)) v = `http://${v}`;
+  if (!/\/api$/i.test(v)) v += '/api';
+  return v;
+}
+let API_BASE = (DESKTOP_ORIGIN ? '' : normalizeApiBase(localStorage.getItem(API_BASE_KEY) || '')) || DEFAULT_API_BASE;
+export function getApiBase() { return API_BASE; }
+export function setApiBase(value: string) {
+  const v = normalizeApiBase(value);
+  if (!v) return;
+  API_BASE = v; localStorage.setItem(API_BASE_KEY, v);
+}
+// SECURITY: login state lives in memory only. Nothing about the session is written to disk, so every time the
+// app is opened (or the window is reloaded) the user must enter the username and password again.
+let token = '';
+let refreshToken = '';
+let currentUser: any = null;
+let refreshInFlight: Promise<boolean> | null = null;
+let sessionExpiredHandler: (() => void) | null = null;
+// Remove anything an older version (<= 0.4.0) left behind, so a stale profile can never open the app.
+try { sessionStorage.removeItem('gm_token'); sessionStorage.removeItem('gm_refresh'); localStorage.removeItem('gm_user'); } catch { /* storage unavailable */ }
+
+// One device identity for API headers, transfer packages and diagnostics (see platform/device.ts).
+const deviceId = getLocalDeviceId;
+export function setTokens(access: string, refresh: string) { token = access; refreshToken = refresh; }
+export function setToken(value: string) { token = value; }
+/** The signed-in profile for this app run (memory only). */
+export function getSessionUser<T = any>(): T | null { return currentUser; }
+export function setSessionUser(user: any) { currentUser = user; }
+/** Called when the server rejects the session for good (refresh failed): the app returns to the login screen. */
+export function onSessionExpired(fn: (() => void) | null) { sessionExpiredHandler = fn; }
+export function hasToken() { return Boolean(token); }
+/** The Windows app talks to its own built-in service, so it can reach the server even without internet. */
+export function serverReachable() { return navigator.onLine || Boolean(DESKTOP_ORIGIN); }
+
+async function refreshAccessToken(): Promise<boolean> {
+  if (!refreshToken) return false;
+  if (refreshInFlight) return refreshInFlight;
+  refreshInFlight = (async () => {
+    try {
+      const response = await fetch(`${API_BASE}/auth/refresh`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Device-ID': deviceId() },
+        body: JSON.stringify({ refresh_token: refreshToken })
+      });
+      if (!response.ok) { setTokens('', ''); currentUser = null; sessionExpiredHandler?.(); return false; }
+      const data = await response.json(); setTokens(data.access_token, data.refresh_token);
+      if (data.user) currentUser = data.user;
+      return true;
+    } catch { return false; }
+  })();
+  try { return await refreshInFlight; } finally { refreshInFlight = null; }
+}
+
+async function request<T = any>(path: string, options: RequestInit = {}, allowRefresh = true): Promise<T> {
+  const headers = new Headers(options.headers || {});
+  headers.set('X-Device-ID', deviceId());
+  if (token) headers.set('Authorization', `Bearer ${token}`);
+  if (options.body && !(options.body instanceof FormData) && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
+  const response = await fetch(`${API_BASE}${path}`, { ...options, headers });
+  if (response.status === 401 && allowRefresh && !path.startsWith('/auth/refresh') && refreshToken) {
+    if (await refreshAccessToken()) return request<T>(path, options, false);
+  }
+  if (!response.ok) {
+    let body: any = null;
+    let message = `خطای سرور (${response.status})`;
+    try { body = await response.json(); message = typeof body.detail === 'string' ? body.detail : body.detail?.message || JSON.stringify(body.detail || body); } catch { /* no JSON body */ }
+    const error: any = new Error(message); error.status = response.status; error.body = body; throw error;
+  }
+  if (response.status === 204) return undefined as T;
+  const ct = response.headers.get('content-type') || '';
+  return (ct.includes('application/json') ? response.json() : response.blob()) as Promise<T>;
+}
+export async function api<T = any>(path: string, options: RequestInit = {}) { return request<T>(path, options); }
+export async function login(username: string, password: string) {
+  const result = await api<any>('/auth/login', { method: 'POST', body: JSON.stringify({ username, password }) });
+  setTokens(result.access_token, result.refresh_token);
+  currentUser = result.user;
+  return result.user;
+}
+export type AppMode = { edition: 'single' | 'multi'; single_user: boolean; auto_login: boolean; lock_enabled: boolean;
+  owner_username: string | null; owner_name: string | null; app_version: string };
+/** Which edition the server runs. Returns null when the server cannot be reached (the login form is shown then). */
+export async function fetchMode(): Promise<AppMode | null> {
+  try {
+    const response = await fetch(`${API_BASE}/mode`, { headers: { 'X-Device-ID': deviceId() } });
+    return response.ok ? await response.json() : null;
+  } catch { return null; }
+}
+/** Single-user edition: open the owner's session without a password (the desktop shell supplies its launch secret). */
+export async function localSignIn() {
+  const secret = (window as unknown as { gomrokDesktop?: { localToken?: string } }).gomrokDesktop?.localToken;
+  const result = await api<any>('/auth/local-session', { method: 'POST', headers: secret ? { 'X-Local-Token': secret } : {} });
+  setTokens(result.access_token, result.refresh_token);
+  currentUser = result.user;
+  return result.user;
+}
+export async function logout() {
+  try { if (token) await api('/auth/logout', { method: 'POST' }); } finally {
+    setTokens('', ''); currentUser = null;
+  }
+}

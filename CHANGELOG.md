@@ -1,0 +1,130 @@
+## 0.6.2
+- New `receipts` table: money received for a trailer case, with rial and dollar amounts, receipt type, bank account, date/time, description and creator (migration 0009).
+- New `banks` and `bank_lines` tables: bank accounts with all 14 accounting fields, and statement lines with debit/credit and reason (migration 0010).
+- Expenses and receipts accept `amount_usd` and `exchange_rate`. When the dollar amount is empty, it is computed as rial / rate.
+- Expenses accept `bank_account`; trailer cases accept `cargo_type`.
+- API: create, edit, delete, list, and idempotent retry by `client_uuid` for receipts; CRUD for banks and bank lines.
+- The accounting export now fills `Receipts`, `Banks` and `BankLines`, writes cargo type, dollar amount and bank account, and computes `receipts_total` and `net_amount` in `Summary` from real receipts.
+- GitHub Actions workflow `.github/workflows/ci.yml` runs the backend pytest suite, the frontend Vitest suite and the frontend build (`tsc -b && vite build`) on every push and pull request.
+- Frontend tests with Vitest and Testing Library cover the receipt create and edit forms (rial, dollar, exchange rate, bank account, description). `scripts/test_all.sh` (or `scripts/test_all.bat`) runs them together with the backend pytest suite.
+
+## 0.6.1
+- Single-user edition no longer synchronises anything: the screens save straight to the dedicated database and read it back after every change (no device copy, no sync queue, no conflicts). The sync page, queue badge and sync button are gone from this edition; the multi-user/Android builds keep their offline queue.
+- The case list loads every unfinished trailer plus the 1500 most recent finished ones (the old 500-trailer cut-off no longer applies to the single-user edition).
+- Editing an expense uses an inline editor; `window.prompt()` is not available in Electron, so the old dialog never opened on the Windows app.
+- Unsent items left in an earlier device queue are reported once instead of being ignored silently.
+
+## 0.6.0
+- Single-user edition (now the default for the Windows desktop app): one person uses every feature with their own dedicated database `<userData>/single/gomrok-single.sqlite3` (documents, exports and logs live in the same folder). `GOMROK_EDITION=multi` starts the earlier multi-user desktop layout.
+- The owner (the bootstrap ADMIN) is signed in automatically through `POST /api/auth/local-session` (loopback only, needs the per-launch secret the desktop shell shares with the page). Optional app lock (`PUT /api/single-user/lock`) turns automatic sign-in off; it needs a changed password.
+- Steps that needed a second person are collapsed: the owner builds accounting batches into their own inbox (recipient = owner) and deletes a trailer directly with a reason (`POST /api/cases/{id}/delete-now`, still recorded as an approved deletion request + audit entry). User management, phone-transfer and phone-import screens are hidden; `/api/users` answers 409.
+- First start on a PC that used the multi-user desktop app copies (never moves) its database, documents and exports into the single-user folder.
+- Only one window can run at a time (single-instance lock). SQLite connections wait up to 8 s on a lock.
+- Tests: `backend/tests/test_single_user.py`, `scripts/legacy_import.test.cjs`.
+
+## 0.5.0
+- Accounting inbox: each batch is sent to one chosen accountant with tags and a note; accountants see only their own inbox, filterable by tag.
+- Senders choose which ready trailers go into a batch.
+- Trailer deletion: accountant requests it with a reason, admin approves or rejects; approval removes the trailer, its expenses and documents (recorded in the audit log).
+- Migration 0008 (desktop databases are upgraded automatically on start).
+
+# تغییرات
+
+## 0.4.0
+- هر پرونده تریلی فقط دکمه‌های مجاز برای نقش کاربر و وضعیت پرونده را نشان می‌دهد و «مرحله بعد» را می‌گوید (ثبت‌کننده ← کاربر محوطه ← حسابداری).
+- تنظیمات پشتیبان‌گیری: پشتیبان خودکار با فاصله زمانی، پوشه ذخیره، تعداد نسخه‌های نگه‌داشته و گزینه شامل‌کردن اسناد؛ دکمه پشتیبان فوری در پوشه.
+- نمایش خطاها: پیام خطای قابل فهم بالای صفحه، کد پیگیری برای خطاهای سرور، و بخش «گزارش خطاهای برنامه» برای مدیر.
+
+## 0.3.9
+- رفع مشکل دکمه «شروع عملیات» در پرونده‌های تریلی: پرونده‌های ذخیره‌شده روی دستگاه ابتدا به سرور ارسال می‌شوند و نسخه به‌روز پرونده پیش از تغییر وضعیت از سرور خوانده می‌شود.
+
+## 0.3.8
+- Fix: accounting package button on Windows. Time-zone data is now bundled (--collect-all tzdata) and the server falls back to UTC+03:30 if it is missing, instead of failing with a server error.
+- Windows app saves generated files to Downloads\Gomrok and opens the folder; save failures show an error.
+- Clearer error message when building the accounting package fails.
+
+## 0.3.7
+- مدیر سیستم: ایجاد کاربر، تعیین و تغییر رمز، تعیین نقش؛ هر کاربر شناسه یکتای قابل‌نمایش دارد (U-0001) و با رمز خودش وارد می‌شود. بخش «حساب من» برای تغییر رمز توسط خود کاربر اضافه شد.
+- کنترل نمایش بخش‌ها/افزونه‌ها: مدیر هر بخش منو را برای همه خاموش می‌کند، فقط برای کاربران انتخاب‌شده نمایش می‌دهد یا برای هر کاربر بخش‌های مجاز را تعیین می‌کند (مهاجرت 0007، جدول app_settings).
+- پلاک: ورود پلاک ایرانی در کادرهای جدا (۲ رقم، حرف فارسی از فهرست، ۳ رقم، کد ایران) و پلاک ترانزیت/خارجی با حروف لاتین؛ نمایش پلاک چپ‌به‌راست ثابت و دیگر ترتیب آن به‌هم نمی‌ریزد.
+- تصاویر پیش از ذخیره به اندازه استاندارد (حداکثر ۱۶۰۰ پیکسل، JPEG) کوچک می‌شوند تا فضای سیستم پر نشود.
+- هشدار ثبت هزینه تکراری برای همان تریلی؛ پس از تأیید کاربر ثبت ادامه می‌یابد.
+- ریز هزینه‌های تریلی انتخاب‌شده زیر فرم ثبت هزینه نمایش داده می‌شود؛ پرونده فعال با پلاک استاندارد نمایش داده می‌شود.
+- گزارش‌های Excel و بسته حسابداری: تاریخ شمسی و ساعت در ستون‌های جدا.
+- نام فایل‌های بارگذاری‌شده، پشتیبان، گزارش و بسته حسابداری شامل تاریخ و ساعت شمسی است (مثلاً 14050908-065600).
+- پشتیبان‌گیری کامل از داخل برنامه (مدیر): همه جدول‌ها + اسناد در یک ZIP.
+- ثبت ورود، ورود ناموفق، خروج، تغییر رمز و تغییرات سیستم در گزارش رویدادها؛ نمایش آن برای مدیر.
+- رفع خطای نسخه ویندوز: دکمه «ساخت بسته Excel + ZIP» در ارسال حسابداری و سایر عملیات سرور بدون اینترنت غیرفعال می‌ماند؛ نسخه ویندوز به سرویس داخلی خودش وصل است و اکنون بدون اینترنت هم کار می‌کند.
+
+## 0.3.6
+- همه اعداد و مبالغ در برنامه سه‌رقم‌سه‌رقم با کاما جدا می‌شوند (مثلاً ۱,۵۰۰,۰۰۰ ریال)؛ کادر ورود مبلغ هنگام تایپ کاما می‌گذارد و ستون‌های مبلغ در خروجی Excel قالب `#,##0` دارند.
+- Docker: مسیرهای `backend/Dockerfile` با context ریشه اصلاح شد؛ پوشه‌های exports، logs و config با مالکیت appuser ساخته می‌شوند؛ `ai-settings.json` و `backend.log` روی volume هستند و API خودش گزارش سرویس را می‌نویسد.
+- فایل `.env.example` اضافه شد و همه دستورهای Compose با `--env-file .env` اجرا می‌شوند.
+- `PATCH /cases` با `tractor_plate` یا `entry_at` برابر null اکنون ۴۲۲ می‌دهد نه ۵۰۰؛ حداکثر طول همه فیلدهای ورودی با ستون‌های دیتابیس همسان شد.
+- یک سند (رسید مشترک) می‌تواند به چند هزینه یک پرونده وصل شود (مهاجرت 0006)؛ دیگر پرونده‌ای به‌خاطر آن در «آماده حسابداری» گیر نمی‌کند.
+- صف همگام‌سازی: یک تعارض فقط عملیات وابسته به همان پرونده/هزینه را نگه می‌دارد؛ برای همه انواع تعارض «بررسی با سرور» و «کنار گذاشتن» وجود دارد؛ هزینه پرونده بسته پیام راه‌حل روشن می‌دهد.
+- سند آپلودشده بلافاصله در فهرست مدارک پرونده می‌ماند (truck_case_id)؛ کلید Idempotency خروجی حسابداری تا موفقیت حفظ می‌شود.
+- `X-Device-ID` در `audit_logs.device_id` ثبت می‌شود؛ CORS سرآیندهای خروجی را expose می‌کند.
+- رابط کاربری: ویرایش و غیرفعال‌سازی دسته هزینه، اصلاح و حذف هزینه، دکمه‌های بازگشت وضعیت پرونده.
+- نسخه دسکتاپ تریگرهای append-only جدول audit_logs و تغییر قید اسناد را هم اعمال می‌کند.
+- تست‌ها دیگر فایل ZIP در `backend/var/exports` نمی‌سازند و ZIPهای قبلی حذف شدند.
+- اصلاحات جزئی: پارسر مبلغ فاصله را می‌پذیرد، بازه گزارش تا ۲۳:۵۹:۵۹ روز آخر است، مقایسه environment حساس به حروف نیست، کد مرده حذف شد، شناسه دستگاه یکسان شد، مسیرهای Service Worker و manifest نسبی شدند و در Electron ثبت نمی‌شود، ورود بسته انتقال entry_at و نام دسته را حفظ می‌کند، ایندکس تکراری idempotency_key حذف شد، اسکریپت‌های اندروید یکسان شدند، tzdata صریح اضافه شد، نسخه‌ها و مستندات به 0.3.6 همسان شدند.
+
+## 0.3.4
+- گزارش شکست ساخت ویندوز و اندروید اکنون مرحله ناموفق، کد خروج، راهکار پیشنهادی متناسب با خطا، آخرین خطوط لاگ و مسیر فایل‌ها را در `build-logs` نشان می‌دهد.
+- ساخت کاملاً جداگانه با `build_windows_only.bat` و `build_android_only.bat` اضافه شد؛ ساخت ویندوز JDK/SDK و ساخت اندروید Python را بررسی نمی‌کند. نام قبلی `build_apk_only.bat` هم حفظ شده است.
+- مراحل اصلی PyInstaller، بسته‌بندی Electron، Capacitor و Gradle در لاگ علامت‌گذاری شدند تا مرحله دقیق شکست قابل تشخیص باشد.
+- رفع خطای پایانی ساخت ویندوز: بررسی خروجی دیگر به نام نسخه 0.3.2 وابسته نیست و فایل نسخه‌دار `Gomrok-Management-0.3.4-Setup.exe` را می‌پذیرد؛ خروجی خالی یا چند فایل نصب مبهم نیز رد می‌شود.
+- رفع صفحه سفید نسخه ویندوز: مسیر فایل‌های برنامه نسبی شد و نسخه دسکتاپ مستقیماً به سرویس داخلی خودش وصل می‌شود.
+- بخش «عیب‌یابی» برای مدیر: بررسی فایل و اجرای سرویس داخلی، اتصال، دیتابیس و پوشه‌ها همراه با راهکار؛ «عیب‌یابی اتصال» در صفحه ورود.
+- تحلیل هوشمند گزارش خطای سرویس با هوش مصنوعی (نیازمند اینترنت و کلید سرویس).
+- اگر سرویس داخلی اجرا نشود، برنامه دیگر بسته نمی‌شود تا عیب‌یابی قابل مشاهده باشد. ورود در نسخه ویندوز بدون اینترنت هم ممکن است.
+- نام کاربری و رمز اولیه مدیر در همه حالت‌ها `admin` / `admin` شد.
+
+## اصلاح مسیر سرویس نسخه ویندوز — ۲۰۲۶/۱۱/۲۸
+- PyInstaller قبلاً خروجی را در `dist/gomrok-backend` می‌ساخت، اما نصب‌کننده از `backend/dist/gomrok-backend` کپی می‌کرد؛ مسیرهای dist، build و spec اکنون صریح تنظیم شده‌اند.
+- وجود فایل `gomrok-backend.exe` و پوشه runtime پیش از ساخت نصب‌کننده و پس از بسته‌بندی بررسی می‌شود؛ خروجی‌های قدیمی نصب‌کننده نیز پاک می‌شوند.
+- آزمون‌های مستقل برای کنترل بسته سرویس اضافه شد؛ ساخت و نصب واقعی ویندوز در محیط فعلی قابل آزمایش نیست.
+
+## 0.3.3
+- رفع خطای دکمه «همگام‌سازی»: قبلاً رویداد کلیک به‌جای شناسه کاربر ارسال می‌شد و هیچ عملیاتی از صف ارسال نمی‌شد.
+- رفع خطاهای TypeScript که اجرای `npm run build` را متوقف می‌کرد (شمارش صف و ذخیره بسته انتقال).
+- Service Worker دیگر پاسخ‌های خطا (404/500) را در cache ذخیره نمی‌کند.
+- Build واقعی فرانت‌اند (tsc + vite) و ۲۴ تست بک‌اند با موفقیت اجرا شدند.
+- حذف فایل‌های آزمایشی var/exports از بسته.
+
+
+## 0.3.2 — اصلاح اسکریپت‌های ساخت APK/EXE
+- رفع علت توقف بی‌صدای ساخت: فراخوانی `npm` (که فایل `npm.cmd` است) بدون `call` باعث می‌شد اجرای BAT بعد از `npm --version` متوقف شود.
+- رفع خطای TypeScript در `npm run build` (نبود تعریف `vite/client` برای `import.meta.env`) با افزودن `src/vite-env.d.ts`.
+- خاموش‌کردن delayed expansion در اسکریپت‌های فرزند؛ علامت `!` در دستور PowerShell هنگام اجرا از BAT اصلی حذف می‌شد.
+- انتقال تنظیم cleartext مانیفست به `scripts/configure_android.ps1`؛ برای نشانی HTTPS مقدار cleartext خاموش می‌ماند.
+- ساخت وب (`npm run build`) پیش از `cap add android`، و خاموش‌کردن telemetry تعاملی Capacitor.
+- بررسی مسیر پروژه (حروف غیرانگلیسی در مسیر ممنوع)، بررسی JAVA_HOME، اعتبارسنجی نشانی API و پذیرش خودکار لایسنس SDK.
+- ساخت EXE و APK مستقل شدند؛ گزینه `build_apk_only.bat` برای ساخت فقط APK اضافه شد. پایان‌های خط BAT به CRLF اصلاح شد.
+
+## 0.3.1 - گردش کار بررسی و تأیید بسته گوشی
+- افزودن صفحه «ارسال اطلاعات روزانه» در کلاینت؛ بسته شامل پرونده‌های محلی جدید/ارسال‌نشده و وابستگی‌های آن‌ها است.
+- افزودن صفحه رایانه برای Import غیرمخرب و پیش‌نمایش پرونده‌ها و اسناد.
+- افزودن بررسی/اصلاح فیلدهای پرونده، راننده، صاحب بار و هزینه پیش از تأیید.
+- افزودن تأیید تکی، تأیید گروهی، رد پرونده و تلاش مجدد برای عملیات ناقص.
+- افزودن endpointهای اصلاح راننده و صاحب بار همراه ثبت Audit Log.
+- رمزگذاری بسته انتقال با AES-256-GCM و PBKDF2-SHA256؛ رد رمز اشتباه و فایل دستکاری‌شده.
+- افزودن IndexedDB store مستقل برای پرونده‌های واردشده و ارتقای schema به نسخه 2.
+- جلوگیری از همگام‌سازی خودکار روزانه در Android؛ گوشی تا زمان ساخت بسته داده‌ها را محلی نگه می‌دارد.
+- تصریح شد ارسال مستقیم Wi-Fi/اینترنت و رمزگذاری سرتاسری بسته هنوز در این نسخه تکمیل نشده‌اند.
+
+## 0.3.2 — تکمیل ساختار بسته‌بندی
+- افزودن نقطه ورود سرویس API دسکتاپ برای بسته‌بندی PyInstaller.
+- اجرای خودکار API محلی همراه Electron، تولید کلید JWT اختصاصی نصب و ذخیره داده‌ها در AppData.
+- اصلاح اسکریپت ساخت EXE برای bundle کردن backend و اصلاح build env اندروید.
+- مستندسازی پیش‌نیازها، مسیر خروجی و مرزهای آزمون واقعی.
+
+## 0.3.2 - Build automation refinement
+- Added stricter combined Windows/Android build preflight and artifact checks.
+- Added PyInstaller hidden-import/submodule collection for the dynamically loaded FastAPI application.
+- Added Android manifest cleartext configuration for explicitly trusted LAN HTTP deployments; HTTPS remains recommended.
+- Added Persian build guide and explicit distinction between compilation and real-device testing.
+
+## 0.3.5
+- Windows app: older installs get the admin password reset to `admin` once on first launch after updating; later password changes are kept.

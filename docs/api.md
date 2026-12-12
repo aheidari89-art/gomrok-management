@@ -1,0 +1,157 @@
+# راهنمای API نسخه 0.6.2
+
+OpenAPI هنگام اجرا در `/openapi.json` و Swagger در `/docs` در دسترس است. تمام endpointهای برنامه زیر پیشوند `/api` هستند.
+
+## احراز هویت و نشست
+
+| روش | مسیر | توضیح |
+|---|---|---|
+| POST | `/api/auth/login` | نام کاربری و رمز؛ access token و refresh token صادر می‌کند |
+| POST | `/api/auth/refresh` | refresh token را چرخانده و access/refresh جدید می‌دهد |
+| GET | `/api/auth/me` | اطلاعات کاربر جاری |
+| GET | `/api/auth/sessions` | نشست‌های جاری کاربر؛ مدیر سیستم همه نشست‌ها را می‌بیند |
+| DELETE | `/api/auth/sessions/{session_id}` | لغو نشست؛ مدیر می‌تواند نشست کاربر دیگر را هم لغو کند |
+| POST | `/api/auth/logout` | لغو نشست جاری |
+
+رمز عبور Argon2 hash می‌شود. Refresh token خام در دیتابیس ذخیره نمی‌شود؛ فقط SHA-256 آن ثبت می‌شود. access token کوتاه‌عمر و وابسته به نشست revocable است. پس از ۸ تلاش ناموفق ورود، کلید ترکیبی نام کاربری/IP به مدت ۱۵ دقیقه قفل می‌شود.
+
+## نقش‌ها
+
+- `ADMIN`: تنظیمات، مدیریت کاربر، دسترسی مدیریتی، تأیید و ارسال حسابداری.
+- `OPERATIONS_MANAGER`: عملیات، تأیید پرونده و ایجاد بسته حسابداری.
+- `RECORDER`: ثبت اطلاعات پایه، پرونده، هزینه و سند در محدوده پرونده مجاز.
+- `ACCOUNTING`: مشاهده پرونده‌های آماده/ارسال‌شده/بسته‌شده، دانلود بسته و تأیید دریافت؛ مجوز نوشتن عملیات ندارد.
+
+کنترل نقش در بک‌اند اعمال می‌شود؛ مخفی بودن دکمه به‌تنهایی امنیت نیست.
+
+## اطلاعات پایه و پرونده
+
+| روش | مسیر | مجوز نوشتن |
+|---|---|---|
+| GET/POST | `/api/drivers` | POST: مدیر/مدیر عملیات/ثبت‌کننده |
+| GET/POST | `/api/owners` | POST: مدیر/مدیر عملیات/ثبت‌کننده |
+| GET | `/api/categories` | کاربر احراز هویت‌شده |
+| POST/PATCH | `/api/categories`, `/api/categories/{id}` | مدیر سیستم |
+| POST | `/api/cases` | مدیر/مدیر عملیات/ثبت‌کننده |
+| GET | `/api/cases` | داده متناسب با نقش و مالکیت |
+| GET/PATCH | `/api/cases/{id}` | اصلاح در محدوده دسترسی و version |
+| POST | `/api/cases/{id}/status` | مدیر/مدیر عملیات |
+
+برای راننده، صاحب بار و پرونده، کلاینت می‌تواند UUID خودش را ارسال کند تا retry آفلاین idempotent باشد. همان UUID با payload متفاوت پاسخ 409 می‌دهد.
+
+## هزینه‌ها و مدارک
+
+| روش | مسیر | توضیح |
+|---|---|---|
+| POST | `/api/expenses` | هزینه با `client_uuid` و هش payload |
+| GET | `/api/cases/{id}/expenses` | ریز هزینه پرونده |
+| PATCH/DELETE | `/api/expenses/{id}` | اصلاح نسخه‌دار / حذف نرم audit شده |
+| POST | `/api/cases/{id}/attachments` | multipart با `file` و اختیاری `expense_id` |
+| GET | `/api/attachments/{id}` | دانلود احراز هویت‌شده |
+
+مبالغ عدد صحیح نامنفی و ریال‌اند. مبلغ ثابت غیرقابل‌ویرایش توسط سرور کنترل می‌شود. اگر همان `client_uuid` با payload متفاوت ارسال شود 409 برمی‌گردد. فایل‌های JPG/JPEG/PNG/PDF با سقف پیش‌فرض ۱۵ MiB قابل قبول‌اند. signature ابتدایی و checksum بررسی می‌شوند؛ آنتی‌ویروس نصب نشده است.
+
+## همگام‌سازی و گزارش‌ها
+
+- `GET /api/sync/bootstrap`: دریافت داده اولیه متناسب با نقش.
+- `GET /api/dashboard`
+- `GET /api/reports/expense-summary?group_by=category|owner|type|user`
+- `GET /api/reports/incomplete-documents`
+- `GET /api/reports/export.xlsx?report_type=cases|expenses`
+
+تاریخ‌های ورودی API ISO-8601 با timezone هستند. UI تاریخ شمسی را به تاریخ استاندارد تبدیل می‌کند.
+
+## حسابداری
+
+| روش | مسیر | دسترسی |
+|---|---|---|
+| POST | `/api/accounting/export` | مدیر/مدیر عملیات |
+| GET | `/api/accounting/batches` | مدیر/مدیر عملیات/حسابداری |
+| GET | `/api/accounting/batches/{id}` | مدیر/مدیر عملیات/حسابداری |
+| GET | `/api/accounting/batches/{id}/download` | مدیر/مدیر عملیات/حسابداری |
+| POST | `/api/accounting/batches/{id}/acknowledge` | مدیر/حسابداری |
+
+برای ایجاد بسته، body آرایه شناسه پرونده‌ها و هدر `Idempotency-Key` اختیاری است. مقدار کلید باید ۸ تا ۱۰۰ نویسه از مجموعه حروف/عدد/نقطه/خط تیره/underscore/colon باشد. در مرورگر، هدر مذکور در CORS مجاز شده است. روی PostgreSQL، درخواست‌های هم‌زمان دارای یک کلید با advisory lock سریال می‌شوند تا درخواست دوم بسته اول را replay کند. اگر کلید تکراری برای همان مجموعه پرونده‌ها ارسال شود، همان آرشیو ذخیره‌شده برگردانده می‌شود؛ استفاده از همان کلید برای پرونده‌های دیگر پاسخ 409 دارد. هر بسته حداکثر ۲۰۰ پرونده می‌پذیرد.
+
+ZIP دارای `Accounting.xlsx` با نه برگه، پوشه `Documents` و `manifest.json` است. شناسه‌ها در شیت‌ها برای حفظ رابطه‌ها باقی می‌مانند. فایل آرشیو روی volume سرور ثبت می‌شود و SHA-256 در رکورد بسته نگهداری می‌شود. API اتصال واقعی به برنامه حسابداری دیگری را ادعا نمی‌کند.
+
+## واریزی، حساب بانکی و صورتحساب
+
+| روش | مسیر | دسترسی |
+|---|---|---|
+| POST | `/api/receipts` | مدیر/مدیر عملیات/ثبت‌کننده |
+| PATCH/DELETE | `/api/receipts/{receipt_id}` | سازنده یا نقش‌های مدیریتی |
+| GET | `/api/cases/{case_id}/receipts` | کاربر با دسترسی به همان پرونده |
+| GET | `/api/banks` | کاربر احراز هویت‌شده |
+| POST/PATCH | `/api/banks`, `/api/banks/{bank_id}` | مدیر/مدیر عملیات |
+| GET | `/api/bank-lines?bank_account=` | کاربر احراز هویت‌شده |
+| POST/PATCH/DELETE | `/api/bank-lines`, `/api/bank-lines/{line_id}` | مدیر/مدیر عملیات |
+
+واریزی مبلغ ریال، مبلغ دلار و نرخ ارز دارد. اگر مبلغ دلار ارسال نشود از نرخ ارز محاسبه می‌شود. `client_uuid` تکراری با payload یکسان پاسخ همان واریزی را برمی‌گرداند و با payload متفاوت پاسخ 409 می‌دهد. عنوان حساب بانکی یکتا است. هر ردیف صورتحساب باید مبلغ برداشت یا واریز مثبت داشته باشد.
+
+## حسابرسی
+
+`GET /api/audit-logs` برای مدیر سیستم و مدیر عملیات است. فیلتر `entity_type` و `entity_id` دارد. API مسیر update/delete ندارد و Migration triggerهای دیتابیس نیز تغییر و حذف مستقیم ردیف‌های Audit را رد می‌کند.
+
+## فهرست کامل مسیرها (تولیدشده از کد، نسخه 0.6.2)
+
+| متد | مسیر |
+|---|---|
+| GET | `/api/health` |
+| POST | `/api/auth/login` |
+| POST | `/api/auth/refresh` |
+| GET | `/api/auth/me` |
+| GET | `/api/auth/sessions` |
+| DELETE | `/api/auth/sessions/{session_id}` |
+| POST | `/api/auth/logout` |
+| GET | `/api/users` |
+| POST | `/api/users` |
+| PATCH | `/api/users/{user_id}` |
+| GET | `/api/drivers` |
+| POST | `/api/drivers` |
+| PATCH | `/api/drivers/{driver_id}` |
+| GET | `/api/owners` |
+| POST | `/api/owners` |
+| PATCH | `/api/owners/{owner_id}` |
+| GET | `/api/categories` |
+| POST | `/api/categories` |
+| PATCH | `/api/categories/{category_id}` |
+| POST | `/api/cases` |
+| GET | `/api/cases` |
+| GET | `/api/cases/{case_id}` |
+| PATCH | `/api/cases/{case_id}` |
+| POST | `/api/cases/{case_id}/status` |
+| POST | `/api/expenses` |
+| PATCH | `/api/expenses/{expense_id}` |
+| DELETE | `/api/expenses/{expense_id}` |
+| GET | `/api/cases/{case_id}/expenses` |
+| GET | `/api/cases/{case_id}/receipts` |
+| POST | `/api/receipts` |
+| PATCH | `/api/receipts/{receipt_id}` |
+| DELETE | `/api/receipts/{receipt_id}` |
+| GET | `/api/banks` |
+| POST | `/api/banks` |
+| PATCH | `/api/banks/{bank_id}` |
+| GET | `/api/bank-lines` |
+| POST | `/api/bank-lines` |
+| PATCH | `/api/bank-lines/{line_id}` |
+| DELETE | `/api/bank-lines/{line_id}` |
+| POST | `/api/cases/{case_id}/attachments` |
+| GET | `/api/attachments/{attachment_id}` |
+| GET | `/api/sync/bootstrap` |
+| GET | `/api/dashboard` |
+| GET | `/api/reports/expense-summary` |
+| GET | `/api/reports/incomplete-documents` |
+| GET | `/api/reports/export.xlsx` |
+| GET | `/api/accounting/batches` |
+| POST | `/api/accounting/export` |
+| GET | `/api/accounting/batches/{batch_id}` |
+| GET | `/api/accounting/batches/{batch_id}/download` |
+| POST | `/api/accounting/batches/{batch_id}/acknowledge` |
+| GET | `/api/audit-logs` |
+| GET | `/api/admin/diagnostics` |
+| GET | `/api/admin/service-log` |
+| POST | `/api/admin/ai-settings` |
+| POST | `/api/admin/ai-diagnose` |
+| GET | `/` |
+| GET | `/ready` |

@@ -1,0 +1,1 @@
+"""Gomrok Management System backend."""

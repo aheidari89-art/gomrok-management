@@ -1,0 +1,102 @@
+# Run from the repository root so the root .env is used:
+#   docker compose --env-file .env -f deployment/docker-compose.yml up -d --build
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-gomrok}
+      POSTGRES_USER: ${POSTGRES_USER:-gomrok}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-gomrok} -d ${POSTGRES_DB:-gomrok}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks: [internal]
+
+  api:
+    build:
+      context: ../
+      dockerfile: backend/Dockerfile
+    restart: unless-stopped
+    environment:
+      ENVIRONMENT: production
+      APP_TIME_ZONE: ${APP_TIME_ZONE:-Asia/Tehran}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-gomrok}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-gomrok}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?Set JWT_SECRET_KEY in .env}
+      BOOTSTRAP_ADMIN_USERNAME: ${BOOTSTRAP_ADMIN_USERNAME:-admin}
+      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-admin}
+      BOOTSTRAP_ADMIN_NAME: ${BOOTSTRAP_ADMIN_NAME:-مدیر سامانه}
+      UPLOAD_DIR: /app/var/documents
+      EXPORT_DIR: /app/var/exports
+      MAX_UPLOAD_BYTES: 15728640
+      SERVICE_LOG_FILE: /app/var/logs/backend.log
+      SERVICE_LOG_TO_FILE: "true"
+      AI_SETTINGS_FILE: /app/var/config/ai-settings.json
+      CORS_ORIGINS: ${CORS_ORIGINS:-https://localhost}
+    volumes:
+      - documents:/app/var/documents
+      - exports:/app/var/exports
+      - api_logs:/app/var/logs
+      - api_config:/app/var/config
+    command: ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips='*'"]
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready')"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+    networks: [internal]
+
+  web:
+    build:
+      context: ../
+      dockerfile: deployment/Dockerfile.frontend
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./certs:/etc/nginx/certs:ro
+      - ./certbot-www:/var/www/certbot:ro
+    depends_on: [api]
+    networks: [internal]
+
+  backup:
+    build:
+      context: ../
+      dockerfile: deployment/Dockerfile.backup
+    restart: unless-stopped
+    environment:
+      POSTGRES_HOST: db
+      POSTGRES_DB: ${POSTGRES_DB:-gomrok}
+      POSTGRES_USER: ${POSTGRES_USER:-gomrok}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      BACKUP_ENCRYPTION_KEY: ${BACKUP_ENCRYPTION_KEY:?Set BACKUP_ENCRYPTION_KEY in .env}
+      RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
+    volumes:
+      - documents:/documents
+      - exports:/exports
+      - ./backups:/backups
+    depends_on:
+      db:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    networks: [internal]
+
+volumes:
+  postgres_data:
+  documents:
+  exports:
+  api_logs:
+  api_config:
+
+networks:
+  internal:
+    driver: bridge

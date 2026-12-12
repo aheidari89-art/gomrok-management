@@ -1,0 +1,7 @@
+FROM alpine:3.20
+RUN apk add --no-cache postgresql-client openssl tar gzip coreutils
+COPY deployment/backup/backup_once.sh /usr/local/bin/backup_once.sh
+COPY deployment/backup/backup_loop.sh /usr/local/bin/backup_loop.sh
+COPY deployment/backup/restore_backup.sh /usr/local/bin/restore_backup.sh
+RUN chmod +x /usr/local/bin/backup_once.sh /usr/local/bin/backup_loop.sh /usr/local/bin/restore_backup.sh
+ENTRYPOINT ["/usr/local/bin/backup_loop.sh"]

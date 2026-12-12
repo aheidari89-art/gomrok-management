@@ -1,0 +1,179 @@
+import { useEffect, useState } from 'react';
+import { api, serverReachable, type AppMode } from './services/api';
+import { fileStamp, formatJalaliDateTime } from './services/date';
+import type { User } from './types';
+
+/** Menu sections the admin can show or hide, globally and per user. */
+export const MODULES: { key: string; label: string }[] = [
+  { key: 'dashboard', label: 'داشبورد' }, { key: 'cases', label: 'پرونده‌های تریلی' }, { key: 'new-case', label: 'ثبت تریلی جدید' },
+  { key: 'expense', label: 'ثبت سریع هزینه' }, { key: 'receipt', label: 'ثبت واریزی' }, { key: 'banks', label: 'حساب‌های بانکی و صورتحساب' }, { key: 'accounting', label: 'صندوق حسابداری' }, { key: 'transfer', label: 'ارسال اطلاعات روزانه' },
+  { key: 'imports', label: 'دریافت و تأیید گوشی' }, { key: 'sync', label: 'صف همگام‌سازی' }, { key: 'reports', label: 'گزارش‌ها' },
+  { key: 'diagnostics', label: 'عیب‌یابی' },
+];
+export type ModuleRule = { enabled: boolean; users: string[] | null };
+export type ModuleRules = Record<string, ModuleRule>;
+const RULES_KEY = 'gm_module_rules';
+
+export function loadModuleRules(): ModuleRules { try { return JSON.parse(localStorage.getItem(RULES_KEY) || '{}'); } catch { return {}; } }
+export async function fetchModuleRules(): Promise<ModuleRules> {
+  const data = await api<{ modules: ModuleRules }>('/settings/modules');
+  localStorage.setItem(RULES_KEY, JSON.stringify(data.modules)); return data.modules;
+}
+
+/** Admin rules decide which sections show: a section can be off for everyone, limited to chosen users, or limited per user. */
+export function canSeeModule(user: User | null, rules: ModuleRules, key: string): boolean {
+  if (!user) return false;
+  if (key === 'users' || key === 'settings') return user.role === 'ADMIN';
+  const rule = rules[key];
+  if (rule && rule.enabled === false) return false;
+  if (user.role === 'ADMIN') return true;
+  if (rule?.users && !rule.users.includes(user.id)) return false;
+  if (user.allowed_modules && !user.allowed_modules.includes(key)) return false;
+  return true;
+}
+
+function downloadBlob(blob: Blob, name: string) {
+  const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = name;
+  document.body.appendChild(a); a.click(); a.remove(); window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+export function UserModulesEditor({ value, onSave }: { value: string[] | null; onSave: (m: string[] | null) => void }) {
+  const [open, setOpen] = useState(false);
+  const [all, setAll] = useState(value === null);
+  const [picked, setPicked] = useState<string[]>(value || MODULES.map(m => m.key));
+  return <div>
+    <button className="small-button" type="button" onClick={() => setOpen(!open)}>{value === null ? 'همه بخش‌ها' : `${value.length} بخش`} ▾</button>
+    {open && <div className="module-card" style={{ marginTop: 6, whiteSpace: 'normal', minWidth: 220 }}>
+      <label className="check"><input type="checkbox" checked={all} onChange={e => setAll(e.target.checked)} /> همه بخش‌های مجاز نقش</label>
+      {!all && MODULES.map(m => <label key={m.key} className="check"><input type="checkbox" checked={picked.includes(m.key)} onChange={e => setPicked(p => e.target.checked ? [...p, m.key] : p.filter(x => x !== m.key))} /> {m.label}</label>)}
+      <button className="small-button" type="button" onClick={() => { onSave(all ? null : picked); setOpen(false); }}>ذخیره</button>
+    </div>}
+  </div>;
+}
+
+export function ModulesPanel({ rules, users, onSaved }: { rules: ModuleRules; users: any[]; onSaved: (r: ModuleRules) => void }) {
+  const [draft, setDraft] = useState<ModuleRules>(rules);
+  const [message, setMessage] = useState('');
+  useEffect(() => setDraft(rules), [rules]);
+  const rule = (k: string): ModuleRule => draft[k] || { enabled: true, users: null };
+  const set = (k: string, r: Partial<ModuleRule>) => setDraft(d => ({ ...d, [k]: { ...rule(k), ...r } }));
+  async function save() {
+    try { await api('/settings/modules', { method: 'PUT', body: JSON.stringify({ modules: draft }) }); onSaved(await fetchModuleRules()); setMessage('تنظیمات نمایش بخش‌ها ذخیره شد.'); }
+    catch (e: any) { setMessage(e.message); }
+  }
+  return <div className="panel"><div className="panel-head"><div><h2>نمایش بخش‌ها و افزونه‌ها</h2><p>هر بخش را برای همه خاموش کنید یا فقط برای کاربران انتخاب‌شده نمایش دهید. «کاربران» و «تنظیمات» همیشه برای مدیر می‌ماند.</p></div><button className="primary" onClick={save}>ذخیره</button></div>
+    {message && <p className="muted">{message}</p>}
+    <div className="module-grid">{MODULES.map(m => { const r = rule(m.key); return <div key={m.key} className="module-card">
+      <label className="check"><input type="checkbox" checked={r.enabled} onChange={e => set(m.key, { enabled: e.target.checked })} /> <b>{m.label}</b></label>
+      {r.enabled && <><label className="check"><input type="checkbox" checked={r.users === null} onChange={e => set(m.key, { users: e.target.checked ? null : [] })} /> برای همه کاربران</label>
+        {r.users !== null && <select multiple value={r.users} onChange={e => set(m.key, { users: Array.from(e.target.selectedOptions).map(o => o.value) })}>
+          {users.filter(u => u.role !== 'ADMIN').map(u => <option key={u.id} value={u.id}>{u.user_code || ''} {u.full_name}</option>)}</select>}</>}
+    </div>; })}</div></div>;
+}
+
+export function BackupPanel() {
+  const [busy, setBusy] = useState(false); const [message, setMessage] = useState('');
+  async function run() {
+    setBusy(true);
+    try {
+      const blob = await api<Blob>('/admin/backup');
+      downloadBlob(blob, `Gomrok-Backup-${fileStamp()}.zip`);
+      setMessage('نسخه پشتیبان ساخته و دریافت شد.');
+    } catch (e: any) { setMessage(e.message); } finally { setBusy(false); }
+  }
+  return <div className="panel"><div className="panel-head"><div><h2>نسخه پشتیبان</h2><p>همه اطلاعات و اسناد در یک فایل ZIP که نامش تاریخ و ساعت شمسی دارد.</p></div><button className="primary" disabled={busy || !serverReachable()} onClick={run}>{busy ? 'در حال ساخت…' : 'ساخت نسخه پشتیبان'}</button></div>{message && <p className="muted">{message}</p>}</div>;
+}
+
+type BackupSettings = { auto_enabled: boolean; interval_hours: number; keep_count: number; folder: string; include_documents: boolean; last_auto_at?: string | null };
+
+/** Admin settings for automatic backups: folder, how often, how many to keep. */
+export function BackupSettingsPanel() {
+  const [cfg, setCfg] = useState<BackupSettings | null>(null); const [files, setFiles] = useState<any[]>([]); const [message, setMessage] = useState(''); const [busy, setBusy] = useState(false);
+  const apply = (d: any) => { setCfg(d.settings); setFiles(d.backups || []); };
+  useEffect(() => { api('/settings/backup').then(apply).catch((e: any) => setMessage(e.message)); }, []);
+  async function save() {
+    if (!cfg) return; setBusy(true);
+    try { const { last_auto_at, ...body } = cfg; apply(await api('/settings/backup', { method: 'PUT', body: JSON.stringify(body) })); setMessage('تنظیمات پشتیبان ذخیره شد.'); }
+    catch (e: any) { setMessage(e.message); } finally { setBusy(false); }
+  }
+  async function runNow() {
+    setBusy(true);
+    try { const r = await api<any>('/admin/backups/run', { method: 'POST' }); setFiles(r.backups || []); setMessage(`نسخه پشتیبان در پوشه ذخیره شد: ${r.folder}`); }
+    catch (e: any) { setMessage(e.message); } finally { setBusy(false); }
+  }
+  if (!cfg) return <div className="panel"><h2>تنظیمات پشتیبان‌گیری</h2><p className="muted">{message || 'در حال بارگذاری…'}</p></div>;
+  const set = (p: Partial<BackupSettings>) => setCfg({ ...cfg, ...p });
+  return <div className="panel"><div className="panel-head"><div><h2>تنظیمات پشتیبان‌گیری</h2><p>پشتیبان خودکار از پایگاه داده در پوشه انتخابی. نام هر فایل تاریخ و ساعت شمسی دارد.</p></div>
+    <div className="inline-actions"><button className="secondary" disabled={busy} onClick={runNow}>پشتیبان در پوشه، همین حالا</button><button className="primary" disabled={busy} onClick={save}>ذخیره تنظیمات</button></div></div>
+    {message && <p className="muted">{message}</p>}
+    <div className="form-grid">
+      <label className="check"><input type="checkbox" checked={cfg.auto_enabled} onChange={e => set({ auto_enabled: e.target.checked })} /> پشتیبان‌گیری خودکار فعال باشد</label>
+      <label className="field"><span>هر چند ساعت یک‌بار</span><input type="number" min={1} max={720} value={cfg.interval_hours} onChange={e => set({ interval_hours: Number(e.target.value) })} /></label>
+      <label className="field"><span>تعداد نسخه‌های نگه‌داشته‌شده</span><input type="number" min={1} max={365} value={cfg.keep_count} onChange={e => set({ keep_count: Number(e.target.value) })} /></label>
+      <label className="field"><span>پوشه ذخیره (روی رایانه سرور)</span><input dir="ltr" value={cfg.folder} onChange={e => set({ folder: e.target.value })} /></label>
+      <label className="check"><input type="checkbox" checked={cfg.include_documents} onChange={e => set({ include_documents: e.target.checked })} /> اسناد و تصاویر هم در پشتیبان باشد</label>
+    </div>
+    <p className="muted">آخرین پشتیبان خودکار: {cfg.last_auto_at ? formatJalaliDateTime(cfg.last_auto_at) : 'هنوز انجام نشده'}</p>
+    {files.length > 0 && <div className="table-wrap" style={{ maxHeight: 240 }}><table><thead><tr><th>فایل</th><th>حجم</th><th>تاریخ</th></tr></thead><tbody>
+      {files.map(f => <tr key={f.name}><td className="mono">{f.name}</td><td>{(f.size / 1048576).toFixed(1)} MB</td><td>{formatJalaliDateTime(new Date(f.modified_at * 1000).toISOString())}</td></tr>)}
+    </tbody></table></div>}
+  </div>;
+}
+
+const ACTIONS: Record<string, string> = { LOGIN: 'ورود', LOGIN_FAILED: 'ورود ناموفق', LOGOUT: 'خروج', PASSWORD_CHANGE: 'تغییر رمز', CREATE: 'ایجاد', UPDATE: 'ویرایش',
+  DELETE: 'حذف', UPDATE_AMOUNT: 'اصلاح مبلغ', STATUS_CHANGE: 'تغییر وضعیت', UPLOAD: 'بارگذاری سند', EXPORTED: 'ارسال حسابداری', REQUEST_DELETE: 'درخواست حذف تریلی', DELETE_CASE: 'حذف تریلی', REJECT_DELETE: 'رد درخواست حذف', CREATE_EXPORT: 'ساخت بسته',
+  UPDATE_TARIFF: 'تغییر تعرفه', UPDATE_MODULES: 'تغییر نمایش بخش‌ها', UPDATE_BACKUP_SETTINGS: 'تغییر تنظیمات پشتیبان', BACKUP: 'پشتیبان‌گیری', ACCOUNTING_ACK: 'تأیید دریافت' };
+
+export function AuditLogPanel() {
+  const [rows, setRows] = useState<any[]>([]); const [action, setAction] = useState(''); const [message, setMessage] = useState('');
+  async function load() {
+    try { setRows(await api<any[]>(`/audit-logs?limit=300${action ? `&action=${action}` : ''}`)); } catch (e: any) { setMessage(e.message); }
+  }
+  useEffect(() => { void load(); }, [action]);
+  return <div className="panel"><div className="panel-head"><div><h2>گزارش ورودها و تغییرات سامانه</h2><p>هر ورود، خروج و تغییر با کاربر، تاریخ و ساعت ثبت می‌شود و قابل حذف نیست.</p></div>
+    <div className="inline-actions"><select value={action} onChange={e => setAction(e.target.value)}><option value="">همه رویدادها</option>{Object.entries(ACTIONS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select><button className="secondary" onClick={load}>بازخوانی</button></div></div>
+    {message && <p className="muted">{message}</p>}
+    <div className="table-wrap" style={{ maxHeight: 420 }}><table><thead><tr><th>تاریخ و ساعت</th><th>کاربر</th><th>رویداد</th><th>بخش</th><th>جزئیات</th></tr></thead><tbody>
+      {rows.map(r => <tr key={r.id}><td>{formatJalaliDateTime(r.created_at)}</td><td>{r.full_name || r.username || '—'}</td><td>{ACTIONS[r.action] || r.action}</td><td>{r.entity_type}</td><td className="mono" title={r.new_value || ''}>{(r.new_value || '').slice(0, 70)}</td></tr>)}
+    </tbody></table></div></div>;
+}
+
+export function AccountPage({ user, mode, onModeChange }: { user: User; mode?: AppMode | null; onModeChange?: (m: AppMode) => void }) {
+  const [message, setMessage] = useState('');
+  async function submit(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault(); const el = e.currentTarget; const f = new FormData(el);
+    const next = String(f.get('new_password')); if (next !== String(f.get('confirm'))) { setMessage('تکرار رمز جدید یکسان نیست.'); return; }
+    if (!next) { setMessage('رمز جدید را وارد کنید.'); return; }
+    try { await api('/auth/change-password', { method: 'POST', body: JSON.stringify({ current_password: String(f.get('current_password')), new_password: next }) }); el.reset(); setMessage('رمز عبور شما تغییر کرد.'); }
+    catch (err: any) { setMessage(err.message); }
+  }
+  return <section className="content"><div className="page-title"><div><h1>حساب من</h1><p>شناسه کاربری: <b className="mono">{user.user_code || user.id.slice(0, 8)}</b> · نام کاربری: <b className="mono">{user.username}</b></p></div></div>
+    {message && <div className="notice" role="status"><span>{message}</span><button onClick={() => setMessage('')}>×</button></div>}
+    <form className="panel form-panel" onSubmit={submit}><h2>تغییر رمز عبور</h2><div className="form-grid">
+      <label className="field"><span>رمز فعلی *</span><input name="current_password" type="password" required autoComplete="current-password" /></label>
+      <label className="field"><span>رمز جدید *</span><input name="new_password" type="password" required autoComplete="new-password" /></label>
+      <label className="field"><span>تکرار رمز جدید *</span><input name="confirm" type="password" required autoComplete="new-password" /></label>
+    </div><div className="form-footer"><span className="muted">پس از تغییر، با رمز جدید وارد شوید.</span><button className="primary" type="submit">ثبت رمز جدید</button></div></form>
+    {mode?.single_user && onModeChange && <SingleUserLockPanel mode={mode} onChanged={onModeChange} />}</section>;
+}
+
+/** Optional app lock for the single-user edition: when on, the app asks for the owner's password at every start. */
+function SingleUserLockPanel({ mode, onChanged }: { mode: AppMode; onChanged: (m: AppMode) => void }) {
+  const [password, setPassword] = useState('');
+  const [message, setMessage] = useState('');
+  async function toggle(e: React.FormEvent) {
+    e.preventDefault();
+    try {
+      const next = await api<AppMode>('/single-user/lock', { method: 'PUT', body: JSON.stringify({ enabled: !mode.lock_enabled, current_password: password }) });
+      setPassword(''); onChanged(next);
+      setMessage(next.lock_enabled ? 'قفل برنامه روشن شد؛ دفعه بعد که برنامه باز شود رمز عبور خواسته می‌شود.' : 'قفل برنامه خاموش شد؛ برنامه بدون رمز باز می‌شود.');
+    } catch (err: any) { setMessage(err.message); }
+  }
+  return <form className="panel form-panel" onSubmit={toggle}>
+    <h2>قفل برنامه {mode.lock_enabled ? '(روشن)' : '(خاموش)'}</h2>
+    <p className="muted">قفل به‌صورت پیش‌فرض روشن است و هر بار که برنامه باز شود رمز عبور مالک خواسته می‌شود. با خاموش کردن آن، برنامه بدون رمز باز می‌شود.</p>
+    {message && <div className="notice" role="status"><span>{message}</span><button type="button" onClick={() => setMessage('')}>×</button></div>}
+    <div className="form-grid"><label className="field"><span>رمز عبور فعلی *</span><input type="password" required value={password} onChange={e => setPassword(e.target.value)} autoComplete="current-password" /></label></div>
+    <div className="form-footer"><span className="muted">رمز را فراموش نکنید؛ بدون آن نمی‌توان وارد برنامه شد.</span><button className={mode.lock_enabled ? 'secondary' : 'primary'} type="submit">{mode.lock_enabled ? 'خاموش‌کردن قفل' : 'روشن‌کردن قفل'}</button></div>
+  </form>;
+}

@@ -1,0 +1,154 @@
+from contextlib import asynccontextmanager
+from pathlib import Path
+from uuid import uuid4
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from sqlalchemy import select, text
+
+from app.api.router import router
+from app.core.config import settings
+from app.core.security import hash_password
+from app.db.base import Base
+from app.db.session import engine, SessionLocal
+from app.models import User
+from app.api.diagnostics import router as diagnostics_router
+from app.services.audit import current_device_id
+import logging
+import traceback
+from fastapi import Request
+from app.services.backup import start_auto_backup_loop
+from app.services.errors import record_error
+import re
+
+
+def _attach_service_log():
+    log_path = Path(settings.service_log_file)
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    target = str(log_path.resolve())
+    for name in ("", "uvicorn", "uvicorn.error", "uvicorn.access"):
+        logger = logging.getLogger(name)
+        if any(getattr(h, "baseFilename", None) == target for h in logger.handlers):
+            continue
+        handler = logging.FileHandler(target, encoding="utf-8")
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+        logger.addHandler(handler)
+        if logger.level == logging.NOTSET or logger.level > logging.INFO:
+            logger.setLevel(logging.INFO)
+    logging.getLogger("gomrok").info("service log started")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    from app.api.router import next_user_code
+    if settings.environment.lower() == "production":
+        if settings.jwt_secret_key.startswith("CHANGE_THIS") or len(settings.jwt_secret_key) < 48:
+            raise RuntimeError("در محیط production باید JWT_SECRET_KEY قوی و اختصاصی تنظیم شود")
+        if settings.database_url.startswith("sqlite") and not settings.single_user_mode:
+            raise RuntimeError("در محیط production استفاده از PostgreSQL الزامی است")
+        if "*" in settings.cors_origin_list:
+            raise RuntimeError("CORS wildcard در محیط production مجاز نیست")
+    Path(settings.upload_dir).mkdir(parents=True, exist_ok=True)
+    Path(settings.export_dir).mkdir(parents=True, exist_ok=True)
+    if settings.service_log_to_file:
+        _attach_service_log()
+    if settings.database_url.startswith("sqlite:///"):
+        # A dedicated local database lives in a folder the installer may not have created yet.
+        db_file = settings.database_url.removeprefix("sqlite:///")
+        if db_file and db_file != ":memory:":
+            Path(db_file).expanduser().parent.mkdir(parents=True, exist_ok=True)
+    # Development convenience; production schema is managed by Alembic. The single-user edition owns its
+    # SQLite file and has no Alembic step, so it upgrades itself with create_all + the same guards.
+    env_name = settings.environment.lower()
+    if env_name == "development" or (settings.single_user_mode and env_name != "test"):
+        Base.metadata.create_all(bind=engine)
+        # Desktop runs without Alembic: apply the triggers / constraint changes of the
+        # migrations too, so desktop and Docker give the same guarantees.
+        from app.db.schema_guards import apply_development_guards
+        apply_development_guards(engine)
+    with SessionLocal() as db:
+        bootstrap_username = settings.bootstrap_admin_username.strip().lower()
+        if not bootstrap_username or len(bootstrap_username) > 80:
+            raise RuntimeError("BOOTSTRAP_ADMIN_USERNAME باید نام کاربری معتبر باشد")
+        admin = db.scalar(select(User).where(User.username == bootstrap_username))
+        if not admin:
+            db.add(User(id=str(uuid4()), username=bootstrap_username,
+                        password_hash=hash_password(settings.bootstrap_admin_password, enforce_policy=False),
+                        full_name=settings.bootstrap_admin_name, role="ADMIN", is_active=True,
+                        user_code=next_user_code(db)))
+            db.commit()
+        elif settings.bootstrap_admin_reset:
+            admin.password_hash = hash_password(settings.bootstrap_admin_password, enforce_policy=False)
+            admin.is_active = True
+            admin.role = "ADMIN"
+            for field in ("failed_login_attempts", "failed_logins"):
+                if hasattr(admin, field):
+                    setattr(admin, field, 0)
+            for field in ("locked_until", "lockout_until"):
+                if hasattr(admin, field):
+                    setattr(admin, field, None)
+            db.commit()
+    stop_backups = start_auto_backup_loop(SessionLocal) if settings.environment.lower() != "test" else None
+    yield
+    if stop_backups:
+        stop_backups.set()
+
+
+app = FastAPI(title=settings.app_name, version=settings.app_version,
+              description="API سامانه جامع مدیریت عملیات گمرکی و ترخیص تریلی",
+              docs_url="/docs", redoc_url="/redoc", lifespan=lifespan)
+app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origin_list,
+                   allow_credentials=True, allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
+                   allow_headers=["Authorization", "Content-Type", "If-Match", "X-Device-ID", "Idempotency-Key", "X-Local-Token"],
+                   expose_headers=["Content-Disposition", "Retry-After", "X-Export-Batch-Id", "X-Export-Batch-Number",
+                                   "X-Export-SHA256", "X-Idempotent-Replay"])
+
+_DEVICE_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,100}$")
+
+
+@app.middleware("http")
+async def device_context(request, call_next):
+    raw = (request.headers.get("X-Device-ID") or "").strip()
+    token = current_device_id.set(raw if _DEVICE_ID_RE.fullmatch(raw) else None)
+    try:
+        return await call_next(request)
+    finally:
+        current_device_id.reset(token)
+
+@app.middleware("http")
+async def security_headers(request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+    if settings.environment.lower() == "production":
+        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+    return response
+
+@app.exception_handler(Exception)
+async def unexpected_error(request: Request, exc: Exception):
+    """Any unexpected failure is logged with a short reference and returned as a clear Persian message."""
+    logging.getLogger("gomrok").exception("unhandled error on %s", request.url.path)
+    ref = record_error("server", f"{type(exc).__name__}: {exc}", traceback.format_exc(), request.url.path)
+    return JSONResponse(status_code=500, content={
+        "detail": f"خطای داخلی سامانه رخ داد. کد پیگیری: {ref}. این کد را به مدیر سیستم اعلام کنید.", "error_ref": ref})
+
+app.include_router(router, prefix="/api")
+app.include_router(diagnostics_router, prefix="/api")
+
+@app.get("/")
+def root():
+    return {"name": settings.app_name, "version": settings.app_version, "docs": "/docs", "api": "/api"}
+
+@app.get("/ready")
+def readiness():
+    from app.db.session import engine
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+    except Exception:
+        return JSONResponse(status_code=503, content={"status": "not_ready", "database": "unavailable"})
+    return {"status": "ready", "database": "connected"}

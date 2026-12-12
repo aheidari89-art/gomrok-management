@@ -1,0 +1,83 @@
+{
+  "name": "gomrok-management-client",
+  "private": true,
+  "version": "0.6.2",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0",
+    "build": "tsc -b && vite build",
+    "test": "vitest run",
+    "preview": "vite preview --host 0.0.0.0",
+    "electron:dev": "npm run build && electron .",
+    "electron:pack": "npm run build && electron-builder --dir",
+    "electron:dist": "npm run build && electron-builder",
+    "cap:sync": "npm run build && (if not exist android npx cap add android) && cap sync android && powershell -NoProfile -ExecutionPolicy Bypass -File ../scripts/configure_android.ps1 -Manifest android/app/src/main/AndroidManifest.xml -Cleartext true",
+    "cap:open": "cap open android",
+    "android:debug": "..\\scripts\\build_android_debug.bat"
+  },
+  "dependencies": {
+    "@capacitor/android": "^6.2.0",
+    "@capacitor/core": "^6.2.0",
+    "idb": "8.0.2",
+    "jalaali-js": "1.2.8",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "uuid": "11.0.5"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^6.2.0",
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "^14.6.15",
+    "@types/react": "18.3.12",
+    "@types/react-dom": "18.3.1",
+    "@vitejs/plugin-react": "4.3.4",
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8",
+    "jsdom": "^29.1.1",
+    "typescript": "5.7.2",
+    "vite": "6.0.5",
+    "vitest": "^3.2.7"
+  },
+  "main": "electron/main.cjs",
+  "build": {
+    "appId": "ir.gomrok.management",
+    "beforePack": "../scripts/windows_bundle_hooks.cjs",
+    "afterPack": "../scripts/windows_bundle_hooks.cjs",
+    "productName": "Gomrok Management",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "Gomrok-Management-${version}-Setup.${ext}",
+      "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    },
+    "extraResources": [
+      {
+        "from": "../backend/dist/gomrok-backend",
+        "to": "backend",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ]
+  }
+}
