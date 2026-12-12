@@ -102,6 +102,7 @@ bash scripts/test_all.sh
 - کار روی `ubuntu-latest` با Python 3.12 و Node.js 20 اجرا می‌شود.
 - بک‌اند: نصب `backend/requirements-dev.txt` (شامل `requirements.txt`، `pytest` و `httpx` که `starlette.testclient` لازم دارد)، بعد `python -m pytest -q` در پوشهٔ `backend`.
 - فرانت‌اند: `npm ci`، بعد `npm test` و در پایان `npm run build` در پوشهٔ `frontend`. مرحلهٔ build همان `tsc -b && vite build` است، پس خطای TypeScript و خطای بسته‌بندی Vite پیش از merge دیده می‌شود.
+- کار سوم و **اختیاری** با نام «Android release APK (optional)» نسخهٔ امضاشدهٔ Release را می‌سازد و به‌عنوان artifact با نام `gomrok-android-release-apk` نگه می‌دارد. این کار فقط وقتی کلید امضا در secretهای مخزن باشد اجرا می‌شود. نام secretها: `ANDROID_KEYSTORE_BASE64`، `ANDROID_KEYSTORE_PASSWORD`، `ANDROID_KEY_ALIAS` و `ANDROID_KEY_PASSWORD`. بدون آن‌ها کار پیام می‌دهد و بدون خطا تمام می‌شود.
 - کار دوم و **اختیاری** با نام «Android debug APK (optional)» فایل APK دیباگ را با JDK 17 و Gradle می‌سازد و آن را به‌عنوان artifact با نام `gomrok-android-debug-apk` نگه می‌دارد. چون `continue-on-error` دارد، شکست آن merge را نمی‌بندد، اما در پول‌ریکوئست قرمز دیده می‌شود.
 - اگر یکی شکست بخورد، آن مرحله در تب Actions قرمز می‌شود و در پول‌ریکوئست به‌صورت بررسی ناموفق نشان داده می‌شود.
 

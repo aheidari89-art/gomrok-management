@@ -38,8 +38,22 @@
    - build-failure-report.txt: شکست پیش از شروع ساخت، مثل مسیر غیرانگلیسی یا نبود Node
    گزارش‌های شکست قدیمی در شروع ساخت بعدی پاک می‌شوند تا با خطای تازه اشتباه گرفته نشوند.
 
+10) ساخت نسخه Release با امضا (برای نصب و انتشار)
+   دستور: scripts\build_android_release.bat
+   خروجی: dist\Gomrok-Management-Android-release.apk
+   این اسکریپت به Git Bash نیاز دارد. اگر کلید امضا نداشته باشید، یک کلید تازه می‌سازد و رمز آن را می‌پرسد.
+   کلید پیش‌فرض: frontend\release-keystore.jks (در git نیست).
+   برای استفاده از کلید موجود این متغیرها را تنظیم کنید:
+   - GOMROK_KEYSTORE_PATH: مسیر فایل کلید
+   - GOMROK_KEYSTORE_PASSWORD: رمز فایل کلید
+   - GOMROK_KEY_ALIAS: نام کلید (پیش‌فرض gomrok)
+   - GOMROK_KEY_PASSWORD: رمز کلید (پیش‌فرض برابر رمز فایل کلید)
+   - VITE_API_BASE_URL: نشانی API سرور
+   فایل کلید و رمزها را گم نکنید؛ برای به‌روزرسانی همان برنامه به همان کلید نیاز دارید.
+   در GitHub Actions کار اختیاری «Android release APK (optional)» همین کار را انجام می‌دهد. برای فعال شدن آن این secretها را در مخزن بگذارید: ANDROID_KEYSTORE_BASE64 (فایل کلید به base64)، ANDROID_KEYSTORE_PASSWORD، ANDROID_KEY_ALIAS و ANDROID_KEY_PASSWORD. بدون این secretها کار فقط پیام می‌دهد و رد می‌شود.
+
 نکات مهم:
-- APK ساخته‌شده Debug است و برای انتشار عمومی/Google Play امضای Release لازم دارد.
+- APK ساخته‌شده با اسکریپت Debug برای آزمایش است. برای انتشار عمومی نسخه Release امضاشده را با scripts\build_android_release.bat بسازید. APK ساخته‌شده با Android Studio یا Gradle بدون کلید، امضا ندارد.
 - برای نصب APK روی گوشی، نصب از منبع ناشناس را برای مدیر فایل/مرورگر فعال کنید.
 - ساخت موفق به معنی آزمایش نصب یا عملکرد روی دستگاه واقعی نیست؛ نصب و گردش اصلی برنامه را جداگانه آزمایش کنید.
 - سرور باید از گوشی قابل دسترسی باشد و CORS_ORIGINS سرور باید https://localhost را شامل شود.
