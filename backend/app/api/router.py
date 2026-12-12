@@ -1,4 +1,5 @@
 from __future__ import annotations
+import csv
 import hashlib
 import io
 import json
@@ -30,7 +31,7 @@ from app.db.session import get_db
 from app.models import (User, UserSession, Driver, CargoOwner, TruckCase, ExpenseCategory, Expense, Receipt,
                         BankAccount, BankLine, Attachment, ExportBatch, ExportBatchItem, CaseDeletionRequest, AuditLog,
                         LoginThrottle, AppSetting, utcnow)
-from app.schemas import (ExportIn, DeletionRequestIn, DeletionDecisionIn, BackupSettingsIn, ClientErrorIn, LoginIn, UserCreate, UserUpdate, DriverIn, OwnerIn, CaseIn, CaseUpdate,
+from app.schemas import (ExportIn, DeletionRequestIn, DeletionDecisionIn, BackupSettingsIn, AuditRetentionIn, ClientErrorIn, LoginIn, UserCreate, UserUpdate, DriverIn, OwnerIn, CaseIn, CaseUpdate,
                          CategoryIn, ExpenseIn, ExpenseUpdate, ReceiptIn, ReceiptUpdate, BankIn, BankUpdate, BankLineIn, BankLineUpdate,
                          StatusIn, AckIn, RefreshIn, DriverUpdate, OwnerUpdate,
                          PasswordChangeIn, ModulesIn, SingleUserLockIn)
@@ -39,6 +40,7 @@ from app.services.audit import log_action
 from app.services.backup import (build_backup, get_backup_settings, save_backup_settings, list_backups,
                                  backup_folder, save_backup_to_folder)
 from app.services.errors import record_error, recent_errors
+from app.services.audit_retention import get_retention, retention_status, save_retention
 from app.services.serials import next_case_number
 from app.services import single_user
 
@@ -1675,16 +1677,82 @@ def decide_deletion_request(request_id: str, data: DeletionDecisionIn, db: Sessi
     return deletion_dict(req, names)
 
 
-@router.get("/audit-logs")
-def audit_logs(entity_type: str | None = None, entity_id: str | None = None, action: str | None = None, limit: int = Query(default=100, ge=1, le=500),
-              db: Session = Depends(get_db), user: User = Depends(require_roles(*MANAGER_ROLES))):
+def _audit_query(entity_type=None, entity_id=None, action=None, from_date=None, to_date=None):
     stmt = select(AuditLog)
     if entity_type: stmt = stmt.where(AuditLog.entity_type == entity_type)
     if entity_id: stmt = stmt.where(AuditLog.entity_id == entity_id)
     if action: stmt = stmt.where(AuditLog.action == action)
+    if from_date: stmt = stmt.where(AuditLog.created_at >= from_date)
+    if to_date: stmt = stmt.where(AuditLog.created_at <= to_date)
+    return stmt
+
+
+@router.get("/audit-logs")
+def audit_logs(entity_type: str | None = None, entity_id: str | None = None, action: str | None = None,
+              from_date: datetime | None = None, to_date: datetime | None = None,
+              limit: int = Query(default=100, ge=1, le=500),
+              db: Session = Depends(get_db), user: User = Depends(require_roles(*MANAGER_ROLES))):
+    stmt = _audit_query(entity_type, entity_id, action, from_date, to_date)
     names = {u.id: (u.username, u.full_name) for u in db.scalars(select(User)).all()}
     return [{"id": a.id, "user_id": a.user_id, "username": names.get(a.user_id, (None, None))[0],
              "full_name": names.get(a.user_id, (None, None))[1], "action": a.action, "entity_type": a.entity_type,
              "entity_id": a.entity_id, "old_value": a.old_value, "new_value": a.new_value,
              "created_at": a.created_at, "date_jalali": jalali_date(a.created_at), "time": local_time(a.created_at),
              "device_id": a.device_id} for a in db.scalars(stmt.order_by(AuditLog.created_at.desc()).limit(limit)).all()]
+
+
+@router.get("/audit-logs/retention")
+def read_audit_retention(db: Session = Depends(get_db), user: User = Depends(require_roles(*ADMIN_ROLES))):
+    """The stored retention window and how many rows are already older than it."""
+    return {"settings": get_retention(db), "status": retention_status(db)}
+
+
+@router.put("/audit-logs/retention")
+def update_audit_retention(data: AuditRetentionIn, db: Session = Depends(get_db),
+                           user: User = Depends(require_roles(*ADMIN_ROLES))):
+    old = get_retention(db)
+    cfg = save_retention(db, data.retention_days)
+    log_action(db, user.id, "UPDATE_AUDIT_RETENTION", "AppSetting", "audit_retention", old, cfg)
+    db.commit()
+    return {"settings": cfg, "status": retention_status(db)}
+
+
+@router.get("/audit-logs/export")
+def export_audit_logs(export_format: str = Query(default="csv", alias="format", pattern="^(csv|json)$"),
+                      entity_type: str | None = None, entity_id: str | None = None, action: str | None = None,
+                      from_date: datetime | None = None, to_date: datetime | None = None,
+                      db: Session = Depends(get_db), user: User = Depends(require_roles(*ADMIN_ROLES))):
+    """Download the matching audit rows as CSV (Excel-friendly) or JSON.
+
+    The export is a read, but it is itself recorded in the audit log so the archive
+    of the audit trail also has an audit trail.
+    """
+    stmt = _audit_query(entity_type, entity_id, action, from_date, to_date)
+    names = {u.id: (u.username, u.full_name) for u in db.scalars(select(User)).all()}
+    records = [{"id": a.id, "created_at": a.created_at.isoformat(), "user_id": a.user_id,
+                "username": names.get(a.user_id, (None, None))[0], "full_name": names.get(a.user_id, (None, None))[1],
+                "action": a.action, "entity_type": a.entity_type, "entity_id": a.entity_id,
+                "old_value": a.old_value, "new_value": a.new_value, "device_id": a.device_id}
+               for a in db.scalars(stmt.order_by(AuditLog.created_at.asc())).all()]
+    stamp = file_stamp()
+    if export_format == "json":
+        data = json.dumps(records, ensure_ascii=False, indent=1).encode("utf-8")
+        name, media = f"Gomrok-Audit-{stamp}.json", "application/json"
+    else:
+        buffer = io.StringIO()
+        writer = csv.writer(buffer)
+        writer.writerow(["زمان", "کاربر", "نام کامل", "رویداد", "بخش", "شناسه رکورد",
+                         "مقدار قبلی", "مقدار جدید", "دستگاه", "شناسه لاگ"])
+        for r in records:
+            writer.writerow([r["created_at"], r["username"] or "", r["full_name"] or "", r["action"],
+                             r["entity_type"], r["entity_id"], r["old_value"] or "", r["new_value"] or "",
+                             r["device_id"] or "", r["id"]])
+        # The BOM makes Excel open Persian text in the correct encoding.
+        data = ("\ufeff" + buffer.getvalue()).encode("utf-8")
+        name, media = f"Gomrok-Audit-{stamp}.csv", "text/csv; charset=utf-8"
+    log_action(db, user.id, "EXPORT_AUDIT", "AuditLog", "export", new_value={
+        "file": name, "format": export_format, "rows": len(records),
+        "from": from_date.isoformat() if from_date else None, "to": to_date.isoformat() if to_date else None})
+    db.commit()
+    return StreamingResponse(io.BytesIO(data), media_type=media,
+                             headers={"Content-Disposition": f'attachment; filename="{name}"'})
