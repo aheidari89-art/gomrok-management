@@ -240,7 +240,8 @@ def can_edit_case(user: User, case: TruckCase):
 
 @router.get("/health")
 def health():
-    return {"status": "ok", "service": "gomrok-backend", "time": utcnow()}
+    """Liveness: the process answers HTTP. It does not touch the database."""
+    return {"status": "ok", "service": "gomrok-backend", "version": settings.app_version, "time": utcnow()}
 
 
 def start_session(db: Session, user: User, request: Request, client_ip: str, auto: bool = False) -> dict:

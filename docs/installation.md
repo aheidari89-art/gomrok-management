@@ -77,6 +77,23 @@ docker compose --env-file .env -f deployment/docker-compose.yml up -d --no-build
 
 imageها فعلاً فقط برای `linux/amd64` ساخته می‌شوند.
 
+### پایش آمادگی و هشدار
+
+دو مسیر برای پایش وجود دارد:
+
+- `GET /api/health` فقط زنده بودن سرویس را نشان می‌دهد و به دیتابیس دست نمی‌زند. برای liveness probe مناسب است.
+- `GET /ready` آمادگی واقعی را نشان می‌دهد: اتصال دیتابیس و قابل‌نوشتن بودن پوشهٔ Documents و Exports. اگر هر مورد خراب باشد، پاسخ `503` با جزئیات است.
+
+نمونهٔ پاسخ سالم:
+
+```json
+{"status":"ready","database":"connected","checks":{"database":"connected","upload_dir":"writable","export_dir":"writable"},"version":"0.6.2"}
+```
+
+برای هشدار خودکار، در GitHub یک متغیر به نام `GOMROK_HEALTH_URL` با نشانی عمومی `/ready` تنظیم کنید (نمونه: `https://gomrok.example.com/ready`). گردش‌کار «Uptime check» هر ۱۰ دقیقه این نشانی را سه بار می‌آزماید. در صورت خرابی، یک issue با برچسب `incident` می‌سازد و آن را به‌روز می‌کند. پس از بازگشت سرویس، همان issue بسته می‌شود.
+
+برای هشدار بیرون از GitHub، secret به نام `GOMROK_ALERT_WEBHOOK` را به یک webhook سازگار با Slack (Mattermost/Rocket.Chat) تنظیم کنید. بدون این دو مقدار، گردش‌کار با پیام skip متوقف می‌شود.
+
 ## ۳. پشتیبان‌گیری و بازیابی
 
 سرویس پشتیبان روزانه سه مورد را تهیه می‌کند: dump دیتابیس PostgreSQL، پوشه Documents و آرشیوهای حسابداری (`exports`). فایل‌ها با AES-256-CBC/PBKDF2 رمز می‌شوند و برای هر فایل HMAC-SHA256 مجزا ثبت می‌شود. SHA-256 فایل‌های رمز‌شده نیز در manifest متنی بسته پشتیبان نوشته می‌شود. نگهداری پیش‌فرض ۱۴ روز است.

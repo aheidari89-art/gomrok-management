@@ -152,10 +152,30 @@ def root():
 
 @app.get("/ready")
 def readiness():
+    """Readiness: every dependency the service needs to work is usable.
+
+    A monitor can call this path and alert on any non-200 answer. The body names
+    the failed part so the first diagnosis needs no log search.
+    """
     from app.db.session import engine
+    checks = {"database": "unavailable", "upload_dir": "unavailable", "export_dir": "unavailable"}
     try:
         with engine.connect() as connection:
             connection.execute(text("SELECT 1"))
+        checks["database"] = "connected"
     except Exception:
-        return JSONResponse(status_code=503, content={"status": "not_ready", "database": "unavailable"})
-    return {"status": "ready", "database": "connected"}
+        pass
+    for key, folder in (("upload_dir", settings.upload_dir), ("export_dir", settings.export_dir)):
+        try:
+            path = Path(folder)
+            path.mkdir(parents=True, exist_ok=True)
+            probe = path / ".ready"
+            probe.write_text("ok", encoding="utf-8")
+            probe.unlink(missing_ok=True)
+            checks[key] = "writable"
+        except Exception:
+            pass
+    ok = all(value in {"connected", "writable"} for value in checks.values())
+    return JSONResponse(status_code=200 if ok else 503, content={
+        "status": "ready" if ok else "not_ready", "database": checks["database"],
+        "checks": checks, "version": settings.app_version})

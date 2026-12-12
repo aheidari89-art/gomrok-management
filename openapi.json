@@ -9,6 +9,7 @@
     "/api/health": {
       "get": {
         "summary": "Health",
+        "description": "Liveness: the process answers HTTP. It does not touch the database.",
         "operationId": "health_api_health_get",
         "responses": {
           "200": {
@@ -3202,6 +3203,7 @@
     "/ready": {
       "get": {
         "summary": "Readiness",
+        "description": "Readiness: every dependency the service needs to work is usable.\n\nA monitor can call this path and alert on any non-200 answer. The body names\nthe failed part so the first diagnosis needs no log search.",
         "operationId": "readiness_ready_get",
         "responses": {
           "200": {
