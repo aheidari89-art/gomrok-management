@@ -36,11 +36,18 @@ def save_backup_settings(db, values: dict) -> dict:
     return merged
 
 
-def build_backup(db, include_documents: bool = True) -> tuple[str, bytes]:
+def build_backup(db, include_documents: bool = True, password: str | None = None) -> tuple[str, bytes]:
     from app.db.base import Base
     name = f"Gomrok-Backup-{file_stamp()}.zip"
     buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+    if password:
+        import pyzipper
+        zf = pyzipper.AESZipFile(buffer, "w", compression=pyzipper.ZIP_DEFLATED,
+                                 encryption=pyzipper.WZ_AES)
+        zf.setpassword(password.encode("utf-8"))
+    else:
+        zf = zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED)
+    with zf:
         counts = {}
         for table in Base.metadata.sorted_tables:
             rows = [dict(r._mapping) for r in db.execute(table.select()).all()]
@@ -83,9 +90,9 @@ def prune_backups(cfg: dict) -> None:
         old.unlink(missing_ok=True)
 
 
-def save_backup_to_folder(db) -> dict:
+def save_backup_to_folder(db, password: str | None = None) -> dict:
     cfg = get_backup_settings(db)
-    name, data = build_backup(db, cfg.get("include_documents", True))
+    name, data = build_backup(db, cfg.get("include_documents", True), password=password)
     (backup_folder(cfg) / name).write_bytes(data)
     prune_backups(cfg)
     return {"name": name, "size": len(data), "folder": str(backup_folder(cfg).resolve())}

@@ -74,11 +74,13 @@ export function ModulesPanel({ rules, users, onSaved }: { rules: ModuleRules; us
 export function BackupPanel() {
   const [busy, setBusy] = useState(false); const [message, setMessage] = useState('');
   async function run() {
+    const password = window.prompt('رمز عبور برای فایل ZIP (خالی = بدون رمزگذاری):') || '';
     setBusy(true);
     try {
-      const blob = await api<Blob>('/admin/backup');
+      const url = password ? `/admin/backup?password=${encodeURIComponent(password)}` : '/admin/backup';
+      const blob = await api<Blob>(url);
       downloadBlob(blob, `Gomrok-Backup-${fileStamp()}.zip`);
-      setMessage('نسخه پشتیبان ساخته و دریافت شد.');
+      setMessage(password ? 'نسخه پشتیبان رمزگذاری‌شده ساخته و دریافت شد.' : 'نسخه پشتیبان ساخته و دریافت شد.');
     } catch (e: any) { setMessage(e.message); } finally { setBusy(false); }
   }
   return <div className="panel"><div className="panel-head"><div><h2>نسخه پشتیبان</h2><p>همه اطلاعات و اسناد در یک فایل ZIP که نامش تاریخ و ساعت شمسی دارد.</p></div><button className="primary" disabled={busy || !serverReachable()} onClick={run}>{busy ? 'در حال ساخت…' : 'ساخت نسخه پشتیبان'}</button></div>{message && <p className="muted">{message}</p>}</div>;
@@ -97,8 +99,12 @@ export function BackupSettingsPanel() {
     catch (e: any) { setMessage(e.message); } finally { setBusy(false); }
   }
   async function runNow() {
+    const password = window.prompt('رمز عبور برای فایل ZIP ذخیره‌شده (خالی = بدون رمزگذاری):') || '';
     setBusy(true);
-    try { const r = await api<any>('/admin/backups/run', { method: 'POST' }); setFiles(r.backups || []); setMessage(`نسخه پشتیبان در پوشه ذخیره شد: ${r.folder}`); }
+    try {
+      const url = password ? `/admin/backups/run?password=${encodeURIComponent(password)}` : '/admin/backups/run';
+      const r = await api<any>(url, { method: 'POST' }); setFiles(r.backups || []); setMessage(`نسخه پشتیبان در پوشه ذخیره شد: ${r.folder}`);
+    }
     catch (e: any) { setMessage(e.message); } finally { setBusy(false); }
   }
   if (!cfg) return <div className="panel"><h2>تنظیمات پشتیبان‌گیری</h2><p className="muted">{message || 'در حال بارگذاری…'}</p></div>;

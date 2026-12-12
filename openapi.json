@@ -407,8 +407,32 @@
     "/api/admin/backup": {
       "get": {
         "summary": "Admin Backup",
-        "description": "Full backup ZIP: every table as JSON plus the stored documents, named with a Jalali date-time.",
+        "description": "Full backup ZIP: every table as JSON plus the stored documents, named with a Jalali date-time.\nWhen 'password' is given the ZIP is encrypted with AES-256 (WinZip-compatible).",
         "operationId": "admin_backup_api_admin_backup_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "password",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Password"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -417,13 +441,18 @@
                 "schema": {}
               }
             }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
           }
-        },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ]
+        }
       }
     },
     "/api/settings/backup": {
@@ -490,6 +519,30 @@
       "post": {
         "summary": "Run Backup To Folder",
         "operationId": "run_backup_to_folder_api_admin_backups_run_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "password",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Password"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -498,13 +551,18 @@
                 "schema": {}
               }
             }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
           }
-        },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ]
+        }
       }
     },
     "/api/admin/errors": {
