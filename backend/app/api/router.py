@@ -24,6 +24,7 @@ from sqlalchemy import select, or_, func, and_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
+from app.core.client_ip import client_ip as resolve_client_ip
 from app.core.config import settings
 from app.core.security import (get_current_user, require_roles, hash_password, verify_password,
                                create_access_token, require_case_access, new_refresh_token, refresh_token_hash)
@@ -253,7 +254,7 @@ def start_session(db: Session, user: User, request: Request, client_ip: str, aut
     session = UserSession(
         id=str(uuid4()), user_id=user.id, refresh_token_hash=refresh_token_hash(refresh),
         device_id=request.headers.get("X-Device-ID"), user_agent=request.headers.get("user-agent", "")[:300],
-        ip_address=request.client.host if request.client else None, created_at=now, last_used_at=now,
+        ip_address=client_ip or None, created_at=now, last_used_at=now,
         expires_at=now + timedelta(days=settings.refresh_token_days),
     )
     user.last_login = now
@@ -285,7 +286,7 @@ def local_session(request: Request, db: Session = Depends(get_db),
     """
     if not settings.single_user_mode or single_user.lock_enabled(db):
         raise HTTPException(404, "ورود خودکار فعال نیست")
-    client_ip = request.client.host if request.client else ""
+    client_ip = resolve_client_ip(request)
     if not single_user.is_loopback(client_ip):
         raise HTTPException(403, "ورود خودکار فقط روی همین رایانه مجاز است")
     expected = settings.local_session_token
@@ -314,7 +315,7 @@ def single_user_lock(data: SingleUserLockIn, db: Session = Depends(get_db), user
 
 @router.post("/auth/login")
 def login(data: LoginIn, request: Request, db: Session = Depends(get_db)):
-    client_ip = request.client.host if request.client else "unknown"
+    client_ip = resolve_client_ip(request)
     if settings.single_user_mode:
         owner = single_user.get_owner(db)
         if not owner or data.username != owner.username:

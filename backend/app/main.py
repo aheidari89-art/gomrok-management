@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import select, text
 
 from app.api.router import router
+from app.core.client_ip import client_ip
 from app.core.config import settings
 from app.core.rate_limit import SlidingWindowLimiter
 
@@ -119,7 +120,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
 
     async def dispatch(self, request, call_next):
         if settings.rate_limit_per_minute > 0 and request.url.path.startswith("/api/"):
-            key = request.client.host if request.client else "unknown"
+            key = client_ip(request)
             # The desktop app calls its own bundled service on loopback; a large offline
             # sync must not throttle itself. Remote callers keep the limit.
             if key in {"127.0.0.1", "::1"}:
