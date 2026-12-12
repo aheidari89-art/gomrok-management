@@ -17,6 +17,7 @@ import AccountingInbox from './AccountingInbox';
 import DiagnosticsPage, { ConnectionDiagnostics, desktopBridge } from './DiagnosticsPage';
 import { createDevicePackage, downloadDevicePackage, encryptDevicePackage } from './transfer/device-package';
 import { isNativeAndroid } from './platform/device';
+import pkg from '../package.json';
 import { formatMoney, formatNumber, parseAmount, formatAmountInput } from './services/number';
 import { AmountInput, Field } from './components/Fields';
 import { ReceiptForm } from './receipts/ReceiptForm';
@@ -32,7 +33,36 @@ const statusNames: Record<string,string> = { OPEN: 'باز', IN_PROGRESS: 'در 
 
 export default function App() {
   const [user, setUser] = useState<User | null>(null); // always start signed out: the login screen is shown every time the app opens
+  const [updateInfo, setUpdateInfo] = useState<{ version: string; url: string } | null>(null);
   useEffect(() => { onSessionExpired(() => { setUser(null); setNotice(''); }); return () => onSessionExpired(null); }, []);
+  useEffect(() => {
+    if (!isNativeAndroid()) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch('https://api.github.com/repos/aheidari89-art/gomrok-management/releases/latest');
+        if (!res.ok || cancelled) return;
+        const data = await res.json();
+        const remote = String(data.tag_name || '').replace(/^v/, '');
+        const current = String(pkg.version || '');
+        const isNewer = (a: string, b: string) => {
+          const pa = a.split('.').map((n) => Number(n) || 0);
+          const pb = b.split('.').map((n) => Number(n) || 0);
+          for (let i = 0; i < 3; i++) {
+            if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0);
+          }
+          return false;
+        };
+        if (remote && isNewer(remote, current)) {
+          const asset = Array.isArray(data.assets) ? data.assets.find((a: any) => /release.*\.apk$/i.test(String(a.name || ''))) : null;
+          if (!cancelled) setUpdateInfo({ version: remote, url: asset?.browser_download_url || data.html_url });
+        }
+      } catch {
+        // ignore network errors
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
   const [view, setView] = useState('dashboard');
   const [online, setOnline] = useState(serverReachable());
   const [pending, setPending] = useState(0);
@@ -435,6 +465,13 @@ export default function App() {
       <div className="sidebar-bottom"><div className="user-card"><div className="avatar">{user.full_name?.slice(0,1) || 'ک'}</div><div className="user-info"><b>{user.full_name}</b><small>{singleUser ? 'مالک · همه بخش‌ها' : `${roles[user.role] || user.role}${user.user_code ? ` · ${user.user_code}` : ''}`}</small></div></div>{(!singleUser || mode?.lock_enabled) && <button className="logout" onClick={signOut}>{singleUser ? 'قفل برنامه' : 'خروج از حساب'}</button>}</div>
     </aside>
     <main className="main-area">
+      {updateInfo && (
+        <div className="notice" role="status">
+          <span>نسخهٔ تازه {updateInfo.version} برای Android موجود است.</span>
+          <button className="primary" onClick={() => window.open(updateInfo.url, '_system')}>دانلود</button>
+          <button onClick={() => setUpdateInfo(null)}>×</button>
+        </div>
+      )}
       <header className="topbar"><div className="mobile-brand">سامانه مدیریت عملیات گمرکی</div><div className="top-status">{singleUser ? <span className="network on"><i />نسخه تک‌کاربره · پایگاه داده اختصاصی</span> : <span className={`network ${online?'on':'off'}`}><i />{online?'متصل به اینترنت':'حالت آفلاین'}</span>}{!singleUser && <span className="queue-badge">صف همگام‌سازی: {pending}</span>}{!singleUser && !isNativeAndroid() && <button className="sync-btn" onClick={() => syncNow()} disabled={busy || !online || !hasToken()}>{busy?'در حال همگام‌سازی…':'همگام‌سازی ↻'}</button>}</div></header>
       {notice && <div className="notice" role="status"><span>{notice}</span><button onClick={()=>setNotice('')}>×</button></div>}
       {view==='dashboard' && <Dashboard cases={cases} totals={totals} pending={pending} onGo={setView} canCreate={user.role !== 'ACCOUNTING'} singleUser={singleUser} />}
