@@ -96,6 +96,29 @@ describe('sync ordering', () => {
   });
 });
 
+describe('two sync runs at once', () => {
+  it('sends each queued operation to the server only once', async () => {
+    for (let i = 0; i < 25; i += 1) await db.addQueue('CREATE_DRIVER', { id: `d${i}`, full_name: `D${i}` }, 'u1');
+    const sent: string[] = [];
+    serve(async (path, options) => {
+      // Keep each request in flight so both callers would overlap without a guard.
+      await new Promise(resolve => setTimeout(resolve, 2));
+      if (path !== '/drivers') throw new Error(`unexpected ${path}`);
+      const body = JSON.parse(String(options.body));
+      sent.push(body.id);
+      return body;
+    });
+
+    const [first, second] = await Promise.all([sync.syncPending('u1'), sync.syncPending('u1')]);
+
+    expect(sent).toHaveLength(25);
+    expect(new Set(sent).size).toBe(25);
+    expect(first.done).toBe(25);
+    expect(second.done).toBe(25);
+    expect(await db.allQueue()).toHaveLength(0);
+  });
+});
+
 describe('conflict handling under load', () => {
   it('blocks only the records a 409 touches and keeps unrelated work moving', async () => {
     const bad = await db.addQueue('CREATE_EXPENSE', { local_expense_id: 'locA', truck_case_id: 'caseA', client_uuid: 'cuA' }, 'u1');
