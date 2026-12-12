@@ -86,25 +86,6 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
 
-      - name: Check the debug APK version against package.json
-        working-directory: frontend
-        run: |
-          APK=android/app/build/outputs/apk/debug/app-debug.apk
-          AAPT="$(ls -1 "$ANDROID_HOME"/build-tools/*/aapt 2>/dev/null | sort -V | tail -1)"
-          [ -x "$AAPT" ] || { echo "aapt not found in $ANDROID_HOME/build-tools"; exit 1; }
-          BADGING="$("$AAPT" dump badging "$APK")"
-          CODE="$(printf '%s\n' "$BADGING" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" | head -1)"
-          NAME="$(printf '%s\n' "$BADGING" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p" | head -1)"
-          EXPECTED_NAME="$(node -p "require('./package.json').version")"
-          EXPECTED_CODE="$(node -p "const v=require('./package.json').version.split('.').map(Number); v[0]*10000+v[1]*100+v[2]")"
-          echo "APK: versionName='$NAME' versionCode='$CODE'"
-          echo "package.json: versionName='$EXPECTED_NAME' versionCode='$EXPECTED_CODE'"
-          if [ "$NAME" != "$EXPECTED_NAME" ] || [ "$CODE" != "$EXPECTED_CODE" ]; then
-            echo "FAIL: the APK version does not match frontend/package.json (version drift)."
-            exit 1
-          fi
-          echo "OK: the APK version matches frontend/package.json."
-
       - name: Keep the APK as an artifact
         uses: actions/upload-artifact@v4
         with:
@@ -152,29 +133,68 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
 
-      - name: Check the release APK version against package.json
-        if: hashFiles('frontend/android/app/build/outputs/apk/release/app-release.apk') != ''
-        working-directory: frontend
-        run: |
-          APK=android/app/build/outputs/apk/release/app-release.apk
-          AAPT="$(ls -1 "$ANDROID_HOME"/build-tools/*/aapt 2>/dev/null | sort -V | tail -1)"
-          [ -x "$AAPT" ] || { echo "aapt not found in $ANDROID_HOME/build-tools"; exit 1; }
-          BADGING="$("$AAPT" dump badging "$APK")"
-          CODE="$(printf '%s\n' "$BADGING" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" | head -1)"
-          NAME="$(printf '%s\n' "$BADGING" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p" | head -1)"
-          EXPECTED_NAME="$(node -p "require('./package.json').version")"
-          EXPECTED_CODE="$(node -p "const v=require('./package.json').version.split('.').map(Number); v[0]*10000+v[1]*100+v[2]")"
-          echo "APK: versionName='$NAME' versionCode='$CODE'"
-          echo "package.json: versionName='$EXPECTED_NAME' versionCode='$EXPECTED_CODE'"
-          if [ "$NAME" != "$EXPECTED_NAME" ] || [ "$CODE" != "$EXPECTED_CODE" ]; then
-            echo "FAIL: the APK version does not match frontend/package.json (version drift)."
-            exit 1
-          fi
-          echo "OK: the APK version matches frontend/package.json."
-
       - name: Keep the release APK as an artifact
         uses: actions/upload-artifact@v4
         with:
           name: gomrok-android-release-apk
           path: frontend/android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: ignore
+
+  android-version-check:
+    name: Android APK version check
+    runs-on: ubuntu-latest
+    needs: [android-debug, android-release]
+    # This job is not optional. The two APK jobs have continue-on-error, so a
+    # version mismatch must fail here: that turns the whole run red.
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download the debug APK
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: gomrok-android-debug-apk
+          path: apk/debug
+
+      - name: Download the release APK
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: gomrok-android-release-apk
+          path: apk/release
+
+      - name: Compare the APK version with frontend/package.json
+        run: |
+          AAPT="$(ls -1 "$ANDROID_HOME"/build-tools/*/aapt 2>/dev/null | sort -V | tail -1)"
+          if [ ! -x "$AAPT" ]; then
+            echo "aapt not found in $ANDROID_HOME/build-tools."
+            exit 1
+          fi
+          EXPECTED_NAME="$(node -p "require('./frontend/package.json').version")"
+          EXPECTED_CODE="$(node -p "const v=require('./frontend/package.json').version.split('.').map(Number); v[0]*10000+v[1]*100+v[2]")"
+          echo "frontend/package.json: versionName='$EXPECTED_NAME' versionCode='$EXPECTED_CODE'"
+          found=0
+          fails=0
+          for APK in apk/debug/*.apk apk/release/*.apk; do
+            if [ ! -f "$APK" ]; then
+              echo "No APK at $APK, skip."
+              continue
+            fi
+            found=1
+            BADGING="$("$AAPT" dump badging "$APK")"
+            CODE="$(printf '%s\n' "$BADGING" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" | head -1)"
+            NAME="$(printf '%s\n' "$BADGING" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p" | head -1)"
+            echo "$APK: versionName='$NAME' versionCode='$CODE'"
+            if [ "$NAME" != "$EXPECTED_NAME" ] || [ "$CODE" != "$EXPECTED_CODE" ]; then
+              echo "FAIL: version drift between $APK and frontend/package.json."
+              fails=1
+            fi
+          done
+          if [ "$found" -eq 0 ]; then
+            echo "No APK artifact was built, so there is nothing to compare."
+            exit 0
+          fi
+          if [ "$fails" -ne 0 ]; then
+            exit 1
+          fi
+          echo "OK: every APK version matches frontend/package.json."
