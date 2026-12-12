@@ -152,7 +152,7 @@ bash scripts/check_version_docs.sh main
 
 ## ۱۰. دسترس‌پذیری (a11y)
 
-- تست Playwright با axe-core در `frontend/e2e/a11y.spec.ts` صفحهٔ ورود، داشبورد و فهرست پرونده‌ها را با قواعد WCAG 2.0 و 2.1 سطح A و AA می‌آزماید.
+- تست Playwright با axe-core در `frontend/e2e/a11y.spec.ts` صفحهٔ ورود، داشبورد، فهرست پرونده‌ها، صندوق حسابداری، تنظیمات و عیب‌یابی را با قواعد WCAG 2.0 و 2.1 سطح A و AA می‌آزماید.
 - فقط خطاهای serious و critical باعث شکست می‌شوند.
 - این تست در CI در کار «Accessibility (axe)» اجرا می‌شود و اختیاری نیست.
 - رنگ متن‌های کم‌کنتراست در `styles.css` اصلاح شد تا نسبت کنتراست به حد لازم برسد.

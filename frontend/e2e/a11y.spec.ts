@@ -26,6 +26,25 @@ test('login page has no serious accessibility violations', async ({ page }) => {
   await expectNoSeriousViolations(page);
 });
 
+async function openPage(page: Page, nav: string, heading: string) {
+  await signIn(page);
+  await page.getByRole('button', { name: new RegExp(nav) }).click();
+  await expect(page.getByRole('heading', { name: heading, exact: true })).toBeVisible();
+  await expectNoSeriousViolations(page);
+}
+
+test('accounting page has no serious accessibility violations', async ({ page }) => {
+  await openPage(page, 'صندوق حسابداری', 'صندوق حسابداری');
+});
+
+test('settings page has no serious accessibility violations', async ({ page }) => {
+  await openPage(page, 'تنظیمات و هزینه‌ها', 'تنظیمات و انواع هزینه');
+});
+
+test('diagnostics page has no serious accessibility violations', async ({ page }) => {
+  await openPage(page, 'عیب‌یابی', 'عیب‌یابی');
+});
+
 test('dashboard and trailer list have no serious accessibility violations', async ({ page }) => {
   await signIn(page);
   await expectNoSeriousViolations(page);
