@@ -21,6 +21,25 @@ jobs:
           cache: pip
           cache-dependency-path: backend/requirements.txt
 
+      - name: Check that the version has one source
+        run: |
+          PKG="$(node -p "require('./frontend/package.json').version")"
+          LOCK="$(node -p "require('./frontend/package-lock.json').version")"
+          LOCK_PKG="$(node -p "require('./frontend/package-lock.json').packages[''].version")"
+          echo "frontend/package.json: $PKG"
+          echo "frontend/package-lock.json: $LOCK, packages['']: $LOCK_PKG"
+          if [ "$PKG" != "$LOCK" ] || [ "$PKG" != "$LOCK_PKG" ]; then
+            echo "FAIL: package-lock.json and package.json have different versions."
+            echo "Run node scripts/bump_version.mjs patch to set both."
+            exit 1
+          fi
+          if grep -nE '^[[:space:]]*version(Code|Name)[[:space:]]+([0-9]+|")' frontend/android/app/build.gradle; then
+            echo "FAIL: frontend/android/app/build.gradle sets the version by hand."
+            echo "Remove those lines: the version comes from frontend/package.json."
+            exit 1
+          fi
+          echo "OK: the version is in one place (frontend/package.json)."
+
       - name: Install backend dependencies
         run: pip install -r backend/requirements-dev.txt
 
