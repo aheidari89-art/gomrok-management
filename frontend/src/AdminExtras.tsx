@@ -128,17 +128,40 @@ export function BackupSettingsPanel() {
 
 const ACTIONS: Record<string, string> = { LOGIN: 'ورود', LOGIN_FAILED: 'ورود ناموفق', LOGOUT: 'خروج', PASSWORD_CHANGE: 'تغییر رمز', CREATE: 'ایجاد', UPDATE: 'ویرایش',
   DELETE: 'حذف', UPDATE_AMOUNT: 'اصلاح مبلغ', STATUS_CHANGE: 'تغییر وضعیت', UPLOAD: 'بارگذاری سند', EXPORTED: 'ارسال حسابداری', REQUEST_DELETE: 'درخواست حذف تریلی', DELETE_CASE: 'حذف تریلی', REJECT_DELETE: 'رد درخواست حذف', CREATE_EXPORT: 'ساخت بسته',
-  UPDATE_TARIFF: 'تغییر تعرفه', UPDATE_MODULES: 'تغییر نمایش بخش‌ها', UPDATE_BACKUP_SETTINGS: 'تغییر تنظیمات پشتیبان', BACKUP: 'پشتیبان‌گیری', ACCOUNTING_ACK: 'تأیید دریافت' };
+  UPDATE_TARIFF: 'تغییر تعرفه', UPDATE_MODULES: 'تغییر نمایش بخش‌ها', UPDATE_BACKUP_SETTINGS: 'تغییر تنظیمات پشتیبان', BACKUP: 'پشتیبان‌گیری', ACCOUNTING_ACK: 'تأیید دریافت',
+  EXPORT_AUDIT: 'خروجی گزارش ممیزی', UPDATE_AUDIT_RETENTION: 'تغییر سیاست نگهداری ممیزی' };
 
 export function AuditLogPanel() {
   const [rows, setRows] = useState<any[]>([]); const [action, setAction] = useState(''); const [message, setMessage] = useState('');
+  const [status, setStatus] = useState<any>(null); const [days, setDays] = useState(730);
   async function load() {
     try { setRows(await api<any[]>(`/audit-logs?limit=300${action ? `&action=${action}` : ''}`)); } catch (e: any) { setMessage(e.message); }
   }
-  useEffect(() => { void load(); }, [action]);
+  async function loadStatus() {
+    try { const r = await api<any>('/audit-logs/retention'); setStatus(r.status); setDays(r.settings.retention_days); } catch (e: any) { setMessage(e.message); }
+  }
+  useEffect(() => { void load(); void loadStatus(); }, [action]);
+  async function exportLogs(format: 'csv' | 'json') {
+    try {
+      const blob = await api<Blob>(`/audit-logs/export?format=${format}${action ? `&action=${action}` : ''}`);
+      downloadBlob(blob, `Gomrok-Audit-${fileStamp()}.${format}`);
+      setMessage('خروجی گرفته شد. فایل را در محل امن نگه دارید.'); void loadStatus();
+    } catch (e: any) { setMessage(e.message); }
+  }
+  async function saveRetention() {
+    try {
+      const r = await api<any>('/audit-logs/retention', { method: 'PUT', body: JSON.stringify({ retention_days: Number(days) }) });
+      setStatus(r.status); setDays(r.settings.retention_days); setMessage('سیاست نگهداری ذخیره شد.'); void load();
+    } catch (e: any) { setMessage(e.message); }
+  }
   return <div className="panel"><div className="panel-head"><div><h2>گزارش ورودها و تغییرات سامانه</h2><p>هر ورود، خروج و تغییر با کاربر، تاریخ و ساعت ثبت می‌شود و قابل حذف نیست.</p></div>
-    <div className="inline-actions"><select value={action} onChange={e => setAction(e.target.value)}><option value="">همه رویدادها</option>{Object.entries(ACTIONS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select><button className="secondary" onClick={load}>بازخوانی</button></div></div>
+    <div className="inline-actions"><select value={action} onChange={e => setAction(e.target.value)}><option value="">همه رویدادها</option>{Object.entries(ACTIONS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select><button className="secondary" onClick={load}>بازخوانی</button><button className="secondary" onClick={() => exportLogs('csv')}>خروجی CSV</button><button className="secondary" onClick={() => exportLogs('json')}>خروجی JSON</button></div></div>
     {message && <p className="muted">{message}</p>}
+    <div className="inline-actions" style={{ marginBottom: 8 }}>
+      <label className="field" style={{ maxWidth: 200 }}><span>نگهداری در دیتابیس (روز)</span><input type="number" min={30} max={3650} value={days} onChange={e => setDays(Number(e.target.value))} /></label>
+      <button className="secondary" onClick={saveRetention}>ذخیره سیاست</button>
+    </div>
+    {status && <p className="muted">سیاست نگهداری: {status.retention_days} روز · کل رکوردها: {status.total} · قدیمی‌تر از سیاست: {status.older_than_policy}. حذف خودکار انجام نمی‌شود؛ برای نگهداری بلندمدت خروجی بگیرید.</p>}
     <div className="table-wrap" style={{ maxHeight: 420 }}><table><thead><tr><th>تاریخ و ساعت</th><th>کاربر</th><th>رویداد</th><th>بخش</th><th>جزئیات</th></tr></thead><tbody>
       {rows.map(r => <tr key={r.id}><td>{formatJalaliDateTime(r.created_at)}</td><td>{r.full_name || r.username || '—'}</td><td>{ACTIONS[r.action] || r.action}</td><td>{r.entity_type}</td><td className="mono" title={r.new_value || ''}>{(r.new_value || '').slice(0, 70)}</td></tr>)}
     </tbody></table></div></div>;

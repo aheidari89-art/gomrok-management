@@ -64,6 +64,11 @@ class BackupSettingsIn(BaseModel):
     include_documents: bool = True
 
 
+class AuditRetentionIn(BaseModel):
+    """How many days audit rows stay in the live database for quick access."""
+    retention_days: int = Field(..., ge=30, le=3650)
+
+
 class ClientErrorIn(BaseModel):
     message: str = Field(..., max_length=500)
     detail: str = Field("", max_length=4000)

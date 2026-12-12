@@ -91,7 +91,9 @@ ZIP دارای `Accounting.xlsx` با نه برگه، پوشه `Documents` و `m
 
 ## حسابرسی
 
-`GET /api/audit-logs` برای مدیر سیستم و مدیر عملیات است. فیلتر `entity_type` و `entity_id` دارد. API مسیر update/delete ندارد و Migration triggerهای دیتابیس نیز تغییر و حذف مستقیم ردیف‌های Audit را رد می‌کند.
+`GET /api/audit-logs` برای مدیر سیستم و مدیر عملیات است. فیلتر `entity_type`، `entity_id`، `action`، `from_date` و `to_date` دارد. API مسیر update/delete ندارد و Migration triggerهای دیتابیس نیز تغییر و حذف مستقیم ردیف‌های Audit را رد می‌کند.
+
+`GET /api/audit-logs/retention` و `PUT /api/audit-logs/retention` فقط برای مدیر سیستم است. مدت نگهداری پیش‌فرض ۷۳۰ روز و بازهٔ مجاز ۳۰ تا ۳۶۵۰ روز است. `GET /api/audit-logs/export` با `format=csv|json` خروجی بازه‌دار می‌دهد و خودش با رویداد `EXPORT_AUDIT` ثبت می‌شود. سیاست کامل در `docs/audit.md` است.
 
 ## فهرست کامل مسیرها (تولیدشده از کد، نسخه 0.6.2)
 

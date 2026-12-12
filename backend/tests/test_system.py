@@ -365,6 +365,43 @@ def test_api_security_headers_and_no_store(client):
     assert response.headers.get('x-frame-options') == 'DENY'
 
 
+def test_audit_retention_policy_and_export(client, admin_headers):
+    default = client.get('/api/audit-logs/retention', headers=admin_headers)
+    assert default.status_code == 200
+    assert default.json()['settings']['retention_days'] == 730
+
+    changed = client.put('/api/audit-logs/retention', headers=admin_headers, json={'retention_days': 365})
+    assert changed.status_code == 200
+    assert changed.json()['settings']['retention_days'] == 365
+    assert changed.json()['status']['retention_days'] == 365
+
+    csv_export = client.get('/api/audit-logs/export?format=csv', headers=admin_headers)
+    assert csv_export.status_code == 200
+    assert 'text/csv' in csv_export.headers['content-type']
+    assert 'attachment' in csv_export.headers['content-disposition']
+    text = csv_export.content.decode('utf-8-sig')
+    assert 'زمان' in text and 'UPDATE_AUDIT_RETENTION' in text
+
+    # The export itself is an auditable action.
+    rows = client.get('/api/audit-logs?action=EXPORT_AUDIT', headers=admin_headers).json()
+    assert rows and rows[0]['action'] == 'EXPORT_AUDIT'
+
+    json_export = client.get('/api/audit-logs/export?format=json&action=EXPORT_AUDIT', headers=admin_headers)
+    assert json_export.status_code == 200
+    assert all(item['action'] == 'EXPORT_AUDIT' for item in json_export.json())
+
+    empty = client.get('/api/audit-logs', headers=admin_headers,
+                       params={'from_date': '2000-01-01T00:00:00+00:00', 'to_date': '2000-01-02T00:00:00+00:00'})
+    assert empty.status_code == 200 and empty.json() == []
+
+
+def test_audit_export_requires_admin(client, admin_headers):
+    from conftest import make_accountant
+    _, accountant = make_accountant(client, admin_headers)
+    assert client.get('/api/audit-logs/export', headers=accountant).status_code == 403
+    assert client.get('/api/audit-logs/retention', headers=accountant).status_code == 403
+
+
 def test_readiness_reports_each_dependency(client):
     response = client.get('/ready')
     assert response.status_code == 200
