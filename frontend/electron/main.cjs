@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const { spawn } = require('node:child_process');
 const { randomBytes } = require('node:crypto');
 const { importLegacyData } = require('./legacy-import.cjs');
+const { autoUpdater } = require('electron-updater');
 
 let mainWindow;
 let backendProcess;
@@ -162,6 +163,31 @@ app.whenReady().then(async () => {
       dialog.showErrorBox('سرویس داخلی اجرا نشد', `${startupError}\n\nدر صفحه ورود، بخش «عیب‌یابی اتصال» را باز کنید.`);
     }
     createWindow();
+    if (app.isPackaged) {
+      autoUpdater.autoDownload = false;
+      autoUpdater.autoInstallOnAppQuit = true;
+      autoUpdater.verifyUpdateCodeSignature = false;
+      autoUpdater.on('update-available', (info) => {
+        dialog.showMessageBox(mainWindow, {
+          type: 'info',
+          title: 'به‌روزرسانی موجود است',
+          message: `نسخهٔ جدید (${info.version}) آمادهٔ دانلود است. آیا دانلود شود؟`,
+          buttons: ['دانلود', 'بعداً'],
+          defaultId: 0, cancelId: 1
+        }).then(({ response }) => { if (response === 0) autoUpdater.downloadUpdate(); });
+      });
+      autoUpdater.on('update-downloaded', () => {
+        dialog.showMessageBox(mainWindow, {
+          type: 'info',
+          title: 'به‌روزرسانی آمادهٔ نصب',
+          message: 'دانلود کامل شد. برنامه بسته و نصب می‌شود.',
+          buttons: ['نصب و راه‌اندازی مجدد', 'بعداً'],
+          defaultId: 0, cancelId: 1
+        }).then(({ response }) => { if (response === 0) autoUpdater.quitAndInstall(); });
+      });
+      autoUpdater.on('error', (err) => { console.error('autoUpdater error', err && err.stack ? err.stack : err); });
+      autoUpdater.checkForUpdates().catch((err) => console.error('autoUpdater check failed', err));
+    }
   } catch (error) {
     dialog.showErrorBox('راه‌اندازی سامانه ناموفق بود', String(error?.stack || error));
     app.quit();
