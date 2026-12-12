@@ -1,5 +1,7 @@
 # سامانه جامع مدیریت عملیات گمرکی و ترخیص تریلی
 
+[![CI](https://github.com/aheidari89-art/gomrok-management/actions/workflows/ci.yml/badge.svg)](https://github.com/aheidari89-art/gomrok-management/actions/workflows/ci.yml)
+
 **نام فنی:** Gomrok Management System  
 **نسخه:** 0.6.2 (واریزی، حساب بانکی و صورتحساب بانکی)  
 **زبان رابط:** فارسی و راست‌چین  
@@ -32,7 +34,7 @@
 
 ## نتایج آزمون این تحویل
 
-- بک‌اند: **۶۴ تست خودکار موفق** با SQLite آزمایشی و داده‌های ساختگی.
+- بک‌اند: **۶۴ تست خودکار موفق** با SQLite آزمایشی و داده‌های ساختگی. در CI نتیجه «۶۳ پاس، ۱ رد» است؛ تست سازگاری اسکیمای hesab gomrok به‌خاطر نبود آن اسکیما رد می‌شود.
 - فرانت‌اند: **۵ تست Vitest** برای فرم ثبت و ویرایش واریزی.
 - Alembic: ارتقای دیتابیس آزمایشی تا `0010_banks_bank_lines` موفق.
 - Audit guard: UPDATE و DELETE روی audit log در SQLite آزمایشی رد شدند.

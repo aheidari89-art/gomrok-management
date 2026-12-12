@@ -15,6 +15,8 @@ PYTHONPATH=. python -m pytest -q
 
 نتیجه: **64 passed**.
 
+در CI نتیجه «۶۳ پاس، ۱ رد» است. تست سازگاری اسکیمای hesab gomrok در مخزن نیست و خودش را رد می‌کند. روی این ماشین فایل اسکیما موجود بود، پس هر ۶۴ تست اجرا شد.
+
 پوشش آزمون:
 
 - ورود، role protection و عدم دسترسی کاربر حسابداری به مسیرهای عملیاتی.
@@ -98,7 +100,7 @@ bash scripts/test_all.sh
 فایل `.github/workflows/ci.yml` همین دو مجموعه را روی هر `push` و هر `pull_request` در GitHub Actions اجرا می‌کند.
 
 - کار روی `ubuntu-latest` با Python 3.12 و Node.js 20 اجرا می‌شود.
-- بک‌اند: نصب `requirements.txt` و `pytest`، بعد `python -m pytest -q` در پوشهٔ `backend`.
+- بک‌اند: نصب `backend/requirements-dev.txt` (شامل `requirements.txt`، `pytest` و `httpx` که `starlette.testclient` لازم دارد)، بعد `python -m pytest -q` در پوشهٔ `backend`.
 - فرانت‌اند: `npm ci`، بعد `npm test` و در پایان `npm run build` در پوشهٔ `frontend`. مرحلهٔ build همان `tsc -b && vite build` است، پس خطای TypeScript و خطای بسته‌بندی Vite پیش از merge دیده می‌شود.
 - اگر یکی شکست بخورد، آن مرحله در تب Actions قرمز می‌شود و در پول‌ریکوئست به‌صورت بررسی ناموفق نشان داده می‌شود.
 
