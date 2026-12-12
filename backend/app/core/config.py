@@ -38,6 +38,8 @@ class Settings(BaseSettings):
     # Error monitoring (Sentry). Empty disables it.
     sentry_dsn: str = ""
     sentry_traces_sample_rate: float = 0.0
+    # Per-client-IP request limit for /api paths, in a one-minute window. 0 disables it.
+    rate_limit_per_minute: int = 600
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 

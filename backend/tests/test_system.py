@@ -365,6 +365,20 @@ def test_api_security_headers_and_no_store(client):
     assert response.headers.get('x-frame-options') == 'DENY'
 
 
+def test_api_rate_limit_blocks_extra_requests(client, monkeypatch):
+    import app.main as main
+    from app.core.rate_limit import SlidingWindowLimiter
+
+    monkeypatch.setattr(main.settings, 'rate_limit_per_minute', 3)
+    monkeypatch.setattr(main, '_rate_limiter', SlidingWindowLimiter(3))
+
+    responses = [client.get('/api/health') for _ in range(4)]
+    assert [r.status_code for r in responses[:3]] == [200, 200, 200]
+    assert responses[3].status_code == 429
+    assert int(responses[3].headers['retry-after']) >= 1
+    assert 'مجاز' in responses[3].json()['detail']
+
+
 def test_audit_retention_policy_and_export(client, admin_headers):
     default = client.get('/api/audit-logs/retention', headers=admin_headers)
     assert default.status_code == 200

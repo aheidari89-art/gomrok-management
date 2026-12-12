@@ -158,6 +158,24 @@ describe('conflict handling under load', () => {
   });
 });
 
+describe('server rate limit', () => {
+  it('keeps the queue and stops the run when the server answers 429', async () => {
+    await db.addQueue('CREATE_DRIVER', { id: 'd1' }, 'u1');
+    await db.addQueue('CREATE_DRIVER', { id: 'd2' }, 'u1');
+    serve(() => { throw httpError(429, 'too many requests'); });
+
+    const result = await sync.syncPending('u1');
+
+    expect(result.done).toBe(0);
+    expect(result.failed).toBe(1);
+    const remaining = await db.allQueue();
+    expect(remaining).toHaveLength(2); // later items stay PENDING for a later run
+    expect(remaining[0].status).toBe('FAILED');
+    expect(remaining[0].error).toContain('محدود');
+    expect(remaining[1].status).toBe('PENDING');
+  });
+});
+
 describe('conflict resolution', () => {
   it('REAPPLY moves a case update to the server version for a clean retry', async () => {
     const item = await db.addQueue('UPDATE_CASE', { id: 'c1', payload: { notes: 'local' } }, 'u1');
