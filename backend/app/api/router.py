@@ -476,10 +476,12 @@ def put_modules(data: ModulesIn, db: Session = Depends(get_db), user: User = Dep
 
 
 @router.get("/admin/backup")
-def admin_backup(db: Session = Depends(get_db), user: User = Depends(require_roles(*ADMIN_ROLES))):
-    """Full backup ZIP: every table as JSON plus the stored documents, named with a Jalali date-time."""
-    name, data = build_backup(db)
-    log_action(db, user.id, "BACKUP", "System", "backup", new_value={"file": name})
+def admin_backup(password: str | None = Query(default=None, max_length=200),
+                db: Session = Depends(get_db), user: User = Depends(require_roles(*ADMIN_ROLES))):
+    """Full backup ZIP: every table as JSON plus the stored documents, named with a Jalali date-time.
+    When 'password' is given the ZIP is encrypted with AES-256 (WinZip-compatible)."""
+    name, data = build_backup(db, password=password)
+    log_action(db, user.id, "BACKUP", "System", "backup", new_value={"file": name, "encrypted": bool(password)})
     db.commit()
     return StreamingResponse(io.BytesIO(data), media_type="application/zip",
                              headers={"Content-Disposition": f'attachment; filename="{name}"'})
@@ -505,12 +507,13 @@ def update_backup_settings(data: BackupSettingsIn, db: Session = Depends(get_db)
 
 
 @router.post("/admin/backups/run")
-def run_backup_to_folder(db: Session = Depends(get_db), user: User = Depends(require_roles(*ADMIN_ROLES))):
+def run_backup_to_folder(password: str | None = Query(default=None, max_length=200),
+                        db: Session = Depends(get_db), user: User = Depends(require_roles(*ADMIN_ROLES))):
     try:
-        result = save_backup_to_folder(db)
+        result = save_backup_to_folder(db, password=password)
     except OSError:
         raise HTTPException(500, "ذخیره نسخه پشتیبان در پوشه انجام نشد؛ مسیر پوشه را در تنظیمات بررسی کنید")
-    log_action(db, user.id, "BACKUP", "System", "backup", new_value={"file": result["name"], "folder": result["folder"]})
+    log_action(db, user.id, "BACKUP", "System", "backup", new_value={"file": result["name"], "folder": result["folder"], "encrypted": bool(password)})
     db.commit()
     return {**result, "backups": list_backups(get_backup_settings(db))}
 
