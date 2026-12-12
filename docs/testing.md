@@ -97,13 +97,18 @@ bash scripts/test_all.sh
 
 ### CI در گیت‌هاب
 
-فایل `.github/workflows/ci.yml` همین دو مجموعه را روی هر `push` و هر `pull_request` در GitHub Actions اجرا می‌کند.
+فایل `.github/workflows/ci.yml` همین دو مجموعه را روی هر `push`، هر `pull_request` و همچنین با اجرای دستی (`workflow_dispatch`) در GitHub Actions اجرا می‌کند. برای شروع اجرا بدون push کردن commit خالی، از تب Actions دکمهٔ «Run workflow» را بزنید یا این فرمان را اجرا کنید:
+
+```bash
+gh workflow run ci.yml --ref main
+```
 
 - کار روی `ubuntu-latest` با Python 3.12 و Node.js 20 اجرا می‌شود.
 - بک‌اند: نصب `backend/requirements-dev.txt` (شامل `requirements.txt`، `pytest` و `httpx` که `starlette.testclient` لازم دارد)، بعد `python -m pytest -q` در پوشهٔ `backend`.
 - فرانت‌اند: `npm ci`، بعد `npm test` و در پایان `npm run build` در پوشهٔ `frontend`. مرحلهٔ build همان `tsc -b && vite build` است، پس خطای TypeScript و خطای بسته‌بندی Vite پیش از merge دیده می‌شود.
 - کار سوم و **اختیاری** با نام «Android release APK (optional)» نسخهٔ امضاشدهٔ Release را می‌سازد و به‌عنوان artifact با نام `gomrok-android-release-apk` نگه می‌دارد. این کار فقط وقتی کلید امضا در secretهای مخزن باشد اجرا می‌شود. نام secretها: `ANDROID_KEYSTORE_BASE64`، `ANDROID_KEYSTORE_PASSWORD`، `ANDROID_KEY_ALIAS` و `ANDROID_KEY_PASSWORD`. بدون آن‌ها کار پیام می‌دهد و بدون خطا تمام می‌شود.
 - کار دوم و **اختیاری** با نام «Android debug APK (optional)» فایل APK دیباگ را با JDK 17 و Gradle می‌سازد و آن را به‌عنوان artifact با نام `gomrok-android-debug-apk` نگه می‌دارد. چون `continue-on-error` دارد، شکست آن merge را نمی‌بندد، اما در پول‌ریکوئست قرمز دیده می‌شود.
+- هر دو کار Android یک مرحلهٔ بررسی نسخه دارند: با `aapt dump badging` مقدار واقعی `versionName` و `versionCode` را از APK ساخته‌شده می‌خوانند و با `frontend/package.json` مقایسه می‌کنند. `versionCode` باید برابر `major*10000 + minor*100 + patch` باشد. اگر یکی نباشد، مرحله با خطا و پیام «version drift» متوقف می‌شود. این مرحله در کار Release فقط وقتی اجرا می‌شود که APK امضاشده ساخته شده باشد.
 - اگر یکی شکست بخورد، آن مرحله در تب Actions قرمز می‌شود و در پول‌ریکوئست به‌صورت بررسی ناموفق نشان داده می‌شود.
 
 این فایل باید در ریشهٔ همان مخزنی باشد که به GitHub فرستاده می‌شود. اگر مخزن از پوشهٔ بالاتر شروع می‌شود، مسیرهای `backend/` و `frontend/` را با پیشوند پوشهٔ پروژه به‌روز کنید.

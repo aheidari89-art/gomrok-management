@@ -86,7 +86,7 @@ rm -f "$TEMP/keystore.b64"
 
 1. به تب Actions بروید و روی «CI» بزنید.
 2. «Run workflow» را روی شاخهٔ `main` اجرا کنید، یا یک push تازه بزنید.
-3. کار «Android release APK (optional)» باید سبز شود و artifact با نام `gomrok-android-release-apk` ساخته شود.
+3. کار «Android release APK (optional)» باید سبز شود و artifact با نام `gomrok-android-release-apk` ساخته شود. پیش از نگه‌داشتن artifact، مرحلهٔ «Check the release APK version against package.json» با `aapt` بررسی می‌کند که `versionName` و `versionCode` داخل APK با `frontend/package.json` یکی باشد.
 4. artifact را دانلود کنید و امضا را بررسی کنید:
 
 ```bash
