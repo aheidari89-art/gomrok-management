@@ -1,3 +1,13 @@
+## 0.6.3
+- Audit panel in the admin area: set the retention window (30 to 3650 days, default 730), see how many records are older than it, and download CSV or JSON. Each download is itself recorded as `EXPORT_AUDIT`. Nothing is deleted automatically because the audit log is append-only.
+- Request limiting per client IP (600 per minute by default, `RATE_LIMIT_PER_MINUTE`), with `Retry-After` on 429. Loopback calls from the desktop app are exempt, and offline sync stops safely on 429. Behind nginx the API uses the real client address, not the proxy address, from a `TRUSTED_PROXIES` list.
+- A stricter separate limit for expensive routes (backup, accounting, report and audit exports, AI diagnosis): 10 per minute per IP per route (`HEAVY_RATE_LIMIT_PER_MINUTE`).
+- Readiness at `/ready` now checks the database and write access to documents and exports, and a scheduled workflow opens an issue when the site is not ready.
+- Docker: API, web and backup images are built and published to GHCR; pull requests build the images without pushing. The PostgreSQL backup and restore drill runs in CI.
+- Security and delivery: optional Sentry monitoring, AES-256 encrypted backup ZIP, Dependabot, SBOM generation, OpenAPI contract check, Electron auto-update, Android update prompt, and release notes generated from pull requests.
+- Accessibility checks with axe cover sign-in, dashboard, cases, accounting, settings and diagnostics; low-contrast helper text was fixed.
+- Tests: Playwright end-to-end smoke and case flows, concurrent sync deduplication, queue stress cases, and a fix so the audit table refreshes after an export.
+
 ## 0.6.2
 - New `receipts` table: money received for a trailer case, with rial and dollar amounts, receipt type, bank account, date/time, description and creator (migration 0009).
 - New `banks` and `bank_lines` tables: bank accounts with all 14 accounting fields, and statement lines with debit/credit and reason (migration 0010).
