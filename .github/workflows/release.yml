@@ -1,0 +1,87 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release-apk:
+    name: Build and publish signed release APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check that the tag matches package.json
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          PKG="frontend/package.json"
+          PKG_VERSION="$(node -p "require('./${PKG}').version")"
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          echo "package.json: $PKG_VERSION"
+          echo "tag: $TAG_VERSION"
+          if [ "$PKG_VERSION" != "$TAG_VERSION" ]; then
+            echo "FAIL: the tag does not match frontend/package.json."
+            exit 1
+          fi
+          echo "OK: the tag matches frontend/package.json."
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Build signed release APK
+        working-directory: frontend
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          GOMROK_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          GOMROK_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          GOMROK_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "No signing secrets set. Cannot build a signed release APK."
+            exit 1
+          fi
+          npm ci
+          npm run build
+          npx cap sync android
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          export GOMROK_KEYSTORE_PATH="$RUNNER_TEMP/release.jks"
+          cd android
+          chmod +x gradlew
+          for i in 1 2 3; do
+            if ./gradlew assembleRelease --no-daemon; then
+              break
+            fi
+            echo "Gradle build failed on attempt $i, retrying..."
+            sleep 15
+          done
+          if [ ! -f app/build/outputs/apk/release/app-release.apk ]; then
+            echo "FAIL: the release APK was not built."
+            exit 1
+          fi
+
+      - name: Publish the APK to the GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          APK="frontend/android/app/build/outputs/apk/release/app-release.apk"
+          ASSET="$APK#Gomrok-Management-Android-release.apk"
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "$ASSET" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "$ASSET" --title "$GITHUB_REF_NAME" --notes "Automated release build."
+          fi
