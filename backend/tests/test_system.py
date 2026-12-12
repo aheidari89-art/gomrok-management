@@ -365,6 +365,16 @@ def test_api_security_headers_and_no_store(client):
     assert response.headers.get('x-frame-options') == 'DENY'
 
 
+def test_readiness_reports_each_dependency(client):
+    response = client.get('/ready')
+    assert response.status_code == 200
+    body = response.json()
+    assert body['status'] == 'ready'
+    assert body['checks'] == {'database': 'connected', 'upload_dir': 'writable', 'export_dir': 'writable'}
+    assert body['version']
+    assert client.get('/api/health').json()['version'] == body['version']
+
+
 def test_cors_preflight_allows_idempotency_header(client):
     response = client.options('/api/accounting/export', headers={
         'Origin': 'http://localhost:5173',

@@ -1,0 +1,85 @@
+name: Uptime check
+
+on:
+  schedule:
+    # GitHub may delay a scheduled run by a few minutes; this is a watchdog, not an SLA probe.
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: uptime-check
+  cancel-in-progress: false
+
+# Set the repository variable GOMROK_HEALTH_URL to the public readiness URL, for example
+#   https://gomrok.example.com/ready
+# Optional: set the repository secret GOMROK_ALERT_WEBHOOK to a Slack/Mattermost/Rocket.Chat
+# webhook to get a message outside GitHub. Without either value the job skips with a notice.
+jobs:
+  check:
+    name: Probe /ready and alert
+    runs-on: ubuntu-latest
+    env:
+      HEALTH_URL: ${{ vars.GOMROK_HEALTH_URL }}
+    steps:
+      - name: Check that a target is configured
+        id: target
+        run: |
+          if [ -z "$HEALTH_URL" ]; then
+            echo "::notice::GOMROK_HEALTH_URL is not set. Add it in Settings > Secrets and variables > Actions > Variables."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Probe readiness (3 attempts)
+        id: probe
+        if: steps.target.outputs.skip != 'true'
+        run: |
+          ok=false
+          for attempt in 1 2 3; do
+            code="$(curl -sS -o /tmp/ready.body -w '%{http_code}' --max-time 10 "$HEALTH_URL" || echo 000)"
+            echo "attempt $attempt: HTTP $code"
+            if [ "$code" = "200" ]; then ok=true; break; fi
+            sleep 20
+          done
+          echo "ok=$ok" >> "$GITHUB_OUTPUT"
+          echo "body=$(head -c 400 /tmp/ready.body 2>/dev/null | tr '\n' ' ')" >> "$GITHUB_OUTPUT"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+
+      - name: Open or update the incident issue
+        if: steps.target.outputs.skip != 'true' && steps.probe.outputs.ok == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WEBHOOK: ${{ secrets.GOMROK_ALERT_WEBHOOK }}
+          CODE: ${{ steps.probe.outputs.code }}
+          BODY: ${{ steps.probe.outputs.body }}
+          TITLE: "Service not ready: ${{ vars.GOMROK_HEALTH_URL }}"
+        run: |
+          DETAIL="Probe returned HTTP \`$CODE\` after 3 attempts at $(date -u '+%Y-%m-%d %H:%M UTC').\n\n\`\`\`\n$BODY\n\`\`\`"
+          gh label create incident --color B60205 --description "Automatic uptime alert" >/dev/null 2>&1 || true
+          NUM="$(gh issue list --label incident --state open --json number,title --jq '.[] | select(.title == env.TITLE) | .number' | head -1)"
+          if [ -n "$NUM" ]; then
+            gh issue comment "$NUM" --body "$DETAIL"
+          else
+            gh issue create --title "$TITLE" --label incident --body "$DETAIL"
+          fi
+          if [ -n "$WEBHOOK" ]; then
+            jq -n --arg text ":rotating_light: $TITLE (HTTP $CODE). ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" '{text:$text}' \
+              | curl -sS -X POST -H 'Content-Type: application/json' --data-binary @- "$WEBHOOK" || true
+          fi
+          exit 1
+
+      - name: Close the incident after recovery
+        if: steps.target.outputs.skip != 'true' && steps.probe.outputs.ok == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: "Service not ready: ${{ vars.GOMROK_HEALTH_URL }}"
+        run: |
+          NUM="$(gh issue list --label incident --state open --json number,title --jq '.[] | select(.title == env.TITLE) | .number' | head -1)"
+          if [ -n "$NUM" ]; then
+            gh issue close "$NUM" --comment "Recovered: $HEALTH_URL answered HTTP 200 at $(date -u '+%Y-%m-%d %H:%M UTC')."
+          fi
