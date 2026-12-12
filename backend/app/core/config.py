@@ -40,6 +40,9 @@ class Settings(BaseSettings):
     sentry_traces_sample_rate: float = 0.0
     # Per-client-IP request limit for /api paths, in a one-minute window. 0 disables it.
     rate_limit_per_minute: int = 600
+    # Stricter per-client-IP limit for expensive actions (backup, file exports, AI diagnosis).
+    # Each heavy route has its own bucket. 0 disables this extra limit.
+    heavy_rate_limit_per_minute: int = 10
     # Comma-separated IPs/CIDRs of reverse proxies allowed to name the client in
     # X-Forwarded-For / X-Real-IP. The Docker deployment sets the internal network.
     trusted_proxies: str = ""

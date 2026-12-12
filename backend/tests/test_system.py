@@ -379,6 +379,26 @@ def test_api_rate_limit_blocks_extra_requests(client, monkeypatch):
     assert 'مجاز' in responses[3].json()['detail']
 
 
+def test_api_heavy_route_has_a_stricter_limit(client, admin_headers, monkeypatch):
+    import app.main as main
+    from app.core.rate_limit import HEAVY_BUCKETS, SlidingWindowLimiter
+
+    monkeypatch.setattr(main.settings, 'heavy_rate_limit_per_minute', 1)
+    monkeypatch.setattr(main, '_heavy_limiters',
+                        {name: SlidingWindowLimiter(1) for name in HEAVY_BUCKETS})
+
+    first = client.get('/api/admin/backup', headers=admin_headers)
+    blocked = client.get('/api/admin/backup', headers=admin_headers)
+    normal = client.get('/api/health')
+
+    assert first.status_code == 200
+    assert blocked.status_code == 429
+    assert int(blocked.headers['retry-after']) >= 1
+    assert 'سنگین' in blocked.json()['detail']
+    # The strict bucket must not affect ordinary API calls.
+    assert normal.status_code == 200
+
+
 def test_api_rate_limit_separates_clients_behind_a_proxy(client, monkeypatch):
     import app.main as main
     from app.core.rate_limit import SlidingWindowLimiter
