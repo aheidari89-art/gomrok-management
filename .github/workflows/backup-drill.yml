@@ -32,6 +32,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Install PostgreSQL 16 client tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client-16
+          for b in pg_dump psql pg_restore; do sudo ln -sf /usr/lib/postgresql/16/bin/$b /usr/local/bin/$b; done
+          pg_dump --version
+
       - name: Seed the database and files
         run: |
           export PGPASSWORD="$POSTGRES_PASSWORD"
