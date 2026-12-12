@@ -24,5 +24,9 @@ frontend/android/app/build/
 frontend/android/local.properties
 frontend/*.keystore
 frontend/*.jks
+*.keystore
+*.jks
+keystore.properties
+frontend/android/keystore.properties
 backend/var/exports/*.zip
 backend/var/documents/
