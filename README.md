@@ -74,6 +74,8 @@ bash scripts/test_all.sh && (cd frontend && npm run build)
 
 همین دو مجموعه در GitHub Actions هم اجرا می‌شوند: فایل `.github/workflows/ci.yml` روی هر push و هر پول‌ریکوئست اجرا می‌شود و خطا را در همان پول‌ریکوئست نشان می‌دهد. بعد از تست فرانت‌اند، مرحلهٔ build (`tsc -b && vite build`) هم اجرا می‌شود تا خطای TypeScript و Vite پیش از merge دیده شود. یک کار اختیاری هم APK دیباگ اندروید را می‌سازد و به‌عنوان artifact نگه می‌دارد؛ شکست آن merge را نمی‌بندد، ولی در پول‌ریکوئست دیده می‌شود. کار اختیاری دیگری با کلید Release امضا می‌کند و APK امضاشده را نگه می‌دارد؛ این کار فقط با secretهای امضا اجرا می‌شود.
 
+راهنمای ساخت secretهای امضا در GitHub در `docs/release-signing.md` است.
+
 برای ساخت محلی APK امضاشده، `scripts\build_android_release.bat` را اجرا کنید. خروجی `dist\Gomrok-Management-Android-release.apk` است. اگر کلید نباشد، اسکریپت یک کلید تازه می‌سازد و رمزش را می‌پرسد.
 
 ## نسخه تک‌کاربره (پیش‌فرض برنامه ویندوز)
