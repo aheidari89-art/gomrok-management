@@ -110,6 +110,19 @@ gh workflow run ci.yml --ref main
 - کار دوم و **اختیاری** با نام «Android debug APK (optional)» فایل APK دیباگ را با JDK 17 و Gradle می‌سازد و آن را به‌عنوان artifact با نام `gomrok-android-debug-apk` نگه می‌دارد. چون `continue-on-error` دارد، شکست آن merge را نمی‌بندد، اما در پول‌ریکوئست قرمز دیده می‌شود.
 - کار چهارم با نام «Android APK version check» بعد از هر دو کار Android اجرا می‌شود. فایل‌های APK دیباگ و Release را دانلود می‌کند و با `aapt dump badging` مقدار واقعی `versionName` و `versionCode` را می‌خواند و با `frontend/package.json` مقایسه می‌کند. `versionCode` باید برابر `major*10000 + minor*100 + patch` باشد.
 - این کار `continue-on-error` ندارد. پس اختلاف نسخه با پیام «version drift» کار را قرمز می‌کند و کل اجرا شکست می‌خورد. اگر APK ساخته نشده باشد، کار پیام می‌دهد و بدون خطا تمام می‌شود؛ چون کارهای Android همچنان اختیاری‌اند.
+- مرحلهٔ «Check that the version has one source» در کار تست پیش از merge بررسی می‌کند که `frontend/package.json` و `frontend/package-lock.json` یک نسخه داشته باشند و `frontend/android/app/build.gradle` نسخه را دستی نگذارد. اگر یکی نباشد، اجرا قرمز می‌شود.
+
+### بالا بردن نسخه
+
+نسخه فقط در یک جا نوشته می‌شود: `frontend/package.json`. APK نسخه را از همان فایل می‌خواند. برای جلو رفتن نسخه از اسکریپت استفاده کنید تا `package-lock.json` هم با آن جلو برود:
+
+```bash
+bash scripts/bump_version.sh          # ۰.۶.۲ -> ۰.۶.۳
+bash scripts/bump_version.sh minor    # ۰.۶.۲ -> ۰.۷.۰
+bash scripts/bump_version.sh 1.0.0    # نسخهٔ دقیق
+```
+
+روی ویندوز: `scripts\bump_version.bat` با همان آرگومان‌ها. اسکریپت `versionCode` را هم چاپ می‌کند. بعد از اجرا فقط فایل‌های نسخه را commit کنید و APK را دوباره بسازید.
 - اگر یکی شکست بخورد، آن مرحله در تب Actions قرمز می‌شود و در پول‌ریکوئست به‌صورت بررسی ناموفق نشان داده می‌شود.
 
 این فایل باید در ریشهٔ همان مخزنی باشد که به GitHub فرستاده می‌شود. اگر مخزن از پوشهٔ بالاتر شروع می‌شود، مسیرهای `backend/` و `frontend/` را با پیشوند پوشهٔ پروژه به‌روز کنید.
