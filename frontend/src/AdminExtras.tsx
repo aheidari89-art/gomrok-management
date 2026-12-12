@@ -145,7 +145,9 @@ export function AuditLogPanel() {
     try {
       const blob = await api<Blob>(`/audit-logs/export?format=${format}${action ? `&action=${action}` : ''}`);
       downloadBlob(blob, `Gomrok-Audit-${fileStamp()}.${format}`);
-      setMessage('خروجی گرفته شد. فایل را در محل امن نگه دارید.'); void loadStatus();
+      setMessage('خروجی گرفته شد. فایل را در محل امن نگه دارید.');
+      // The export is itself an audit row, so refresh both the table and the counts.
+      void load(); void loadStatus();
     } catch (e: any) { setMessage(e.message); }
   }
   async function saveRetention() {
