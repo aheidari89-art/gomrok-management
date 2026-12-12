@@ -379,6 +379,22 @@ def test_api_rate_limit_blocks_extra_requests(client, monkeypatch):
     assert 'مجاز' in responses[3].json()['detail']
 
 
+def test_api_rate_limit_separates_clients_behind_a_proxy(client, monkeypatch):
+    import app.main as main
+    from app.core.rate_limit import SlidingWindowLimiter
+
+    # The test client plays the role of nginx; its forwarded address is the user.
+    monkeypatch.setattr(main.settings, 'rate_limit_per_minute', 2)
+    monkeypatch.setattr(main.settings, 'trusted_proxies', 'testclient')
+    monkeypatch.setattr(main, '_rate_limiter', SlidingWindowLimiter(2))
+
+    first = client.get('/api/health', headers={'X-Forwarded-For': '203.0.113.5'})
+    second = client.get('/api/health', headers={'X-Forwarded-For': '203.0.113.5'})
+    blocked = client.get('/api/health', headers={'X-Forwarded-For': '203.0.113.5'})
+    other = client.get('/api/health', headers={'X-Forwarded-For': '203.0.113.6'})
+    assert [first.status_code, second.status_code, blocked.status_code, other.status_code] == [200, 200, 429, 200]
+
+
 def test_audit_retention_policy_and_export(client, admin_headers):
     default = client.get('/api/audit-logs/retention', headers=admin_headers)
     assert default.status_code == 200

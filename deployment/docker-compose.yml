@@ -41,6 +41,8 @@ services:
       SERVICE_LOG_TO_FILE: "true"
       AI_SETTINGS_FILE: /app/var/config/ai-settings.json
       CORS_ORIGINS: ${CORS_ORIGINS:-https://localhost}
+      # The API trusts client headers only from the internal Docker network, where nginx lives.
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-172.16.0.0/12}
     volumes:
       - documents:/app/var/documents
       - exports:/app/var/exports
