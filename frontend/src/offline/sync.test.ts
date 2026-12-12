@@ -1,0 +1,192 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+// Installs the IndexedDB globals (IDBRequest, IDBKeyRange, …) that idb and jsdom need.
+import 'fake-indexeddb/auto';
+import { IDBFactory } from 'fake-indexeddb';
+
+// The sync engine talks to the server only through services/api. Mock it so the queue,
+// ordering and conflict rules can be stressed without a real network.
+const mocks = vi.hoisted(() => ({ api: vi.fn(), reachable: vi.fn(() => true) }));
+vi.mock('../services/api', () => ({ api: mocks.api, serverReachable: mocks.reachable }));
+
+type DB = typeof import('./db');
+type Sync = typeof import('./sync');
+let db: DB;
+let sync: Sync;
+
+function httpError(status: number, detail = 'server said no') {
+  return Object.assign(new Error(detail), { status, body: { detail } });
+}
+
+/** A tiny routed fake server; the handler maps a path prefix to one response. */
+function serve(handler: (path: string, options: RequestInit) => unknown) {
+  mocks.api.mockImplementation((path: string, options: RequestInit) => {
+    try {
+      return Promise.resolve(handler(path, options));
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  });
+}
+
+beforeEach(async () => {
+  vi.resetModules();
+  mocks.api.mockReset();
+  mocks.reachable.mockReset().mockReturnValue(true);
+  // A fresh IndexedDB per test: the module caches one connection, so reset it too.
+  (globalThis as any).indexedDB = new IDBFactory();
+  if (!(globalThis as any).crypto?.randomUUID) {
+    (globalThis as any).crypto = { randomUUID: () => `${Date.now()}-${Math.random()}` };
+  }
+  db = await import('./db');
+  sync = await import('./sync');
+});
+
+describe('offline queue', () => {
+  it('keeps strict creation order when many writes are queued quickly', async () => {
+    const ids: string[] = [];
+    for (let i = 0; i < 300; i += 1) ids.push((await db.addQueue('CREATE_DRIVER', { full_name: `d${i}` }, 'u1')).id);
+
+    const queued = await db.allQueue();
+    expect(queued).toHaveLength(300);
+    expect(queued.map(x => x.id)).toEqual(ids);
+    const times = queued.map(x => Date.parse(x.created_at));
+    expect(times.every((t, i) => i === 0 || t > times[i - 1])).toBe(true);
+  });
+
+  it('counts only the owner items and still counts unowned ones', async () => {
+    await db.addQueue('CREATE_DRIVER', {}, 'u1');
+    await db.addQueue('CREATE_DRIVER', {}, 'u2');
+    const unowned = await db.addQueue('CREATE_DRIVER', {}, '');
+
+    expect(await db.countPending('u1')).toBe(2); // own + unowned
+    expect(await db.countPending('u2')).toBe(2);
+    expect(await db.countPending('u3')).toBe(1); // unowned only
+    expect(unowned.owner_user_id).toBe('');
+  });
+});
+
+describe('sync ordering', () => {
+  it('uploads a case before its expense and clears the queue', async () => {
+    await db.addQueue('CREATE_CASE', { id: 'case1', case_number: 'TR-1' }, 'u1');
+    await db.addQueue('CREATE_EXPENSE', { local_expense_id: 'loc1', truck_case_id: 'case1', client_uuid: 'cu1', amount_rial: 10 }, 'u1');
+    serve((path) => {
+      if (path === '/cases') return { id: 'case1', version: 1 };
+      if (path === '/expenses') return { id: 'exp1', truck_case_id: 'case1', client_uuid: 'cu1', amount_rial: 10 };
+      throw new Error(`unexpected ${path}`);
+    });
+
+    const result = await sync.syncPending('u1');
+
+    expect(result).toEqual({ done: 2, failed: 0, offline: false });
+    expect(mocks.api.mock.calls.map(c => c[0])).toEqual(['/cases', '/expenses']);
+    expect(await db.allQueue()).toHaveLength(0);
+    expect((await db.getAllLocal('expenses'))[0]).toMatchObject({ id: 'exp1', sync_status: 'SYNCED' });
+  });
+
+  it('returns a leftover SYNCING item to the queue and sends it again', async () => {
+    const item = await db.addQueue('CREATE_DRIVER', { id: 'd1', full_name: 'Driver' }, 'u1');
+    await db.updateQueue({ ...item, status: 'SYNCING' });
+    serve(() => ({ id: 'd1', full_name: 'Driver' }));
+
+    const result = await sync.syncPending('u1');
+
+    expect(result.done).toBe(1);
+    expect(await db.allQueue()).toHaveLength(0);
+    expect((await db.getAllLocal('drivers'))[0]).toMatchObject({ id: 'd1' });
+  });
+});
+
+describe('conflict handling under load', () => {
+  it('blocks only the records a 409 touches and keeps unrelated work moving', async () => {
+    const bad = await db.addQueue('CREATE_EXPENSE', { local_expense_id: 'locA', truck_case_id: 'caseA', client_uuid: 'cuA' }, 'u1');
+    await db.addQueue('UPDATE_CASE', { id: 'caseA', payload: { notes: 'blocked' } }, 'u1');
+    await db.addQueue('CREATE_EXPENSE', { local_expense_id: 'locB', truck_case_id: 'caseB', client_uuid: 'cuB' }, 'u1');
+    await db.addQueue('CREATE_DRIVER', { id: 'driverX', full_name: 'X' }, 'u1');
+    serve((path, options) => {
+      if (path === '/expenses') {
+        const body = JSON.parse(String(options.body));
+        if (body.truck_case_id === 'caseA') throw httpError(409, 'case is closed');
+        return { id: 'expB', truck_case_id: 'caseB', client_uuid: 'cuB' };
+      }
+      if (path === '/drivers') return { id: 'driverX', full_name: 'X' };
+      throw new Error(`unexpected ${path}`);
+    });
+
+    const result = await sync.syncPending('u1');
+
+    expect(result).toEqual({ done: 2, failed: 1, offline: false });
+    const remaining = await db.allQueue();
+    expect(remaining).toHaveLength(2);
+    expect(remaining.find(x => x.id === bad.id)).toMatchObject({ status: 'CONFLICT' });
+    const blocked = remaining.find(x => x.type === 'UPDATE_CASE')!;
+    expect(blocked.status).toBe('PENDING');
+    expect(blocked.blocked_by).toBe(bad.id);
+    expect(mocks.api.mock.calls.map(c => c[0])).not.toContain('/cases/caseA');
+  });
+
+  it('finishes 120 independent writes while one bad case holds 30 dependants', async () => {
+    await db.addQueue('CREATE_CASE', { id: 'badCase', case_number: 'BAD' }, 'u1');
+    for (let i = 0; i < 30; i += 1) await db.addQueue('UPDATE_CASE', { id: 'badCase', payload: { notes: `n${i}` } }, 'u1');
+    for (let i = 0; i < 120; i += 1) await db.addQueue('CREATE_DRIVER', { id: `driver${i}`, full_name: `D${i}` }, 'u1');
+    serve((path, options) => {
+      if (path === '/cases') throw httpError(409, 'duplicate case');
+      if (path === '/drivers') { const body = JSON.parse(String(options.body)); return { id: body.id, full_name: body.full_name }; }
+      throw new Error(`unexpected ${path}`);
+    });
+
+    const result = await sync.syncPending('u1');
+
+    expect(result.done).toBe(120);
+    expect(result.failed).toBe(1);
+    expect(await db.allQueue()).toHaveLength(31); // 1 conflict + 30 held back
+    expect(await db.getAllLocal('drivers')).toHaveLength(120);
+  });
+
+  it('stops the run on a network drop and keeps the rest for the next run', async () => {
+    await db.addQueue('CREATE_DRIVER', { id: 'd1' }, 'u1');
+    await db.addQueue('CREATE_DRIVER', { id: 'd2' }, 'u1');
+    serve(() => { throw new TypeError('Failed to fetch'); });
+
+    const result = await sync.syncPending('u1');
+
+    expect(result.done).toBe(0);
+    expect(result.failed).toBe(1);
+    const remaining = await db.allQueue();
+    expect(remaining).toHaveLength(2);
+    expect(remaining[0].status).toBe('FAILED');
+    expect(remaining[0].error).toContain('اتصال');
+  });
+});
+
+describe('conflict resolution', () => {
+  it('REAPPLY moves a case update to the server version for a clean retry', async () => {
+    const item = await db.addQueue('UPDATE_CASE', { id: 'c1', payload: { notes: 'local' } }, 'u1');
+    await db.updateQueue({ ...item, status: 'CONFLICT' });
+    serve((path) => {
+      if (path === '/cases/c1') return { id: 'c1', version: 7, notes: 'server' };
+      throw new Error(`unexpected ${path}`);
+    });
+
+    const message = await sync.resolveConflict({ ...item, status: 'CONFLICT' }, 'REAPPLY');
+
+    expect(message).toContain('ارسال مجدد');
+    const [retry] = await db.allQueue();
+    expect(retry.status).toBe('PENDING');
+    expect(retry.body.payload.version).toBe(7);
+    expect((await db.getAllLocal('cases'))[0]).toMatchObject({ id: 'c1', version: 7 });
+  });
+
+  it('DISCARD removes the created case and every queued operation that depends on it', async () => {
+    const created = await db.addQueue('CREATE_CASE', { id: 'c9' }, 'u1');
+    await db.addQueue('CREATE_EXPENSE', { local_expense_id: 'l9', truck_case_id: 'c9', client_uuid: 'x9' }, 'u1');
+    await db.addQueue('UPLOAD_ATTACHMENT', { case_id: 'c9', local_attachment_id: 'a9' }, 'u1');
+    await db.addQueue('CREATE_DRIVER', { id: 'd9' }, 'u1'); // not related; must stay
+
+    const message = await sync.resolveConflict(created, 'DISCARD');
+
+    expect(message).toContain('3');
+    const remaining = await db.allQueue();
+    expect(remaining).toHaveLength(1);
+    expect(remaining[0].type).toBe('CREATE_DRIVER');
+  });
+});
