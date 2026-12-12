@@ -110,6 +110,51 @@ jobs:
         working-directory: backend
         run: python -m alembic current
 
+  api-contract:
+    name: API contract (OpenAPI)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install backend dependencies
+        run: pip install -r backend/requirements.txt
+
+      - name: Regenerate the OpenAPI spec from code
+        run: PYTHONPATH=backend python scripts/export_openapi.py > openapi.current.json
+
+      - name: Check that the committed spec is up to date
+        run: |
+          if ! diff -u openapi.json openapi.current.json; then
+            echo "FAIL: openapi.json is out of date."
+            echo "Regenerate it with: PYTHONPATH=backend python scripts/export_openapi.py > openapi.json"
+            exit 1
+          fi
+          echo "OK: openapi.json matches the code."
+
+      - name: Fetch the base branch spec
+        if: github.event_name == 'pull_request'
+        run: |
+          git fetch --no-tags --depth=1 origin "${GITHUB_BASE_REF}"
+          git show "origin/${GITHUB_BASE_REF}:openapi.json" > openapi.base.json
+
+      - name: Check for breaking API changes
+        if: github.event_name == 'pull_request'
+        uses: oasdiff/oasdiff-action/breaking@v0
+        with:
+          base: openapi.base.json
+          revision: openapi.current.json
+          fail-on: ERR
+          review: false
+
   e2e:
     name: End-to-end tests (optional)
     runs-on: ubuntu-latest
