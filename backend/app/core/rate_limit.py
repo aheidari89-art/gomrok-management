@@ -11,6 +11,24 @@ import time
 from collections import deque
 
 
+# Expensive actions get their own stricter budget, so a client cannot make the
+# service busy with repeated backups, exports or external AI calls.
+HEAVY_ROUTES: dict[tuple[str, str], str] = {
+    ("GET", "/api/admin/backup"): "backup",
+    ("POST", "/api/admin/backups/run"): "backup",
+    ("POST", "/api/accounting/export"): "accounting_export",
+    ("GET", "/api/reports/export.xlsx"): "report_export",
+    ("GET", "/api/audit-logs/export"): "audit_export",
+    ("POST", "/api/admin/ai-diagnose"): "ai_diagnose",
+}
+HEAVY_BUCKETS: tuple[str, ...] = tuple(sorted(set(HEAVY_ROUTES.values())))
+
+
+def heavy_route_bucket(method: str, path: str) -> str | None:
+    """Name the strict bucket for an expensive route, or None for a normal one."""
+    return HEAVY_ROUTES.get((method.upper(), path.rstrip("/")))
+
+
 class SlidingWindowLimiter:
     def __init__(self, limit: int, window_seconds: float = 60.0, clock=time.monotonic):
         self.limit = int(limit)

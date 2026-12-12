@@ -13,8 +13,9 @@ os.environ['EXPORT_DIR'] = str(TEST_ROOT / 'gomrok_test_exports')
 os.environ['SERVICE_LOG_FILE'] = str(TEST_ROOT / 'gomrok_test_backend.log')
 os.environ['AI_SETTINGS_FILE'] = str(TEST_ROOT / 'gomrok_test_ai_settings.json')
 os.environ['JWT_SECRET_KEY'] = 'TEST_ONLY_SECRET_KEY_WITH_MORE_THAN_32_CHARACTERS'
-# Keep the per-IP limiter out of the way of the suite; its own tests set a small limit.
+# Keep the per-IP limiters out of the way of the suite; their own tests set a small limit.
 os.environ['RATE_LIMIT_PER_MINUTE'] = '100000'
+os.environ['HEAVY_RATE_LIMIT_PER_MINUTE'] = '100000'
 os.environ['BOOTSTRAP_ADMIN_USERNAME'] = 'testadmin'
 os.environ['BOOTSTRAP_ADMIN_PASSWORD'] = 'TestAdmin-Password-123!'
 

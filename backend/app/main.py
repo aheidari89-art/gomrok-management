@@ -11,7 +11,7 @@ from sqlalchemy import select, text
 from app.api.router import router
 from app.core.client_ip import client_ip
 from app.core.config import settings
-from app.core.rate_limit import SlidingWindowLimiter
+from app.core.rate_limit import HEAVY_BUCKETS, SlidingWindowLimiter, heavy_route_bucket
 
 import sentry_sdk
 from sentry_sdk.integrations.fastapi import FastApiIntegration
@@ -110,6 +110,7 @@ app = FastAPI(title=settings.app_name, version=settings.app_version,
               docs_url="/docs", redoc_url="/redoc", lifespan=lifespan)
 
 _rate_limiter = SlidingWindowLimiter(settings.rate_limit_per_minute)
+_heavy_limiters = {name: SlidingWindowLimiter(settings.heavy_rate_limit_per_minute) for name in HEAVY_BUCKETS}
 
 
 class RateLimitMiddleware(BaseHTTPMiddleware):
@@ -119,13 +120,20 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
     """
 
     async def dispatch(self, request, call_next):
-        if settings.rate_limit_per_minute > 0 and request.url.path.startswith("/api/"):
+        if request.url.path.startswith("/api/"):
             key = client_ip(request)
             # The desktop app calls its own bundled service on loopback; a large offline
-            # sync must not throttle itself. Remote callers keep the limit.
+            # sync must not throttle itself. Remote callers keep both limits.
             if key in {"127.0.0.1", "::1"}:
                 return await call_next(request)
-            if not _rate_limiter.allow(key):
+            bucket = heavy_route_bucket(request.method, request.url.path)
+            if bucket and settings.heavy_rate_limit_per_minute > 0:
+                limiter = _heavy_limiters[bucket]
+                if not limiter.allow(key):
+                    return JSONResponse(status_code=429, content={
+                        "detail": "این عملیات سنگین است و تعداد دفعات آن بیش از حد مجاز شده؛ کمی بعد دوباره تلاش کنید"},
+                        headers={"Retry-After": str(limiter.retry_after(key))})
+            if settings.rate_limit_per_minute > 0 and not _rate_limiter.allow(key):
                 return JSONResponse(status_code=429, content={
                     "detail": "تعداد درخواست‌ها بیش از حد مجاز است؛ کمی بعد دوباره تلاش کنید"},
                     headers={"Retry-After": str(_rate_limiter.retry_after(key))})

@@ -1,4 +1,4 @@
-from app.core.rate_limit import SlidingWindowLimiter
+from app.core.rate_limit import SlidingWindowLimiter, heavy_route_bucket
 
 
 class FakeClock:
@@ -7,6 +7,16 @@ class FakeClock:
 
     def __call__(self):
         return self.now
+
+
+def test_heavy_routes_are_named_by_method_and_path():
+    assert heavy_route_bucket("GET", "/api/admin/backup") == "backup"
+    assert heavy_route_bucket("post", "/api/accounting/export") == "accounting_export"
+    assert heavy_route_bucket("POST", "/api/admin/ai-diagnose") == "ai_diagnose"
+    assert heavy_route_bucket("GET", "/api/admin/backup/") == "backup"
+    assert heavy_route_bucket("GET", "/api/health") is None
+    # A normal request to the same path must not use the strict bucket.
+    assert heavy_route_bucket("POST", "/api/admin/backup") is None
 
 
 def test_allows_up_to_the_limit_then_blocks():
