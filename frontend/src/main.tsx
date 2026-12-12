@@ -4,6 +4,12 @@ import App from './App';
 import './styles.css';
 import { ErrorBoundary, ErrorToaster } from './ErrorUi';
 import { installErrorCapture } from './services/errors';
+import * as Sentry from '@sentry/react';
+
+const sentryDsn = import.meta.env.VITE_SENTRY_DSN;
+if (sentryDsn) {
+  Sentry.init({ dsn: sentryDsn, environment: import.meta.env.MODE, tracesSampleRate: 0 });
+}
 
 installErrorCapture();
 

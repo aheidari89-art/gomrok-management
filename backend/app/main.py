@@ -9,6 +9,13 @@ from sqlalchemy import select, text
 
 from app.api.router import router
 from app.core.config import settings
+
+import sentry_sdk
+from sentry_sdk.integrations.fastapi import FastApiIntegration
+if settings.sentry_dsn:
+    sentry_sdk.init(dsn=settings.sentry_dsn, integrations=[FastApiIntegration()],
+                    traces_sample_rate=settings.sentry_traces_sample_rate,
+                    environment=settings.environment)
 from app.core.security import hash_password
 from app.db.base import Base
 from app.db.session import engine, SessionLocal

@@ -35,6 +35,9 @@ class Settings(BaseSettings):
     single_user_mode: bool = False
     # Random per-launch secret the desktop shell shares with the page; /auth/local-session needs it.
     local_session_token: str = ""
+    # Error monitoring (Sentry). Empty disables it.
+    sentry_dsn: str = ""
+    sentry_traces_sample_rate: float = 0.0
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
