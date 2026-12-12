@@ -40,6 +40,10 @@ jobs:
           fi
           echo "OK: the version is in one place (frontend/package.json)."
 
+      - name: Check the docs when the version changes
+        if: github.event_name == 'pull_request'
+        run: bash scripts/check_version_docs.sh
+
       - name: Install backend dependencies
         run: pip install -r backend/requirements-dev.txt
 
