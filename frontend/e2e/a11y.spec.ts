@@ -37,8 +37,13 @@ test('accounting page has no serious accessibility violations', async ({ page })
   await openPage(page, 'صندوق حسابداری', 'صندوق حسابداری');
 });
 
-test('settings page has no serious accessibility violations', async ({ page }) => {
-  await openPage(page, 'تنظیمات و هزینه‌ها', 'تنظیمات و انواع هزینه');
+test('settings page, including the audit panel, has no serious accessibility violations', async ({ page }) => {
+  await signIn(page);
+  await page.getByRole('button', { name: /تنظیمات و هزینه‌ها/ }).click();
+  await expect(page.getByRole('heading', { name: 'تنظیمات و انواع هزینه', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'گزارش ورودها و تغییرات سامانه' })).toBeVisible();
+  await expect(page.getByText(/سیاست نگهداری:/)).toBeVisible();
+  await expectNoSeriousViolations(page);
 });
 
 test('diagnostics page has no serious accessibility violations', async ({ page }) => {
