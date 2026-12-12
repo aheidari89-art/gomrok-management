@@ -848,7 +848,9 @@ function SettingsPage({ categories, onSubmit, onUpdate, user }: any) {
         <label className="check"><input name="requires_attachment" type="checkbox" defaultChecked={c.requires_attachment}/> پیوست سند اجباری باشد</label>
         <div className="inline-actions"><button className="primary" type="submit">ذخیره تغییرات</button><button className="secondary" type="button" onClick={()=>setEditing('')}>انصراف</button></div>
       </form>}
-    </div>)}</div>:<EmptyState title="دسته‌ای تعریف نشده است" text="عنوان و مبالغ مصوب را مطابق دستورالعمل مجموعه ثبت کنید."/>}</div></div></section>;
+    </div>)}</div>:<EmptyState title="دسته‌ای تعریف نشده است" text="عنوان و مبالغ مصوب را مطابق دستورالعمل مجموعه ثبت کنید."/>}</div></div>
+    <AuditLogPanel />
+  </section>;
 }
 
 function SyncPage({ items, onRefresh, onSync, onResolve, online }: any) {
@@ -918,7 +920,6 @@ function AdminUsersPage({ moduleRules, onModulesSaved }: { moduleRules: ModuleRu
     <BackupPanel />
     <BackupSettingsPanel />
     <ErrorsPanel />
-    <AuditLogPanel />
     <div className="panel"><div className="panel-head"><div><h2>نشست‌های فعال و غیرفعال</h2><p>نشست هر دستگاه همراه با آخرین فعالیت و امکان لغو دسترسی</p></div><b>{sessions.filter(s=>s.is_active).length} فعال</b></div>
       {sessions.length ? <div className="table-wrap"><table><thead><tr><th>کاربر</th><th>دستگاه</th><th>نشانی IP</th><th>آخرین فعالیت</th><th>انقضا</th><th>وضعیت</th><th></th></tr></thead><tbody>{sessions.map(s=><tr key={s.id}><td>{s.full_name}<small className="block-muted">{s.username}</small></td><td>{s.device_id?.slice(0,12)||'نامشخص'}<small className="block-muted">{s.user_agent?.slice(0,42)||'—'}</small></td><td className="mono">{s.ip_address||'—'}</td><td>{dateText(s.last_used_at)}</td><td>{dateText(s.expires_at)}</td><td>{s.is_active?'فعال':'غیرفعال'}</td><td>{s.is_active&&<button className="small-button" onClick={()=>revoke(s.id)}>لغو نشست</button>}</td></tr>)}</tbody></table></div> : <EmptyState title="نشستی ثبت نشده است" text="پس از ورود کاربران، نشست‌های دستگاه در این قسمت نمایش داده می‌شود."/>}
     </div>

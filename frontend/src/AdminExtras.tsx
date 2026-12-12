@@ -157,14 +157,14 @@ export function AuditLogPanel() {
     } catch (e: any) { setMessage(e.message); }
   }
   return <div className="panel"><div className="panel-head"><div><h2>گزارش ورودها و تغییرات سامانه</h2><p>هر ورود، خروج و تغییر با کاربر، تاریخ و ساعت ثبت می‌شود و قابل حذف نیست.</p></div>
-    <div className="inline-actions"><select value={action} onChange={e => setAction(e.target.value)}><option value="">همه رویدادها</option>{Object.entries(ACTIONS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select><button className="secondary" onClick={load}>بازخوانی</button><button className="secondary" onClick={() => exportLogs('csv')}>خروجی CSV</button><button className="secondary" onClick={() => exportLogs('json')}>خروجی JSON</button></div></div>
+    <div className="inline-actions"><select aria-label="نوع رویداد" value={action} onChange={e => setAction(e.target.value)}><option value="">همه رویدادها</option>{Object.entries(ACTIONS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select><button className="secondary" onClick={load}>بازخوانی</button><button className="secondary" onClick={() => exportLogs('csv')}>خروجی CSV</button><button className="secondary" onClick={() => exportLogs('json')}>خروجی JSON</button></div></div>
     {message && <p className="muted">{message}</p>}
     <div className="inline-actions" style={{ marginBottom: 8 }}>
       <label className="field" style={{ maxWidth: 200 }}><span>نگهداری در دیتابیس (روز)</span><input type="number" min={30} max={3650} value={days} onChange={e => setDays(Number(e.target.value))} /></label>
       <button className="secondary" onClick={saveRetention}>ذخیره سیاست</button>
     </div>
     {status && <p className="muted">سیاست نگهداری: {status.retention_days} روز · کل رکوردها: {status.total} · قدیمی‌تر از سیاست: {status.older_than_policy}. حذف خودکار انجام نمی‌شود؛ برای نگهداری بلندمدت خروجی بگیرید.</p>}
-    <div className="table-wrap" style={{ maxHeight: 420 }}><table><thead><tr><th>تاریخ و ساعت</th><th>کاربر</th><th>رویداد</th><th>بخش</th><th>جزئیات</th></tr></thead><tbody>
+    <div className="table-wrap" role="region" aria-label="جدول گزارش ورودها و تغییرات" tabIndex={0} style={{ maxHeight: 420 }}><table><thead><tr><th>تاریخ و ساعت</th><th>کاربر</th><th>رویداد</th><th>بخش</th><th>جزئیات</th></tr></thead><tbody>
       {rows.map(r => <tr key={r.id}><td>{formatJalaliDateTime(r.created_at)}</td><td>{r.full_name || r.username || '—'}</td><td>{ACTIONS[r.action] || r.action}</td><td>{r.entity_type}</td><td className="mono" title={r.new_value || ''}>{(r.new_value || '').slice(0, 70)}</td></tr>)}
     </tbody></table></div></div>;
 }
