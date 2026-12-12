@@ -75,6 +75,15 @@ docker compose --env-file .env -f deployment/docker-compose.yml up -d --no-build
 
 برای نسخهٔ مشخص، `GOMROK_IMAGE_TAG` را برابر tag بگذارید (نمونه: `GOMROK_IMAGE_TAG=v0.6.2`). مقدار پیش‌فرض `latest` است. اگر imageها در جای دیگری منتشر می‌شوند، `GOMROK_REGISTRY` را تنظیم کنید.
 
+**دسترسی به بسته‌ها:** بسته‌های GHCR به‌صورت پیش‌فرض **خصوصی** ساخته می‌شوند. اگر سرور بدون ورود `pull` می‌کند، در GitHub وارد صفحهٔ هر package شوید و Visibility را Public کنید. اگر خصوصی بمانند، با توکنی که دسترسی `read:packages` دارد وارد شوید:
+
+```bash
+echo "$GHCR_TOKEN" | docker login ghcr.io -u aheidari89-art --password-stdin
+docker compose --env-file .env -f deployment/docker-compose.yml pull
+```
+
+توکن را در چت، فایل پروژه یا Git نگذارید.
+
 imageها فعلاً فقط برای `linux/amd64` ساخته می‌شوند.
 
 ### پایش آمادگی و هشدار
