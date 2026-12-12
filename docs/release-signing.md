@@ -85,7 +85,7 @@ rm -f "$TEMP/keystore.b64"
 ## ۵. بررسی نتیجه
 
 1. به تب Actions بروید و روی «CI» بزنید.
-2. «Run workflow» را روی شاخهٔ `main` اجرا کنید، یا یک push تازه بزنید.
+2. «Run workflow» را روی شاخهٔ `main` اجرا کنید، یا منتظر بمانید تا یک pull request merge شود (merge یک push روی `main` می‌سازد). شاخهٔ `main` محافظت شده است و push مستقیم رد می‌شود.
 3. کار «Android release APK (optional)» باید سبز شود و artifact با نام `gomrok-android-release-apk` ساخته شود. پیش از نگه‌داشتن artifact، مرحلهٔ «Check the release APK version against package.json» با `aapt` بررسی می‌کند که `versionName` و `versionCode` داخل APK با `frontend/package.json` یکی باشد.
 4. artifact را دانلود کنید و امضا را بررسی کنید:
 
@@ -96,6 +96,16 @@ rm -f "$TEMP/keystore.b64"
 باید خط `Signer #1 certificate DN` را ببینید.
 
 اگر secretها خالی باشند، کار فقط پیام می‌دهد و بدون خطا تمام می‌شود. این رفتار عمدی است تا forkها و مخزن‌های بدون کلید نشکنند.
+
+## ۷. گردش کار شاخه و pull request
+
+secretها در GitHub Settings تنظیم می‌شوند و نیاز به commit ندارند. اما هر تغییر کد یا نسخه باید از شاخهٔ جدا و pull request بگذرد، چون شاخهٔ `main` محافظت شده است و push مستقیم رد می‌شود:
+
+1. شاخهٔ تازه بسازید: `git checkout -b feature/<نام>`.
+2. تغییرها را commit کنید.
+3. شاخه را push کنید: `git push -u origin <نام-شاخه>`.
+4. pull request باز کنید: `gh pr create --base main --head <نام-شاخه>`.
+5. منتظر بمانید تا بررسی‌های الزامی سبز شوند، سپس PR را merge کنید.
 
 ## ۶. نکته‌های امنیتی
 

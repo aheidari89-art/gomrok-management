@@ -97,11 +97,13 @@ bash scripts/test_all.sh
 
 ### CI در گیت‌هاب
 
-فایل `.github/workflows/ci.yml` همین دو مجموعه را روی هر `push`، هر `pull_request` و همچنین با اجرای دستی (`workflow_dispatch`) در GitHub Actions اجرا می‌کند. برای شروع اجرا بدون push کردن commit خالی، از تب Actions دکمهٔ «Run workflow» را بزنید یا این فرمان را اجرا کنید:
+فایل `.github/workflows/ci.yml` همین دو مجموعه را روی هر `push`، هر `pull_request` و همچنین با اجرای دستی (`workflow_dispatch`) در GitHub Actions اجرا می‌کند. شاخهٔ `main` محافظت شده است و push مستقیم رد می‌شود؛ تغییرها از شاخهٔ جدا و pull request می‌گذرند و merge شدن PR یک رویداد `push` روی `main` می‌سازد که CI را دوباره اجرا می‌کند. برای اجرای دستی بدون commit، از تب Actions دکمهٔ «Run workflow» را بزنید یا این فرمان را اجرا کنید:
 
 ```bash
 gh workflow run ci.yml --ref main
 ```
+
+بررسی‌های الزامی روی pull request: «Backend and frontend tests» و «Android APK version check». کار «Check the docs when the version changes» هم فقط در pull request اجرا می‌شود.
 
 - کار روی `ubuntu-latest` با Python 3.12 و Node.js 20 اجرا می‌شود.
 - بک‌اند: نصب `backend/requirements-dev.txt` (شامل `requirements.txt`، `pytest` و `httpx` که `starlette.testclient` لازم دارد)، بعد `python -m pytest -q` در پوشهٔ `backend`.
@@ -111,6 +113,19 @@ gh workflow run ci.yml --ref main
 - کار چهارم با نام «Android APK version check» بعد از هر دو کار Android اجرا می‌شود. فایل‌های APK دیباگ و Release را دانلود می‌کند و با `aapt dump badging` مقدار واقعی `versionName` و `versionCode` را می‌خواند و با `frontend/package.json` مقایسه می‌کند. `versionCode` باید برابر `major*10000 + minor*100 + patch` باشد.
 - این کار `continue-on-error` ندارد. پس اختلاف نسخه با پیام «version drift» کار را قرمز می‌کند و کل اجرا شکست می‌خورد. اگر APK ساخته نشده باشد، کار پیام می‌دهد و بدون خطا تمام می‌شود؛ چون کارهای Android همچنان اختیاری‌اند.
 - مرحلهٔ «Check that the version has one source» در کار تست پیش از merge بررسی می‌کند که `frontend/package.json` و `frontend/package-lock.json` یک نسخه داشته باشند و `frontend/android/app/build.gradle` نسخه را دستی نگذارد. اگر یکی نباشد، اجرا قرمز می‌شود.
+
+### گردش کار شاخه و pull request
+
+شاخهٔ `main` محافظت شده است و push مستقیم با خطای `GH006: Protected branch update failed` رد می‌شود. هر تغییر باید از شاخهٔ جدا و pull request بگذرد:
+
+1. شاخهٔ تازه بسازید: `git checkout -b feature/<نام>`.
+2. تغییرها را commit کنید.
+3. شاخه را push کنید: `git push -u origin <نام-شاخه>`.
+4. pull request باز کنید: `gh pr create --base main --head <نام-شاخه>`.
+5. منتظر بمانید تا بررسی‌های الزامی سبز شوند: «Backend and frontend tests» و «Android APK version check». در pull request بررسی «Check the docs when the version changes» هم اجرا می‌شود.
+6. پس از سبز شدن، PR را merge کنید. merge یک push روی `main` می‌سازد و CI روی `main` دوباره اجرا می‌شود.
+
+اجرای دستی روی `main` همچنان از تب Actions یا `gh workflow run ci.yml --ref main` ممکن است. کارهای Android اختیاری‌اند (`continue-on-error`)، اما «Android APK version check» اختیاری نیست و drift نسخه را قرمز می‌کند.
 
 ### بالا بردن نسخه
 
@@ -122,7 +137,7 @@ bash scripts/bump_version.sh minor    # ۰.۶.۲ -> ۰.۷.۰
 bash scripts/bump_version.sh 1.0.0    # نسخهٔ دقیق
 ```
 
-روی ویندوز: `scripts\bump_version.bat` با همان آرگومان‌ها. اسکریپت `versionCode` را هم چاپ می‌کند. بعد از اجرا فقط فایل‌های نسخه را commit کنید و APK را دوباره بسازید.
+روی ویندوز: `scripts\bump_version.bat` با همان آرگومان‌ها. اسکریپت `versionCode` را هم چاپ می‌کند. بعد از اجرا شاخهٔ تازه بسازید، تغییرهای نسخه و مستندات را commit کنید، شاخه را push کنید و pull request باز کنید. پس از merge، `main` به‌روز می‌شود و APK را دوباره بسازید.
 
 هنگام بالا رفتن نسخه، CHANGELOG و مستندات را هم به‌روز کنید. مرحلهٔ «Check the docs when the version changes» در pull request ها اجرا می‌شود. اگر نسخهٔ `frontend/package.json` با شاخهٔ پایه فرق کند و یکی از فایل‌های زیر نسخهٔ تازه را نداشته باشد، اجرا قرمز می‌شود:
 
