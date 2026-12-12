@@ -1,0 +1,36 @@
+import AxeBuilder from '@axe-core/playwright';
+import { expect, test, type Page } from '@playwright/test';
+
+const TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'];
+
+/** Report only serious and critical problems, with the selector of every failing node. */
+async function expectNoSeriousViolations(page: Page) {
+  const results = await new AxeBuilder({ page }).withTags(TAGS).analyze();
+  const serious = results.violations
+    .filter(v => v.impact === 'serious' || v.impact === 'critical')
+    .map(v => ({ id: v.id, impact: v.impact, help: v.help, targets: v.nodes.map(n => n.target.join(' ')) }));
+  expect(serious, JSON.stringify(serious, null, 2)).toEqual([]);
+}
+
+async function signIn(page: Page) {
+  await page.goto('/');
+  await page.getByLabel('نام کاربری').fill('admin');
+  await page.getByLabel('رمز عبور').fill('admin');
+  await page.getByRole('button', { name: 'ورود به سامانه' }).click();
+  await expect(page.getByText('داشبورد عملیاتی')).toBeVisible();
+}
+
+test('login page has no serious accessibility violations', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.getByLabel('نام کاربری')).toBeVisible();
+  await expectNoSeriousViolations(page);
+});
+
+test('dashboard and trailer list have no serious accessibility violations', async ({ page }) => {
+  await signIn(page);
+  await expectNoSeriousViolations(page);
+
+  await page.getByRole('button', { name: /پرونده‌های تریلی/ }).click();
+  await expect(page.getByRole('heading', { name: 'پرونده‌های تریلی' })).toBeVisible();
+  await expectNoSeriousViolations(page);
+});

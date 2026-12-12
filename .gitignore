@@ -30,3 +30,5 @@ keystore.properties
 frontend/android/keystore.properties
 backend/var/exports/*.zip
 backend/var/documents/
+frontend/test-results/
+frontend/playwright-report/
