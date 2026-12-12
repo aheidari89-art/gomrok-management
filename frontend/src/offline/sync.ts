@@ -10,7 +10,32 @@ export function queueItemKeys(item: QueueItem): string[] {
   return keys.filter((k): k is string => typeof k === 'string' && k.length > 0);
 }
 
-export async function syncPending(ownerUserId: string, onProgress?: (done: number, total: number) => void) {
+type SyncResult = { done: number; failed: number; offline: boolean };
+// One run per user in this window; a second caller waits for the same run instead of
+// reading the same PENDING items and sending them again.
+const activeSync = new Map<string, Promise<SyncResult>>();
+
+/** Serialize sync across browser tabs too, when the Web Locks API is available. */
+async function withSyncLock<T>(ownerUserId: string, task: () => Promise<T>): Promise<T> {
+  const locks = (globalThis as any).navigator?.locks as
+    { request?: <R>(name: string, callback: () => Promise<R>) => Promise<R> } | undefined;
+  if (locks && typeof locks.request === 'function') return locks.request(`gomrok-sync-${ownerUserId}`, task);
+  return task();
+}
+
+export async function syncPending(ownerUserId: string, onProgress?: (done: number, total: number) => void): Promise<SyncResult> {
+  const running = activeSync.get(ownerUserId);
+  if (running) return running;
+  const run = withSyncLock(ownerUserId, () => runSync(ownerUserId, onProgress));
+  activeSync.set(ownerUserId, run);
+  try {
+    return await run;
+  } finally {
+    if (activeSync.get(ownerUserId) === run) activeSync.delete(ownerUserId);
+  }
+}
+
+async function runSync(ownerUserId: string, onProgress?: (done: number, total: number) => void): Promise<SyncResult> {
   if (!serverReachable()) return { done: 0, failed: 0, offline: true };
   if (!ownerUserId) throw new Error('شناسه کاربر برای همگام‌سازی مشخص نیست.');
   const ordered = (await allQueue()).filter(item => item.owner_user_id === ownerUserId).sort((a,b) => a.created_at.localeCompare(b.created_at));
