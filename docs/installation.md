@@ -58,6 +58,25 @@ PostgreSQL باید healthy شود؛ سپس API ابتدا `alembic upgrade head
 
 **این استقرار در محیط فعلی ساخته و اجرا نشده است**؛ Docker و PostgreSQL در این ماشین موجود نبودند. پیش از استفاده عملیاتی، build را در staging انجام دهید.
 
+### استقرار با image آماده (GHCR)
+
+هر push به `main` و هر tag با نام `v*` سه image را در GitHub Container Registry می‌سازد و منتشر می‌کند:
+
+- `ghcr.io/aheidari89-art/gomrok-management-api`
+- `ghcr.io/aheidari89-art/gomrok-management-web`
+- `ghcr.io/aheidari89-art/gomrok-management-backup`
+
+برای استقرار بدون build روی سرور، از image آماده استفاده کنید:
+
+```bash
+docker compose --env-file .env -f deployment/docker-compose.yml pull
+docker compose --env-file .env -f deployment/docker-compose.yml up -d --no-build
+```
+
+برای نسخهٔ مشخص، `GOMROK_IMAGE_TAG` را برابر tag بگذارید (نمونه: `GOMROK_IMAGE_TAG=v0.6.2`). مقدار پیش‌فرض `latest` است. اگر imageها در جای دیگری منتشر می‌شوند، `GOMROK_REGISTRY` را تنظیم کنید.
+
+imageها فعلاً فقط برای `linux/amd64` ساخته می‌شوند.
+
 ## ۳. پشتیبان‌گیری و بازیابی
 
 سرویس پشتیبان روزانه سه مورد را تهیه می‌کند: dump دیتابیس PostgreSQL، پوشه Documents و آرشیوهای حسابداری (`exports`). فایل‌ها با AES-256-CBC/PBKDF2 رمز می‌شوند و برای هر فایل HMAC-SHA256 مجزا ثبت می‌شود. SHA-256 فایل‌های رمز‌شده نیز در manifest متنی بسته پشتیبان نوشته می‌شود. نگهداری پیش‌فرض ۱۴ روز است.

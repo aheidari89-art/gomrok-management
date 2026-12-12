@@ -1,0 +1,23 @@
+# Keep the Docker build context small: the images install their own dependencies.
+.git
+.github
+**/node_modules
+**/.venv
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+**/tsconfig.tsbuildinfo
+frontend/android
+frontend/dist
+frontend/release
+frontend/e2e
+backend/dist
+backend/build
+build-logs
+dist
+deployment/backups
+deployment/certs
+var
+*.sqlite3
+*.db
+.env
