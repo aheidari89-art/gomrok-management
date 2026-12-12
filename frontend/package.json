@@ -11,7 +11,7 @@
     "preview": "vite preview --host 0.0.0.0",
     "electron:dev": "npm run build && electron .",
     "electron:pack": "npm run build && electron-builder --dir",
-    "electron:dist": "npm run build && electron-builder",
+    "electron:dist": "npm run build && electron-builder --publish never",
     "cap:sync": "npm run build && (if not exist android npx cap add android) && cap sync android && powershell -NoProfile -ExecutionPolicy Bypass -File ../scripts/configure_android.ps1 -Manifest android/app/src/main/AndroidManifest.xml -Cleartext true",
     "cap:open": "cap open android",
     "android:debug": "..\\scripts\\build_android_debug.bat"
