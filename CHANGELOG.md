@@ -5,7 +5,7 @@
 - Expenses accept `bank_account`; trailer cases accept `cargo_type`.
 - API: create, edit, delete, list, and idempotent retry by `client_uuid` for receipts; CRUD for banks and bank lines.
 - The accounting export now fills `Receipts`, `Banks` and `BankLines`, writes cargo type, dollar amount and bank account, and computes `receipts_total` and `net_amount` in `Summary` from real receipts.
-- GitHub Actions workflow `.github/workflows/ci.yml` runs the backend pytest suite, the frontend Vitest suite and the frontend build (`tsc -b && vite build`) on every push and pull request.
+- GitHub Actions workflow `.github/workflows/ci.yml` runs the backend pytest suite, the frontend Vitest suite and the frontend build (`tsc -b && vite build`) on every push and pull request. An optional job builds the Android debug APK and keeps it as an artifact.
 - Frontend tests with Vitest and Testing Library cover the receipt create and edit forms (rial, dollar, exchange rate, bank account, description). `scripts/test_all.sh` (or `scripts/test_all.bat`) runs them together with the backend pytest suite.
 
 ## 0.6.1
