@@ -122,7 +122,7 @@ export default function App() {
   const syncNow = useCallback(async (ownerUserId?: string) => {
     if (singleUser) { await loadLocal(); return; }
     const syncOwnerId = ownerUserId || user?.id;
-    if (isNativeAndroid() || !syncOwnerId || !serverReachable() || !hasToken()) { await loadLocal(); return; }
+    if (!syncOwnerId || !serverReachable() || !hasToken()) { await loadLocal(); return; }
     setBusy(true);
     try {
       const result = await syncPending(syncOwnerId);
@@ -139,12 +139,12 @@ export default function App() {
 
   useEffect(() => { loadLocal(); }, [loadLocal]);
   useEffect(() => {
-    const onOnline = () => { setOnline(true); if (hasToken() && !isNativeAndroid()) syncNow(); };
+    const onOnline = () => { setOnline(true); if (hasToken()) syncNow(); };
     const onOffline = () => setOnline(false);
     window.addEventListener('online', onOnline); window.addEventListener('offline', onOffline);
     return () => { window.removeEventListener('online', onOnline); window.removeEventListener('offline', onOffline); };
   }, [syncNow]);
-  useEffect(() => { if (user && !singleUser && hasToken() && serverReachable() && !isNativeAndroid()) { refreshLocalCache().then(loadLocal).catch(() => loadLocal()); } }, [user, loadLocal]);
+  useEffect(() => { if (user && !singleUser && hasToken() && serverReachable()) { refreshLocalCache().then(loadLocal).catch(() => loadLocal()); } }, [user, loadLocal]);
 
   useEffect(() => {
     if (user || modeLoading || !mode?.single_user || !mode.auto_login || autoError || autoRunning.current) return;
@@ -171,7 +171,8 @@ export default function App() {
     e.preventDefault(); setLoginError(''); const form = new FormData(e.currentTarget);
     const username = String(form.get('username') || ''); const password = String(form.get('password') || '');
     try { setApiBase(String(form.get('server_url') || '')); const u = await login(username, password); setUser(u); setNotice('ورود با موفقیت انجام شد.');
-      if (isNativeAndroid()) { await saveOfflineCredential(username, password, u); try { await refreshLocalCache(); await loadLocal(); } catch { setNotice('ورود انجام شد؛ اطلاعات محلی دستگاه بارگذاری شد.'); } } else await syncNow(u.id); }
+      if (isNativeAndroid()) { await saveOfflineCredential(username, password, u); try { await refreshLocalCache(); await loadLocal(); } catch { setNotice('ورود انجام شد؛ اطلاعات محلی دستگاه بارگذاری شد.'); } }
+      await syncNow(u.id); }
     catch (err: any) {
       // Offline fallback (Android only) when the server could not be reached at all. It still requires the correct password.
       if (isNativeAndroid() && !err?.status) {
@@ -224,7 +225,7 @@ export default function App() {
     const local = { ...body, case_number: `آفلاین-${id.slice(0,8)}`, status: 'OPEN', version: 1, created_by: user?.id, driver: driverId ? { id: driverId, full_name: driverName, mobile: String(form.get('driver_mobile') || '') } : undefined,
       cargo_owner: ownerId ? { id: ownerId, name: ownerName, mobile: String(form.get('owner_mobile') || '') } : undefined, expenses: [], attachment_count: 0, sync_status: 'PENDING' };
     await putLocal('cases', local); await addQueue('CREATE_CASE', body, user!.id); await loadLocal(); setSelected(id); setView('cases');
-    if (!isNativeAndroid() && serverReachable() && hasToken()) await syncNow(); else setNotice('پرونده روی گوشی ذخیره شد و برای بسته انتقال روزانه آماده است.');
+    if (serverReachable() && hasToken()) await syncNow(); else setNotice('پرونده روی گوشی ذخیره شد و برای بسته انتقال روزانه آماده است.');
   }
 
   // A trailer that has not gone to accounting yet can be corrected: plate, driver, cargo owner, declaration and notes.
@@ -327,7 +328,7 @@ export default function App() {
       await putLocal('attachments', draft); await addQueue('UPLOAD_ATTACHMENT', { local_attachment_id: attachmentId, case_id: caseId, expense_id: localId, filename: file.name, blob: file }, user!.id);
     }
     await loadLocal(); setNotice('هزینه روی دستگاه ذخیره شد.');
-    if (!isNativeAndroid() && serverReachable() && hasToken()) await syncNow();
+    if (serverReachable() && hasToken()) await syncNow();
   }
 
   async function uploadCaseDocument(original: File, caseId: string) {
@@ -342,7 +343,7 @@ export default function App() {
     }
     const id = uuid(); await putLocal('attachments', { id, case_id: caseId, truck_case_id: caseId, filename: file.name, blob: file, sync_status: 'PENDING' });
     await addQueue('UPLOAD_ATTACHMENT', { local_attachment_id: id, case_id: caseId, filename: file.name, blob: file }, user!.id); await loadLocal();
-    if (!isNativeAndroid() && serverReachable() && hasToken()) await syncNow(); else setNotice('سند به‌صورت محلی ذخیره شد و همراه بسته انتقال ارسال خواهد شد.');
+    if (serverReachable() && hasToken()) await syncNow(); else setNotice('سند به‌صورت محلی ذخیره شد و همراه بسته انتقال ارسال خواهد شد.');
   }
 
   async function transitionCase(c: TruckCase, target: string) {
@@ -472,7 +473,7 @@ export default function App() {
           <button onClick={() => setUpdateInfo(null)}>×</button>
         </div>
       )}
-      <header className="topbar"><div className="mobile-brand">سامانه مدیریت عملیات گمرکی</div><div className="top-status">{singleUser ? <span className="network on"><i />نسخه تک‌کاربره · پایگاه داده اختصاصی</span> : <span className={`network ${online?'on':'off'}`}><i />{online?'متصل به اینترنت':'حالت آفلاین'}</span>}{!singleUser && <span className="queue-badge">صف همگام‌سازی: {pending}</span>}{!singleUser && !isNativeAndroid() && <button className="sync-btn" onClick={() => syncNow()} disabled={busy || !online || !hasToken()}>{busy?'در حال همگام‌سازی…':'همگام‌سازی ↻'}</button>}</div></header>
+      <header className="topbar"><div className="mobile-brand">سامانه مدیریت عملیات گمرکی</div><div className="top-status">{singleUser ? <span className="network on"><i />نسخه تک‌کاربره · پایگاه داده اختصاصی</span> : <span className={`network ${online?'on':'off'}`}><i />{online?'متصل به اینترنت':'حالت آفلاین'}</span>}{!singleUser && <span className="queue-badge">صف همگام‌سازی: {pending}</span>}{!singleUser && <button className="sync-btn" onClick={() => syncNow()} disabled={busy || !online || !hasToken()}>{busy?'در حال همگام‌سازی…':'همگام‌سازی ↻'}</button>}</div></header>
       {notice && <div className="notice" role="status"><span>{notice}</span><button onClick={()=>setNotice('')}>×</button></div>}
       {view==='dashboard' && <Dashboard cases={cases} totals={totals} pending={pending} onGo={setView} canCreate={user.role !== 'ACCOUNTING'} singleUser={singleUser} />}
       {view==='cases' && <CasesPage cases={filteredCases} query={query} setQuery={setQuery} selected={selectedCase} onSelect={(c: TruckCase)=>setSelected(c.id)} onTransition={transitionCase} user={user} singleUser={singleUser} onDeleteCase={deleteCaseNow} onUpload={uploadCaseDocument} onEditCase={editCase} onEditExpense={editExpense} onDeleteExpense={deleteExpense} attachments={attachments} />}

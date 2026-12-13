@@ -1,3 +1,8 @@
+## 0.6.7
+- The Android build now sends the offline queue to the server directly. After sign-in, a new case, expense or document syncs as soon as the server is reachable, and the "همگام‌سازی" button in the top bar is no longer hidden. The sync queue page on the phone now works instead of doing nothing.
+- When the server cannot be reached the operation still stays on the phone, and the daily transfer package still sends it to the computer.
+- `docs/device-package-review.md` now says the phone syncs directly while it has a connection.
+
 ## 0.6.6
 - New CI job runs the real Docker deployment (PostgreSQL, API, nginx) and checks that two clients with different `X-Forwarded-For` values keep separate rate-limit buckets, and that a forged header does not open a fresh bucket.
 
