@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { api, serverReachable, type AppMode } from './services/api';
+import { api, getRefreshToken, serverReachable, type AppMode } from './services/api';
+import { biometricAvailable, biometricEnrolled, biometricSupported, disableBiometric, enrollBiometric } from './services/biometric';
 import { fileStamp, formatJalaliDateTime } from './services/date';
 import type { User } from './types';
 
@@ -185,7 +186,31 @@ export function AccountPage({ user, mode, onModeChange }: { user: User; mode?: A
       <label className="field"><span>رمز جدید *</span><input name="new_password" type="password" required autoComplete="new-password" /></label>
       <label className="field"><span>تکرار رمز جدید *</span><input name="confirm" type="password" required autoComplete="new-password" /></label>
     </div><div className="form-footer"><span className="muted">پس از تغییر، با رمز جدید وارد شوید.</span><button className="primary" type="submit">ثبت رمز جدید</button></div></form>
+    <BiometricPanel user={user} />
     {mode?.single_user && onModeChange && <SingleUserLockPanel mode={mode} onChanged={onModeChange} />}</section>;
+}
+
+/** Fingerprint sign-in is a phone feature: it stores a refresh token in the Android Keystore. */
+function BiometricPanel({ user }: { user: User }) {
+  const [available, setAvailable] = useState(false);
+  const [on, setOn] = useState(biometricEnrolled());
+  const [message, setMessage] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { if (biometricSupported()) biometricAvailable().then(setAvailable).catch(() => setAvailable(false)); }, []);
+  if (!biometricSupported() || !available) return null;
+  async function toggle() {
+    setBusy(true); setMessage('');
+    try {
+      if (on) { await disableBiometric(); setOn(false); setMessage('ورود با اثر انگشت خاموش شد.'); }
+      else if (await enrollBiometric(user.username, getRefreshToken(), user)) { setOn(true); setMessage('ورود با اثر انگشت روشن شد. دفعه بعد می‌توانید بدون رمز وارد شوید.'); }
+      else setMessage('تأیید اثر انگشت انجام نشد. دوباره تلاش کنید.');
+    } catch { setMessage('انجام نشد. دوباره تلاش کنید.'); }
+    finally { setBusy(false); }
+  }
+  return <div className="panel form-panel"><h2>ورود با اثر انگشت {on ? '(روشن)' : '(خاموش)'}</h2>
+    <p className="muted">با روشن بودن این گزینه، در صفحهٔ ورود می‌توانید با اثر انگشت گوشی وارد شوید. اگر اینترنت نباشد، برنامه با اطلاعات ذخیره‌شدهٔ همین گوشی باز می‌شود. با «خروج از حساب» این گزینه خاموش می‌شود.</p>
+    {message && <div className="notice" role="status"><span>{message}</span><button type="button" onClick={() => setMessage('')}>×</button></div>}
+    <div className="form-footer"><span className="muted">فقط روی همین گوشی کار می‌کند.</span><button type="button" className={on ? 'secondary' : 'primary'} onClick={toggle} disabled={busy}>{busy ? 'در حال بررسی…' : on ? 'خاموش‌کردن' : 'روشن‌کردن'}</button></div></div>;
 }
 
 /** Optional app lock for the single-user edition: when on, the app asks for the owner's password at every start. */
