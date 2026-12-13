@@ -4,13 +4,13 @@ import { isNativeAndroid } from '../platform/device';
 /**
  * Fingerprint sign-in for the Android app.
  *
- * The refresh token is encrypted with an AES key that lives in the Android Keystore, and that key
- * asks for the fingerprint on every use (see android/app/src/main/java/ir/gomrok/management/
- * DeviceBiometricPlugin.java). Browser storage keeps only the username and the profile, never the token.
+ * The refresh token is encrypted with an AES key that lives in the Android Keystore. The key takes
+ * only a strong fingerprint, and each fingerprint opens a 30 second window (see android/app/src/
+ * main/java/ir/gomrok/management/DeviceBiometricPlugin.java). Browser storage keeps only the
+ * username and the profile, never the token.
  */
 type DeviceBiometricPlugin = {
   isAvailable(): Promise<{ available: boolean }>;
-  hasCredentials(): Promise<{ saved: boolean }>;
   save(options: { value: string }): Promise<void>;
   clear(): Promise<void>;
   read(options?: { title?: string; subtitle?: string; negative?: string }): Promise<{ value: string }>;
@@ -82,7 +82,7 @@ export async function unlockWithBiometric(): Promise<BiometricRecord | null> {
     // A cancel keeps the stored record; any other failure means the token can no longer be read.
     if (message.includes('cancel')) return null;
     await disableBiometric();
-    if (message.includes('unavailable') || message.includes('biometric_error_11') || message.includes('biometric_error_12')) {
+    if (message.includes('error_11') || message.includes('error_12')) {
       throw new Error('اثر انگشت این گوشی در دسترس نیست. با نام کاربری و رمز عبور وارد شوید.');
     }
     throw new Error('ورود با اثر انگشت انجام نشد. یک بار با رمز عبور وارد شوید.');

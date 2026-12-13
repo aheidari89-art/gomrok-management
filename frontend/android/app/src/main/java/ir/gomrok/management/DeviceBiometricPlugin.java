@@ -143,17 +143,9 @@ public class DeviceBiometricPlugin extends Plugin {
     }
 
     @PluginMethod
-    public void hasCredentials(PluginCall call) {
-        JSObject result = new JSObject();
-        result.put("saved", prefs().contains(CIPHERTEXT));
-        call.resolve(result);
-    }
-
-    @PluginMethod
     public void save(PluginCall call) {
         String value = call.getString("value", "");
         if (value == null || value.isEmpty()) { call.reject("empty_value"); return; }
-        if (!fingerprintReady()) { call.reject("biometric_unavailable"); return; }
         try {
             encrypt(call, key(), value.getBytes("UTF-8"), true);
         } catch (Exception error) {
@@ -178,7 +170,6 @@ public class DeviceBiometricPlugin extends Plugin {
     /** Returns the token only after the phone confirms the fingerprint. */
     @PluginMethod
     public void read(PluginCall call) {
-        if (!fingerprintReady()) { call.reject("biometric_unavailable"); return; }
         String encrypted = prefs().getString(CIPHERTEXT, null);
         String iv = prefs().getString(IV, null);
         if (encrypted == null || iv == null) { call.reject("no_credentials"); return; }
@@ -232,13 +223,9 @@ public class DeviceBiometricPlugin extends Plugin {
             call.reject("biometric_decrypt_failed");
             return;
         }
-        try {
-            JSObject out = new JSObject();
-            out.put("value", new String(plain, "UTF-8"));
-            call.resolve(out);
-        } catch (Exception error) {
-            call.reject("biometric_decrypt_failed");
-        }
+        JSObject out = new JSObject();
+        out.put("value", new String(plain, java.nio.charset.StandardCharsets.UTF_8));
+        call.resolve(out);
     }
 
     /** Shows the phone's fingerprint prompt; runs the next step only after a successful check. */
