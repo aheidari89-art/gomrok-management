@@ -56,7 +56,6 @@ export async function signInWithRefreshToken(refresh: string) {
 let serverUp = true;
 /** The Windows app talks to its own built-in service, so it can reach the server even without internet. */
 export function serverReachable() { return serverUp || Boolean(DESKTOP_ORIGIN); }
-export function setServerReachable(value: boolean) { serverUp = value; }
 /** Asks the server itself (with a timeout) instead of trusting the browser's network flag. */
 export async function probeServer(timeoutMs = 4000): Promise<boolean> {
   if (DESKTOP_ORIGIN) { serverUp = true; return true; }

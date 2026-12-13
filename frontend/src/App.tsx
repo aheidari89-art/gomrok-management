@@ -127,8 +127,7 @@ export default function App() {
     const syncOwnerId = ownerUserId || user?.id;
     if (!syncOwnerId || !serverReachable() || !hasToken()) { await loadLocal(); return; }
     setBusy(true);
-    // Sending the queue and reading fresh data back are separate steps. A failed read must not be
-    // reported as a failed upload: the operations may already be on the server.
+    // Sending the queue and reading fresh data back are separate steps: a failed read must not look like a failed upload.
     let result: Awaited<ReturnType<typeof syncPending>> | null = null;
     let syncError: any = null;
     try { result = await syncPending(syncOwnerId); } catch (e: any) { syncError = e; }
@@ -137,24 +136,24 @@ export default function App() {
     try {
       await loadLocal();
       if (syncError) { setNotice(`همگام‌سازی انجام نشد: ${syncError.message}`); return; }
-      const syncedText = result && result.done ? `${result.done} عملیات همگام شد` : '';
-      const failedText = result && result.failed ? `${result.failed} مورد نیازمند بررسی است` : '';
-      const failedItems = result && result.failed ? (await allQueue()).filter(item => item.status === 'FAILED' || item.status === 'CONFLICT') : [];
-      const firstError = failedItems[0]?.error;
-      const queueText = [syncedText, failedText].filter(Boolean).join('، ') + (failedText && firstError ? `: ${firstError}` : '');
+      const parts: string[] = [];
+      if (result?.done) parts.push(`${result.done} عملیات همگام شد`);
+      if (result?.failed) {
+        const first = (await allQueue()).find(item => item.status === 'FAILED' || item.status === 'CONFLICT')?.error;
+        parts.push(`${result.failed} مورد نیازمند بررسی است${first ? `: ${first}` : ''}`);
+      }
       if (readError) {
-        const readText = `خواندن اطلاعات تازه از سرور انجام نشد: ${readError.message}`;
-        const doneHint = result && result.done ? ' عملیات همگام‌شده روی سرور ثبت شده است.' : '';
-        setNotice(queueText ? `${queueText}. ${readText}.${doneHint}` : `${readText}.`);
+        const hint = result?.done ? ' عملیات همگام‌شده روی سرور ثبت شده است.' : '';
+        setNotice(`${parts.join('، ')}${parts.length ? '. ' : ''}خواندن اطلاعات تازه از سرور انجام نشد: ${readError.message}.${hint}`);
         return;
       }
-      if (queueText) setNotice(`${queueText}.`);
+      if (parts.length) setNotice(`${parts.join('، ')}.`);
     } finally { setBusy(false); }
   }, [loadLocal, user?.id, singleUser]);
 
   useEffect(() => { loadLocal(); }, [loadLocal]);
-  // Connection state comes from a real request to the server, not from navigator.onLine: the Android WebView
-  // keeps navigator.onLine=true with no network, so the browser's online event never fired and the queue stayed.
+  // Connection state comes from a real request to the server: navigator.onLine stays true in the Android WebView,
+  // so the browser events never fired and the queue stayed on the phone after the network came back.
   const wasOnline = useRef(false);
   useEffect(() => {
     let stopped = false;
@@ -164,20 +163,14 @@ export default function App() {
       setOnline(ok);
       const cameBack = ok && !wasOnline.current;
       wasOnline.current = ok;
-      if (!ok) { await loadLocal(); return; }
-      if (cameBack && hasToken()) { await syncNow(); return; }
-      await loadLocal();
+      if (cameBack && hasToken()) await syncNow();
     };
-    const onNetworkChange = () => { void check(); };
-    window.addEventListener('online', onNetworkChange); window.addEventListener('offline', onNetworkChange);
     const onVisible = () => { if (document.visibilityState === 'visible') void check(); };
     document.addEventListener('visibilitychange', onVisible);
-    // The phone can lose and regain the network while the app stays open; no browser event reports it.
-    const timer = window.setInterval(() => { if (document.visibilityState === 'visible') void check(); }, 20000);
+    const timer = window.setInterval(onVisible, 20000);
     void check();
-    return () => { stopped = true; window.clearInterval(timer); window.removeEventListener('online', onNetworkChange);
-      window.removeEventListener('offline', onNetworkChange); document.removeEventListener('visibilitychange', onVisible); };
-  }, [syncNow, loadLocal]);
+    return () => { stopped = true; window.clearInterval(timer); document.removeEventListener('visibilitychange', onVisible); };
+  }, [syncNow]);
   useEffect(() => { if (user && !singleUser && hasToken() && serverReachable()) { refreshLocalCache().then(loadLocal).catch(() => loadLocal()); } }, [user, loadLocal]);
 
   useEffect(() => {
@@ -240,7 +233,7 @@ export default function App() {
           return;
         }
         setUser(u); setNotice('ورود با اثر انگشت انجام شد.');
-        refreshStoredBiometricToken(u.username || unlock.username, getRefreshToken(), u);
+        await refreshStoredBiometricToken(u.username || unlock.username, getRefreshToken(), u);
         try { await refreshLocalCache(); } catch { /* keep the local copy */ }
         await loadLocal();
         await syncNow(u.id);
