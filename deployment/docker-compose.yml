@@ -50,6 +50,7 @@ services:
       - api_logs:/app/var/logs
       - api_config:/app/var/config
     # uvicorn trusts proxy headers only from the same internal network as TRUSTED_PROXIES.
+    # One worker on purpose: the rate limit and the background threads live in one process (see docs/api.md).
     command: ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips=${TRUSTED_PROXIES:-172.16.0.0/12}"]
     depends_on:
       db:

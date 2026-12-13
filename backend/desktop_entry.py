@@ -16,4 +16,6 @@ if __name__ == "__main__":
         port=int(os.environ.get("GOMROK_PORT", "8765")),
         log_level=os.environ.get("GOMROK_LOG_LEVEL", "warning"),
         access_log=False,
+        # No proxy sits in front of the built-in service, so a local program cannot name the client address.
+        proxy_headers=False,
     )

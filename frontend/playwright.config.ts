@@ -18,7 +18,8 @@ export default defineConfig({
   },
   webServer: [
     {
-      command: `${backendPython} -m uvicorn app.main:app --host 127.0.0.1 --port 8000`,
+      // One process, loopback only: no proxy sits in front of the test server, so no proxy flags are needed.
+      command: `${backendPython} -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --log-level warning`,
       cwd: '../backend',
       url: 'http://127.0.0.1:8000/ready',
       timeout: 120_000,
