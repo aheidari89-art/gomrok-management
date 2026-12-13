@@ -25,6 +25,11 @@ def test_compose_trusts_only_the_internal_network():
     assert "172.16.0.0/12" in text
 
 
+def test_compose_can_set_the_rate_limit_for_the_deployment_check():
+    text = COMPOSE.read_text(encoding="utf-8")
+    assert "RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-600}" in text
+
+
 def test_uvicorn_trusts_proxy_headers_only_from_the_same_list():
     # "*" would let any container that reaches the API name its own client
     # address, so a caller could mint a fresh rate-limit bucket.

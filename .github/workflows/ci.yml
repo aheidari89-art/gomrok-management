@@ -225,6 +225,17 @@ jobs:
         working-directory: frontend
         run: npx playwright test e2e/a11y.spec.ts
 
+  deployment:
+    name: Docker deployment (rate limit behind nginx)
+    runs-on: ubuntu-latest
+    # This job is not optional: it is the only check that runs the real containers.
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run the deployment and check the rate limit per client
+        run: bash scripts/check_deployment_rate_limit.sh
+
   android-debug:
     name: Android debug APK (optional)
     runs-on: ubuntu-latest

@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# Run the real Docker deployment and check the rate limit per client behind nginx.
+#
+# Two client containers get different addresses on the internal network, so
+# nginx names them in X-Forwarded-For. Each must have its own bucket. A forged
+# X-Forwarded-For from an exhausted client must not open a fresh bucket,
+# because nginx overwrites that header with the real client address.
+#
+# Needs Docker with the compose plugin, curl and openssl. Nothing is left behind.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+PROJECT=gomrok-ci
+NETWORK="${PROJECT}_internal"
+LIMIT=2
+CERT_DIR="deployment/certs"
+CLEAN_ENV="$(mktemp "${TMPDIR:-/tmp}/gomrok-ci-XXXXXX.env")"
+
+COMPOSE=(docker compose -p "$PROJECT" --env-file "$CLEAN_ENV" -f deployment/docker-compose.yml)
+
+cleanup() {
+  "${COMPOSE[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
+  rm -f "$CLEAN_ENV"
+  if [[ "${CREATED_CERTS:-0}" == "1" ]]; then
+    rm -f "$CERT_DIR/fullchain.pem" "$CERT_DIR/privkey.pem"
+  fi
+}
+trap cleanup EXIT
+
+# 1. Secrets and a small limit, so the check needs only a few requests.
+cat > "$CLEAN_ENV" <<EOF
+POSTGRES_PASSWORD=ci-only-database-password
+JWT_SECRET_KEY=ci-only-secret-key-for-the-deployment-check-0123456789
+BACKUP_ENCRYPTION_KEY=ci-only-backup-key
+CORS_ORIGINS=https://localhost
+RATE_LIMIT_PER_MINUTE=$LIMIT
+EOF
+
+# 2. nginx needs a certificate. Do not touch real certificates on a server.
+if [[ ! -f "$CERT_DIR/fullchain.pem" || ! -f "$CERT_DIR/privkey.pem" ]]; then
+  mkdir -p "$CERT_DIR"
+  openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=localhost" \
+    -keyout "$CERT_DIR/privkey.pem" -out "$CERT_DIR/fullchain.pem" >/dev/null 2>&1
+  CREATED_CERTS=1
+fi
+
+echo "starting the deployment"
+"${COMPOSE[@]}" up -d --build db api web
+
+echo "waiting for the API through nginx"
+ready=0
+for _ in $(seq 1 90); do
+  if curl -ksf -o /dev/null --max-time 3 https://localhost/api/health; then
+    ready=1
+    break
+  fi
+  sleep 2
+done
+if [[ "$ready" != "1" ]]; then
+  echo "FAIL: the API did not answer through nginx."
+  "${COMPOSE[@]}" logs --tail 80 api web || true
+  exit 1
+fi
+
+# 3. A client on the internal network. Each container gets its own address.
+client() {
+  docker run --rm --network "$NETWORK" --entrypoint sh curlimages/curl:8.10.1 -c "$1"
+}
+
+echo "client A: two allowed requests, then a forged header"
+first="$(client "
+  for _ in 1 2; do
+    curl -sk -o /dev/null -w '%{http_code}\n' https://web/api/health
+  done
+  curl -sk -o /dev/null -w '%{http_code}\n' -H 'X-Forwarded-For: 198.18.0.99' https://web/api/health
+")"
+
+echo "client B: one request"
+second="$(client "curl -sk -o /dev/null -w '%{http_code}\n' https://web/api/health")"
+
+echo "client A returned:"
+echo "$first"
+echo "client B returned:"
+echo "$second"
+
+expected_first="$(printf '200\n200\n429')"
+if [[ "$first" != "$expected_first" ]]; then
+  echo "FAIL: client A must get 200, 200, then 429 even with a forged header."
+  "${COMPOSE[@]}" logs --tail 40 api || true
+  exit 1
+fi
+if [[ "$second" != "200" ]]; then
+  echo "FAIL: client B must keep its own bucket and get 200."
+  "${COMPOSE[@]}" logs --tail 40 api || true
+  exit 1
+fi
+
+echo "OK: each client behind nginx has its own rate-limit bucket."
