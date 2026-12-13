@@ -225,6 +225,35 @@ jobs:
         working-directory: frontend
         run: npx playwright test e2e/a11y.spec.ts
 
+  deployment:
+    name: Docker deployment (rate limit behind nginx)
+    runs-on: ubuntu-latest
+    # This job is not optional: it is the only check that runs the real containers.
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run the deployment and check the rate limit per client
+        run: |
+          set -o pipefail
+          bash scripts/check_deployment_rate_limit.sh 2>&1 | tee deployment.log
+
+      - name: Put the log in the pull request when the check fails
+        if: failure() && github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo 'The deployment check failed. Last lines of the log:'
+            echo '```'
+            tail -n 120 deployment.log 2>/dev/null || echo 'No log file.'
+            echo '```'
+          } > failure.md
+          gh pr comment "${{ github.event.pull_request.number }}" --body-file failure.md
+
   android-debug:
     name: Android debug APK (optional)
     runs-on: ubuntu-latest

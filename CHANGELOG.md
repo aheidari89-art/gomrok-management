@@ -1,3 +1,6 @@
+## Unreleased
+- New CI job runs the real Docker deployment (PostgreSQL, API, nginx) and checks that two clients with different `X-Forwarded-For` values keep separate rate-limit buckets, and that a forged header does not open a fresh bucket.
+
 ## 0.6.5
 - Accessibility checks for the inline edit forms on the bank accounts page and the settings page. Each test creates its own row, opens the form, runs axe, and deletes the row afterwards, so the shared test database does not change.
 - The category subtitle and the field hint text are darker. The axe check found their contrast too low.
