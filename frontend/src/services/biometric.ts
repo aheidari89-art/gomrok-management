@@ -71,9 +71,13 @@ export async function unlockWithBiometric(): Promise<BiometricRecord | null> {
     const { value } = await DeviceBiometric.read({ title: 'ورود به سامانه مدیریت عملیات گمرکی', subtitle: 'با اثر انگشت وارد شوید.', negative: 'لغو' });
     return { ...meta, refreshToken: value };
   } catch (error: any) {
+    const message = String(error?.message || '');
     // A cancel keeps the stored record; any other failure means the token can no longer be read.
-    if (String(error?.message || '').includes('cancel')) return null;
+    if (message.includes('cancel')) return null;
     await disableBiometric();
+    if (message.includes('unavailable') || message.includes('biometric_error_11') || message.includes('biometric_error_12')) {
+      throw new Error('اثر انگشت این گوشی در دسترس نیست. با نام کاربری و رمز عبور وارد شوید.');
+    }
     throw new Error('ورود با اثر انگشت انجام نشد. یک بار با رمز عبور وارد شوید.');
   }
 }

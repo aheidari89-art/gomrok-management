@@ -192,12 +192,15 @@ export function AccountPage({ user, mode, onModeChange }: { user: User; mode?: A
 
 /** Fingerprint sign-in is a phone feature: it stores a refresh token in the Android Keystore. */
 function BiometricPanel({ user }: { user: User }) {
-  const [available, setAvailable] = useState(false);
+  const [available, setAvailable] = useState<boolean | null>(null);
   const [on, setOn] = useState(biometricEnrolled());
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   useEffect(() => { if (biometricSupported()) biometricAvailable().then(setAvailable).catch(() => setAvailable(false)); }, []);
-  if (!biometricSupported() || !available) return null;
+  if (!biometricSupported() || available === null) return null;
+  if (!available) return <div className="panel form-panel"><h2>ورود با اثر انگشت (خاموش)</h2>
+    <div className="notice" role="status"><span>این گوشی اثر انگشت ندارد یا هنوز اثر انگشتی در آن ثبت نشده است. برای استفاده از این گزینه، اول در تنظیمات گوشی اثر انگشت ثبت کنید.</span></div>
+    <p className="muted">تا آن زمان با نام کاربری و رمز عبور وارد شوید.</p></div>;
   async function toggle() {
     setBusy(true); setMessage('');
     try {
