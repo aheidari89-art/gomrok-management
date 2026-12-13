@@ -4,6 +4,9 @@
 - Offline detection now asks the server with a real request (`/mode`, 4 second timeout) every 20 seconds, when the app comes back to the screen, and on the browser network events. `navigator.onLine` stays true in the Android WebView even with no network, so the queue was never sent by itself; now it is.
 - A failed read of server data after a successful queue upload no longer shows "همگام‌سازی انجام نشد". The app now says that reading from the server failed and that the uploaded operations are already on the server.
 - Fingerprint sign-in on Android. Turn it on in "حساب من"; after that the login screen offers "ورود با اثر انگشت". Logging out turns it off again. Without internet the fingerprint opens the login with the data saved on that phone. A small built-in Android plugin (`DeviceBiometricPlugin`, system prompt, API 28+) does the check, so the app needs no extra library.
+- The saved token is now encrypted with an AES key that lives in the Android Keystore, and the key asks for the fingerprint on every use. The token is therefore readable only after the phone confirms the owner. Browser storage keeps the username and the profile only, and the old plain-text record is removed on start.
+- Fingerprint sign-in works on Android 9 and Android 10. Android 9 has no `BiometricManager` and Android 10 has no `Authenticators` class, so the availability check calls the fingerprint hardware on 9, `canAuthenticate()` on 10, and the strong-biometric check on 11 and newer. The Keystore key asks for a fingerprint on every use on 9 and 10 as well.
+- Turning fingerprint sign-in on now asks for a fingerprint, as "حساب من" already said. A cancel leaves the option off.
 - `docs/device-package-review.md` now describes the phone layout, the menu labels and the new offline detection.
 
 ## 0.6.7
