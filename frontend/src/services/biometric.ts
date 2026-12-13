@@ -46,10 +46,18 @@ async function store(username: string, refreshToken: string, user: any) {
   localStorage.setItem(META_KEY, JSON.stringify({ username, user, savedAt: Date.now() }));
 }
 
-/** Saves the current session for fingerprint sign-in. The token goes to the Android Keystore. */
+/** Saves the current session for fingerprint sign-in. The user confirms with a fingerprint now. */
 export async function enrollBiometric(username: string, refreshToken: string, user: any): Promise<boolean> {
   if (!biometricSupported() || !refreshToken) return false;
-  try { await store(username, refreshToken, user); return true; } catch { return false; }
+  try {
+    await store(username, refreshToken, user);
+    // Read the token back right away: one fingerprint confirms the user and proves the key works.
+    await DeviceBiometric.read({ title: 'روشن‌کردن ورود با اثر انگشت', subtitle: 'برای روشن‌کردن، اثر انگشت را تأیید کنید.', negative: 'لغو' });
+    return true;
+  } catch {
+    await disableBiometric();
+    return false;
+  }
 }
 
 /** Quietly replaces the saved token with the rotated one; the user already passed the fingerprint check. */
