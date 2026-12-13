@@ -4,32 +4,36 @@ import { isNativeAndroid } from '../platform/device';
 /**
  * Fingerprint sign-in for the Android app.
  *
- * The phone shows the system fingerprint prompt through a small built-in Android plugin
- * (android/app/src/main/java/ir/gomrok/management/DeviceBiometricPlugin.java). After the user
- * turns this on in "حساب من", the current refresh token is saved on the device; it is used only
- * after the phone confirms the owner's fingerprint.
+ * The refresh token is encrypted with an AES key that lives in the Android Keystore, and that key
+ * asks for the fingerprint on every use (see android/app/src/main/java/ir/gomrok/management/
+ * DeviceBiometricPlugin.java). Browser storage keeps only the username and the profile, never the token.
  */
 type DeviceBiometricPlugin = {
   isAvailable(): Promise<{ available: boolean }>;
-  verify(options: { title?: string; subtitle?: string; negative?: string }): Promise<void>;
+  hasCredentials(): Promise<{ saved: boolean }>;
+  save(options: { value: string }): Promise<void>;
+  clear(): Promise<void>;
+  read(options?: { title?: string; subtitle?: string; negative?: string }): Promise<{ value: string }>;
 };
 const DeviceBiometric = registerPlugin<DeviceBiometricPlugin>('DeviceBiometric');
 
-const KEY = 'gm_bio_record';
+const META_KEY = 'gm_bio_meta';
+// Older builds kept the token itself in browser storage. Drop that copy for good.
+try { localStorage.removeItem('gm_bio_record'); } catch { /* storage unavailable */ }
 const MAX_AGE_MS = 30 * 24 * 3600 * 1000;
-export type BiometricRecord = { username: string; refreshToken: string; user: any; savedAt: number };
+export type BiometricRecord = { username: string; user: any; savedAt: number; refreshToken: string };
 
 export function biometricSupported() { return isNativeAndroid(); }
 
-function readRecord(): BiometricRecord | null {
+function readMeta(): Omit<BiometricRecord, 'refreshToken'> | null {
   try {
-    const rec: BiometricRecord | null = JSON.parse(localStorage.getItem(KEY) || 'null');
-    if (!rec || !rec.refreshToken || Date.now() - rec.savedAt > MAX_AGE_MS) return null;
-    return rec;
+    const meta = JSON.parse(localStorage.getItem(META_KEY) || 'null');
+    if (!meta || !meta.username || Date.now() - meta.savedAt > MAX_AGE_MS) return null;
+    return meta;
   } catch { return null; }
 }
 
-export function biometricEnrolled() { return biometricSupported() && Boolean(readRecord()); }
+export function biometricEnrolled() { return biometricSupported() && Boolean(readMeta()); }
 
 export async function biometricAvailable(): Promise<boolean> {
   if (!biometricSupported()) return false;
@@ -37,37 +41,39 @@ export async function biometricAvailable(): Promise<boolean> {
   catch { return false; }
 }
 
-async function askFingerprint(subtitle: string): Promise<boolean> {
-  try { await DeviceBiometric.verify({ title: 'ورود به سامانه مدیریت عملیات گمرکی', subtitle, negative: 'لغو' }); return true; }
-  catch { return false; }
+async function store(username: string, refreshToken: string, user: any) {
+  await DeviceBiometric.save({ value: refreshToken });
+  localStorage.setItem(META_KEY, JSON.stringify({ username, user, savedAt: Date.now() }));
 }
 
-/** Saves the current session for fingerprint sign-in. The user must confirm with a fingerprint now. */
+/** Saves the current session for fingerprint sign-in. The token goes to the Android Keystore. */
 export async function enrollBiometric(username: string, refreshToken: string, user: any): Promise<boolean> {
   if (!biometricSupported() || !refreshToken) return false;
-  if (!await askFingerprint('برای فعال‌کردن ورود با اثر انگشت تأیید کنید.')) return false;
-  const record: BiometricRecord = { username, refreshToken, user, savedAt: Date.now() };
-  try { localStorage.setItem(KEY, JSON.stringify(record)); } catch { return false; }
-  return true;
+  try { await store(username, refreshToken, user); return true; } catch { return false; }
 }
 
 /** Quietly replaces the saved token with the rotated one; the user already passed the fingerprint check. */
-export function refreshStoredBiometricToken(username: string, refreshToken: string, user: any) {
-  if (!refreshToken) return;
-  const record = readRecord();
-  if (!record) return;
-  try { localStorage.setItem(KEY, JSON.stringify({ ...record, username, refreshToken, user: user || record.user, savedAt: Date.now() })); }
-  catch { /* the old token stays usable until it expires */ }
+export async function refreshStoredBiometricToken(username: string, refreshToken: string, user: any) {
+  if (!refreshToken || !biometricEnrolled()) return;
+  try { await store(username, refreshToken, user || readMeta()?.user); } catch { /* the old token stays valid until it expires */ }
 }
 
-export function disableBiometric() {
-  try { localStorage.removeItem(KEY); } catch { /* storage unavailable */ }
+export async function disableBiometric() {
+  try { await DeviceBiometric.clear(); } catch { /* nothing stored on this device */ }
+  try { localStorage.removeItem(META_KEY); } catch { /* storage unavailable */ }
 }
 
-/** Asks for the fingerprint and returns the saved session, or null when the user cancels. */
+/** Asks for the fingerprint, then returns the decrypted token. Null when the user cancels. */
 export async function unlockWithBiometric(): Promise<BiometricRecord | null> {
-  const record = readRecord();
-  if (!record) return null;
-  if (!await askFingerprint('با اثر انگشت وارد شوید.')) return null;
-  return record;
+  const meta = readMeta();
+  if (!meta) return null;
+  try {
+    const { value } = await DeviceBiometric.read({ title: 'ورود به سامانه مدیریت عملیات گمرکی', subtitle: 'با اثر انگشت وارد شوید.', negative: 'لغو' });
+    return { ...meta, refreshToken: value };
+  } catch (error: any) {
+    // A cancel keeps the stored record; any other failure means the token can no longer be read.
+    if (String(error?.message || '').includes('cancel')) return null;
+    await disableBiometric();
+    throw new Error('ورود با اثر انگشت انجام نشد. یک بار با رمز عبور وارد شوید.');
+  }
 }

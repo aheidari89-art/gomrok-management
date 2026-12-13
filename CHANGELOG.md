@@ -3,7 +3,7 @@
 - The phone side menu shows an icon and a small label for every section: dashboard, cases, new trailer, expense, receipt, accounts, accounting, send, receive, sync queue, reports, settings, users, account and diagnostics.
 - Offline detection now asks the server with a real request (`/mode`, 4 second timeout) every 20 seconds, when the app comes back to the screen, and on the browser network events. `navigator.onLine` stays true in the Android WebView even with no network, so the queue was never sent by itself; now it is.
 - A failed read of server data after a successful queue upload no longer shows "همگام‌سازی انجام نشد". The app now says that reading from the server failed and that the uploaded operations are already on the server.
-- Fingerprint sign-in on Android. Turn it on in "حساب من"; after that the login screen offers "ورود با اثر انگشت". A small built-in Android plugin (`DeviceBiometricPlugin`, system prompt, API 28+) does the check, so the app needs no extra library.
+- Fingerprint sign-in on Android. Turn it on in "حساب من"; after that the login screen offers "ورود با اثر انگشت". Logging out turns it off again. Without internet the fingerprint opens the login with the data saved on that phone. A small built-in Android plugin (`DeviceBiometricPlugin`, system prompt, API 28+) does the check, so the app needs no extra library.
 - `docs/device-package-review.md` now describes the phone layout, the menu labels and the new offline detection.
 
 ## 0.6.7
