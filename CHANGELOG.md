@@ -1,3 +1,8 @@
+## 0.6.5
+- Accessibility checks for the inline edit forms on the bank accounts page and the settings page. Each test creates its own row, opens the form, runs axe, and deletes the row afterwards, so the shared test database does not change.
+- The category subtitle and the field hint text are darker. The axe check found their contrast too low.
+- Test-only cleanup: the proxy test no longer carries dead code, and the accessibility tests share one form helper.
+
 ## 0.6.4
 - Accessibility checks now cover every screen: bank accounts and statements, receipt entry, users and sessions, reports, sync queue, daily transfer, diagnostics, settings and the audit panel. They also check interactive states: a failed sign-in, an empty password reset, a duplicate-username server error and an opened inline editor.
 - Fixed the missing accessible name on the role picker in the users table and on the allowed-users list in module settings.
