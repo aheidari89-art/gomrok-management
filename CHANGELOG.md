@@ -1,3 +1,11 @@
+## 0.6.4
+- Accessibility checks now cover every screen: bank accounts and statements, receipt entry, users and sessions, reports, sync queue, daily transfer, diagnostics, settings and the audit panel. They also check interactive states: a failed sign-in, an empty password reset, a duplicate-username server error and an opened inline editor.
+- Fixed the missing accessible name on the role picker in the users table and on the allowed-users list in module settings.
+- New Vitest test for the audit panel: after a CSV or JSON export the `EXPORT_AUDIT` row appears in the table without a manual reload.
+- New backend test starts a real uvicorn server with proxy headers and proves that two clients behind the proxy keep separate rate-limit buckets, and that a forged left entry in `X-Forwarded-For` cannot create a fresh bucket.
+- The API container now passes `--forwarded-allow-ips` with the `TRUSTED_PROXIES` value instead of `*`, so only the internal network can name the client address.
+- `docs/testing.md` explains which accessibility rules run, which level blocks a merge, and how to add a new test.
+
 ## 0.6.3
 - Audit panel in the admin area: set the retention window (30 to 3650 days, default 730), see how many records are older than it, and download CSV or JSON. Each download is itself recorded as `EXPORT_AUDIT`. Nothing is deleted automatically because the audit log is append-only.
 - Request limiting per client IP (600 per minute by default, `RATE_LIMIT_PER_MINUTE`), with `Retry-After` on 429. Loopback calls from the desktop app are exempt, and offline sync stops safely on 429. Behind nginx the API uses the real client address, not the proxy address, from a `TRUSTED_PROXIES` list.

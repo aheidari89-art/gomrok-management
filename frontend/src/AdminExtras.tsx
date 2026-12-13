@@ -66,7 +66,7 @@ export function ModulesPanel({ rules, users, onSaved }: { rules: ModuleRules; us
     <div className="module-grid">{MODULES.map(m => { const r = rule(m.key); return <div key={m.key} className="module-card">
       <label className="check"><input type="checkbox" checked={r.enabled} onChange={e => set(m.key, { enabled: e.target.checked })} /> <b>{m.label}</b></label>
       {r.enabled && <><label className="check"><input type="checkbox" checked={r.users === null} onChange={e => set(m.key, { users: e.target.checked ? null : [] })} /> برای همه کاربران</label>
-        {r.users !== null && <select multiple value={r.users} onChange={e => set(m.key, { users: Array.from(e.target.selectedOptions).map(o => o.value) })}>
+        {r.users !== null && <select multiple aria-label={`کاربران مجاز برای ${m.label}`} value={r.users} onChange={e => set(m.key, { users: Array.from(e.target.selectedOptions).map(o => o.value) })}>
           {users.filter(u => u.role !== 'ADMIN').map(u => <option key={u.id} value={u.id}>{u.user_code || ''} {u.full_name}</option>)}</select>}</>}
     </div>; })}</div></div>;
 }

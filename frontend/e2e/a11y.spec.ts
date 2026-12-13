@@ -46,6 +46,78 @@ test('settings page, including the audit panel, has no serious accessibility vio
   await expectNoSeriousViolations(page);
 });
 
+test('bank accounts page has no serious accessibility violations', async ({ page }) => {
+  await openPage(page, 'حساب‌ها و صورتحساب', 'حساب‌های بانکی و صورتحساب');
+});
+
+test('receipt entry page has no serious accessibility violations', async ({ page }) => {
+  await openPage(page, 'ثبت واریزی', 'ثبت واریزی');
+});
+
+test('users and sessions page has no serious accessibility violations', async ({ page }) => {
+  await openPage(page, 'کاربران و نشست‌ها', 'مدیریت کاربران و نشست‌ها');
+});
+
+test('reports page has no serious accessibility violations', async ({ page }) => {
+  await openPage(page, 'گزارش‌ها', 'گزارش‌ها');
+});
+
+test('sync queue page has no serious accessibility violations', async ({ page }) => {
+  await openPage(page, 'صف همگام‌سازی', 'صف همگام‌سازی');
+});
+
+test('daily transfer page has no serious accessibility violations', async ({ page }) => {
+  await openPage(page, 'ارسال اطلاعات روزانه', 'ارسال اطلاعات روزانه');
+});
+
+test('sign-in error message has no serious accessibility violations', async ({ page }) => {
+  await page.goto('/');
+  await page.getByLabel('نام کاربری').fill('no-such-user');
+  await page.getByLabel('رمز عبور').fill('wrong-password');
+  await page.getByRole('button', { name: 'ورود به سامانه' }).click();
+  await expect(page.locator('.login-card .error')).toBeVisible();
+  await expectNoSeriousViolations(page);
+});
+
+async function openUsersPage(page: Page) {
+  await signIn(page);
+  await page.getByRole('button', { name: /کاربران و نشست‌ها/ }).click();
+  await expect(page.getByRole('heading', { name: 'ایجاد کاربر جدید' })).toBeVisible();
+}
+
+const createUserForm = (page: Page) => page.locator('form').filter({ has: page.getByRole('heading', { name: 'ایجاد کاربر جدید' }) });
+
+async function expectStatusNotice(page: Page, text: string | RegExp) {
+  // "ورود با موفقیت انجام شد" is also a status notice, so match the new message by its text.
+  const notice = page.locator('.notice[role="status"]').filter({ hasText: text });
+  await expect(notice).toHaveCount(1);
+  await expect(notice).toBeVisible();
+  await expectNoSeriousViolations(page);
+}
+
+test('password reset without a value shows its error without serious violations', async ({ page }) => {
+  await openUsersPage(page);
+  await page.locator('table tbody tr').first().getByRole('button', { name: 'ثبت', exact: true }).click();
+  await expectStatusNotice(page, 'رمز جدید را وارد کنید');
+});
+
+test('server error on a duplicate user shows without serious violations', async ({ page }) => {
+  await openUsersPage(page);
+  const form = createUserForm(page);
+  await form.locator('input[name="username"]').fill('admin');
+  await form.locator('input[name="full_name"]').fill('کاربر تکراری');
+  await form.locator('input[name="password"]').fill('Duplicate-Password-123!');
+  await form.getByRole('button', { name: 'ایجاد کاربر' }).click();
+  await expectStatusNotice(page, 'این نام کاربری قبلاً ثبت شده است');
+});
+
+test('opened module editor has no serious accessibility violations', async ({ page }) => {
+  await openUsersPage(page);
+  await page.locator('table tbody tr').first().getByRole('button', { name: /بخش/ }).first().click();
+  await expect(page.getByLabel('همه بخش‌های مجاز نقش')).toBeVisible();
+  await expectNoSeriousViolations(page);
+});
+
 test('diagnostics page has no serious accessibility violations', async ({ page }) => {
   await openPage(page, 'عیب‌یابی', 'عیب‌یابی');
 });
