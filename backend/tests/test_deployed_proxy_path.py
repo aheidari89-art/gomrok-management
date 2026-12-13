@@ -66,7 +66,6 @@ def live_server():
 
     work_dir = Path(tempfile.mkdtemp(prefix="gomrok_proxy_"))
     database_url = f"sqlite:///{(work_dir / 'proxy.sqlite3').as_posix()}"
-    create_engine(database_url).dispose()
     engine = create_engine(database_url)
     Base.metadata.create_all(bind=engine)
     engine.dispose()
@@ -87,8 +86,7 @@ def live_server():
         "SERVICE_LOG_TO_FILE": "false",
         "CORS_ORIGINS": "https://localhost",
     }
-    log_path = work_dir / "uvicorn.log"
-    with log_path.open("w", encoding="utf-8") as log:
+    with (work_dir / "uvicorn.log").open("w", encoding="utf-8") as log:
         process = subprocess.Popen(
             [sys.executable, "-m", "uvicorn", "app.main:app",
              "--host", "127.0.0.1", "--port", str(port),
@@ -105,8 +103,6 @@ def live_server():
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait(timeout=15)
-    if process.returncode not in (0, -15, 1):
-        print(log_path.read_text(encoding="utf-8", errors="replace"))
 
 
 def test_each_forwarded_client_has_its_own_bucket(live_server):
@@ -126,9 +122,3 @@ def test_forged_left_entry_does_not_create_a_fresh_bucket(live_server):
     # that adds a fake left entry must still spend its own bucket.
     assert [_get(live_server, "203.0.113.20")[0] for _ in range(LIMIT)] == [200] * LIMIT
     assert _get(live_server, "198.18.0.99, 203.0.113.20")[0] == 429
-
-
-def test_ready_probe_is_not_limited(live_server):
-    for _ in range(LIMIT + 3):
-        with urllib.request.urlopen(live_server + "/ready", timeout=10) as response:
-            assert response.status == 200

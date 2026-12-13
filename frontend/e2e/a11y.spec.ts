@@ -50,6 +50,10 @@ test('login page has no serious accessibility violations', async ({ page }) => {
   await expectNoSeriousViolations(page);
 });
 
+/** The form with this heading; the page repeats headings, so match by heading. */
+const formWithHeading = (page: Page, heading: string) =>
+  page.locator('form').filter({ has: page.getByRole('heading', { name: heading }) });
+
 async function openPage(page: Page, nav: string, heading: string) {
   await signIn(page);
   await page.getByRole('button', { name: new RegExp(nav) }).click();
@@ -109,8 +113,6 @@ async function openUsersPage(page: Page) {
   await expect(page.getByRole('heading', { name: 'ایجاد کاربر جدید' })).toBeVisible();
 }
 
-const createUserForm = (page: Page) => page.locator('form').filter({ has: page.getByRole('heading', { name: 'ایجاد کاربر جدید' }) });
-
 async function expectStatusNotice(page: Page, text: string | RegExp) {
   // "ورود با موفقیت انجام شد" is also a status notice, so match the new message by its text.
   const notice = page.locator('.notice[role="status"]').filter({ hasText: text });
@@ -127,7 +129,7 @@ test('password reset without a value shows its error without serious violations'
 
 test('server error on a duplicate user shows without serious violations', async ({ page }) => {
   await openUsersPage(page);
-  const form = createUserForm(page);
+  const form = formWithHeading(page, 'ایجاد کاربر جدید');
   await form.locator('input[name="username"]').fill('admin');
   await form.locator('input[name="full_name"]').fill('کاربر تکراری');
   await form.locator('input[name="password"]').fill('Duplicate-Password-123!');
@@ -149,7 +151,7 @@ test('inline bank edit form has no serious accessibility violations', async ({ p
     await page.getByRole('button', { name: /حساب‌ها و صورتحساب/ }).click();
     await expect(page.getByRole('heading', { name: 'حساب‌های بانکی و صورتحساب', exact: true })).toBeVisible();
 
-    const create = page.locator('form').filter({ has: page.getByRole('heading', { name: 'تعریف حساب بانکی' }) });
+    const create = formWithHeading(page, 'تعریف حساب بانکی');
     await create.getByLabel(/نام بانک/).fill('بانک تست دسترس‌پذیری');
     await create.getByLabel(/عنوان حساب/).fill(title);
     await create.getByRole('button', { name: 'ثبت حساب' }).click();
@@ -171,7 +173,7 @@ test('inline expense category edit form has no serious accessibility violations'
     await page.getByRole('button', { name: /تنظیمات و هزینه‌ها/ }).click();
     await expect(page.getByRole('heading', { name: 'تعریف نوع هزینه' })).toBeVisible();
 
-    const create = page.locator('form').filter({ has: page.getByRole('heading', { name: 'تعریف نوع هزینه' }) });
+    const create = formWithHeading(page, 'تعریف نوع هزینه');
     await create.getByLabel(/نام هزینه/).fill(name);
     // A fixed category needs a default amount, so the server accepts it.
     await create.getByLabel(/مبلغ پیش‌فرض/).fill('100000');
