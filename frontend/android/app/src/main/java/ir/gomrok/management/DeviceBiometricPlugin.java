@@ -2,7 +2,6 @@ package ir.gomrok.management;
 
 import android.content.Context;
 import android.content.SharedPreferences;
-import android.hardware.biometrics.BiometricManager;
 import android.hardware.biometrics.BiometricPrompt;
 import android.os.Build;
 import android.os.CancellationSignal;
@@ -28,6 +27,9 @@ import javax.crypto.spec.GCMParameterSpec;
  *
  * The refresh token is encrypted with an AES key inside the Android Keystore. The key needs a
  * fingerprint for every use, so the token can only be read after the phone confirms the owner.
+ *
+ * Android 9 has no BiometricManager and Android 10 has no Authenticators class, so each API level
+ * gets its own small holder class. A missing class then never stops the app on an older phone.
  */
 @CapacitorPlugin(name = "DeviceBiometric")
 public class DeviceBiometricPlugin extends Plugin {
@@ -37,9 +39,52 @@ public class DeviceBiometricPlugin extends Plugin {
     private static final String CIPHERTEXT = "token";
     private static final String IV = "iv";
     private static final String KEYSTORE = "AndroidKeyStore";
+    // Prompt error codes: the user backed out, so this is a cancel and not a failure.
+    private static final int ERROR_CANCELED = 5;
+    private static final int ERROR_USER_CANCELED = 10;
+    private static final int ERROR_NEGATIVE_BUTTON = 13;
+
+    /** Android 11 and newer: only a strong biometric (class 3) unlocks the key. */
+    private static class Api30 {
+        static boolean available(Context context) {
+            android.hardware.biometrics.BiometricManager manager =
+                context.getSystemService(android.hardware.biometrics.BiometricManager.class);
+            return manager != null && manager.canAuthenticate(
+                android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG)
+                == android.hardware.biometrics.BiometricManager.BIOMETRIC_SUCCESS;
+        }
+    }
+
+    /** Android 10: the no-argument check reports strong biometrics only, which is what we need. */
+    private static class Api29 {
+        @SuppressWarnings("deprecation")
+        static boolean available(Context context) {
+            android.hardware.biometrics.BiometricManager manager =
+                context.getSystemService(android.hardware.biometrics.BiometricManager.class);
+            return manager != null && manager.canAuthenticate()
+                == android.hardware.biometrics.BiometricManager.BIOMETRIC_SUCCESS;
+        }
+    }
+
+    /** Android 9 has no BiometricManager at all, so the fingerprint hardware is asked directly. */
+    private static class Api28 {
+        @SuppressWarnings("deprecation")
+        static boolean available(Context context) {
+            android.hardware.fingerprint.FingerprintManager manager =
+                (android.hardware.fingerprint.FingerprintManager) context.getSystemService(Context.FINGERPRINT_SERVICE);
+            return manager != null && manager.isHardwareDetected() && manager.hasEnrolledFingerprints();
+        }
+    }
 
     private SharedPreferences prefs() {
         return getContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    }
+
+    private boolean fingerprintReady() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) return Api30.available(getContext());
+        if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) return Api29.available(getContext());
+        if (Build.VERSION.SDK_INT == Build.VERSION_CODES.P) return Api28.available(getContext());
+        return false;
     }
 
     private SecretKey loadKey() throws Exception {
@@ -58,7 +103,11 @@ public class DeviceBiometricPlugin extends Plugin {
             .setUserAuthenticationRequired(true)
             .setInvalidatedByBiometricEnrollment(true);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            // Strong biometric only, on every use, with no device-credential or time window.
             builder.setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG);
+        } else {
+            // Android 9 and 10: -1 means the user authenticates for each use.
+            builder.setUserAuthenticationValidityDurationSeconds(-1);
         }
         generator.init(builder.build());
         return generator.generateKey();
@@ -67,16 +116,7 @@ public class DeviceBiometricPlugin extends Plugin {
     @PluginMethod
     public void isAvailable(PluginCall call) {
         JSObject result = new JSObject();
-        boolean available = false;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            BiometricManager manager = getContext().getSystemService(BiometricManager.class);
-            available = manager != null
-                && manager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) == BiometricManager.BIOMETRIC_SUCCESS;
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            BiometricManager manager = getContext().getSystemService(BiometricManager.class);
-            available = manager != null && manager.canAuthenticate() == BiometricManager.BIOMETRIC_SUCCESS;
-        }
-        result.put("available", available);
+        result.put("available", fingerprintReady());
         call.resolve(result);
     }
 
@@ -91,6 +131,7 @@ public class DeviceBiometricPlugin extends Plugin {
     public void save(PluginCall call) {
         String value = call.getString("value", "");
         if (value == null || value.isEmpty()) { call.reject("empty_value"); return; }
+        if (!fingerprintReady()) { call.reject("biometric_unavailable"); return; }
         try {
             SecretKey key = loadKey();
             if (key == null) key = createKey();
@@ -124,7 +165,7 @@ public class DeviceBiometricPlugin extends Plugin {
     /** Shows the fingerprint prompt and returns the decrypted token only after a successful check. */
     @PluginMethod
     public void read(PluginCall call) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) { call.reject("biometric_unavailable"); return; }
+        if (!fingerprintReady()) { call.reject("biometric_unavailable"); return; }
         String encrypted = prefs().getString(CIPHERTEXT, null);
         String iv = prefs().getString(IV, null);
         if (encrypted == null || iv == null) { call.reject("no_credentials"); return; }
@@ -169,6 +210,12 @@ public class DeviceBiometricPlugin extends Plugin {
 
                         @Override
                         public void onAuthenticationError(int errorCode, CharSequence errString) {
+                            if (errorCode == ERROR_NEGATIVE_BUTTON
+                                || errorCode == ERROR_USER_CANCELED
+                                || errorCode == ERROR_CANCELED) {
+                                call.reject("user_cancel");
+                                return;
+                            }
                             call.reject("biometric_error_" + errorCode);
                         }
                     });
