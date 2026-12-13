@@ -1,7 +1,31 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'];
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const BACKEND = path.resolve(HERE, '../../backend');
+const PYTHON = fs.existsSync(path.join(BACKEND, '.venv/Scripts/python.exe'))
+  ? path.join(BACKEND, '.venv/Scripts/python.exe')
+  : (fs.existsSync(path.join(BACKEND, '.venv/bin/python')) ? path.join(BACKEND, '.venv/bin/python') : 'python');
+const E2E_DB = path.join(BACKEND, 'var/e2e.db');
+
+/** Delete the rows this file creates, so the shared end-to-end database does not grow. */
+function removeTestRows(prefix: string) {
+  const script = [
+    'import sqlite3, sys',
+    'con = sqlite3.connect(sys.argv[1])',
+    'con.execute("DELETE FROM banks WHERE account_title LIKE ?", (sys.argv[2] + "%",))',
+    'con.execute("DELETE FROM expense_categories WHERE name LIKE ?", (sys.argv[2] + "%",))',
+    'con.commit()',
+    'con.close()',
+  ].join('\n');
+  execFileSync(PYTHON, ['-c', script, E2E_DB, prefix]);
+}
 
 /** Report only serious and critical problems, with the selector of every failing node. */
 async function expectNoSeriousViolations(page: Page) {
@@ -116,6 +140,51 @@ test('opened module editor has no serious accessibility violations', async ({ pa
   await page.locator('table tbody tr').first().getByRole('button', { name: /بخش/ }).first().click();
   await expect(page.getByLabel('همه بخش‌های مجاز نقش')).toBeVisible();
   await expectNoSeriousViolations(page);
+});
+
+test('inline bank edit form has no serious accessibility violations', async ({ page }) => {
+  const title = `حساب-تست-${Date.now()}`;
+  try {
+    await signIn(page);
+    await page.getByRole('button', { name: /حساب‌ها و صورتحساب/ }).click();
+    await expect(page.getByRole('heading', { name: 'حساب‌های بانکی و صورتحساب', exact: true })).toBeVisible();
+
+    const create = page.locator('form').filter({ has: page.getByRole('heading', { name: 'تعریف حساب بانکی' }) });
+    await create.getByLabel(/نام بانک/).fill('بانک تست دسترس‌پذیری');
+    await create.getByLabel(/عنوان حساب/).fill(title);
+    await create.getByRole('button', { name: 'ثبت حساب' }).click();
+
+    const card = page.locator('.category-item').filter({ hasText: title });
+    await expect(card).toBeVisible();
+    await card.getByRole('button', { name: 'ویرایش' }).click();
+    await expect(card.getByRole('button', { name: 'ذخیره', exact: true })).toBeVisible();
+    await expectNoSeriousViolations(page);
+  } finally {
+    removeTestRows(title);
+  }
+});
+
+test('inline expense category edit form has no serious accessibility violations', async ({ page }) => {
+  const name = `دسته-تست-${Date.now()}`;
+  try {
+    await signIn(page);
+    await page.getByRole('button', { name: /تنظیمات و هزینه‌ها/ }).click();
+    await expect(page.getByRole('heading', { name: 'تعریف نوع هزینه' })).toBeVisible();
+
+    const create = page.locator('form').filter({ has: page.getByRole('heading', { name: 'تعریف نوع هزینه' }) });
+    await create.getByLabel(/نام هزینه/).fill(name);
+    // A fixed category needs a default amount, so the server accepts it.
+    await create.getByLabel(/مبلغ پیش‌فرض/).fill('100000');
+    await create.getByRole('button', { name: 'ثبت دسته هزینه' }).click();
+
+    const item = page.locator('.category-item').filter({ hasText: name });
+    await expect(item).toBeVisible();
+    await item.getByRole('button', { name: 'ویرایش' }).click();
+    await expect(item.getByRole('button', { name: 'ذخیره تغییرات' })).toBeVisible();
+    await expectNoSeriousViolations(page);
+  } finally {
+    removeTestRows(name);
+  }
 });
 
 test('diagnostics page has no serious accessibility violations', async ({ page }) => {
