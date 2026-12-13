@@ -37,8 +37,39 @@ export function setSessionUser(user: any) { currentUser = user; }
 /** Called when the server rejects the session for good (refresh failed): the app returns to the login screen. */
 export function onSessionExpired(fn: (() => void) | null) { sessionExpiredHandler = fn; }
 export function hasToken() { return Boolean(token); }
+export function getRefreshToken() { return refreshToken; }
+/** Signs in with a stored refresh token (fingerprint login). Returns null when the server rejects the token;
+ *  throws when the server cannot be reached, so the caller can fall back to an offline session. */
+export async function signInWithRefreshToken(refresh: string) {
+  const response = await fetch(`${API_BASE}/auth/refresh`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Device-ID': deviceId() },
+    body: JSON.stringify({ refresh_token: refresh })
+  });
+  if (!response.ok) return null;
+  const data = await response.json();
+  setTokens(data.access_token, data.refresh_token);
+  if (data.user) currentUser = data.user;
+  return data.user || null;
+}
+/** Result of the last real probe. navigator.onLine is unreliable in the Android WebView: it stays true
+ *  with no network at all, so the online event never fires and the queue was never sent by itself. */
+let serverUp = true;
 /** The Windows app talks to its own built-in service, so it can reach the server even without internet. */
-export function serverReachable() { return navigator.onLine || Boolean(DESKTOP_ORIGIN); }
+export function serverReachable() { return serverUp || Boolean(DESKTOP_ORIGIN); }
+export function setServerReachable(value: boolean) { serverUp = value; }
+/** Asks the server itself (with a timeout) instead of trusting the browser's network flag. */
+export async function probeServer(timeoutMs = 4000): Promise<boolean> {
+  if (DESKTOP_ORIGIN) { serverUp = true; return true; }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(`${API_BASE}/mode`, { headers: { 'X-Device-ID': deviceId() }, cache: 'no-store', signal: controller.signal });
+    // Any answer below 500 means the server is there, even when it refuses the request.
+    serverUp = response.status < 500;
+  } catch { serverUp = false; }
+  finally { clearTimeout(timer); }
+  return serverUp;
+}
 
 async function refreshAccessToken(): Promise<boolean> {
   if (!refreshToken) return false;

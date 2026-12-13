@@ -40,6 +40,14 @@ export async function saveOfflineCredential(username: string, password: string, 
 }
 
 export function clearOfflineCredential() { localStorage.removeItem(KEY); }
+/** The stored profile for an offline session, when the record is still within its lifetime. */
+export function offlineSessionUser(): any | null {
+  try {
+    const rec: Record_ | null = JSON.parse(localStorage.getItem(KEY) || 'null');
+    if (!rec || !rec.user || Date.now() - rec.savedAt > MAX_AGE_MS) return null;
+    return rec.user;
+  } catch { return null; }
+}
 
 /** Returns the stored user when username + password match, otherwise throws a Persian message. */
 export async function verifyOfflineLogin(username: string, password: string): Promise<any> {

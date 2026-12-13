@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { v4 as uuid } from 'uuid';
-import { api, getApiBase, hasToken, login, logout, setApiBase, serverReachable, setSessionUser, onSessionExpired, fetchMode, localSignIn, type AppMode } from './services/api';
-import { saveOfflineCredential, verifyOfflineLogin } from './services/offlineAuth';
+import { api, getApiBase, hasToken, login, logout, setApiBase, serverReachable, probeServer, setSessionUser, onSessionExpired, fetchMode, localSignIn, getRefreshToken, signInWithRefreshToken, type AppMode } from './services/api';
+import { saveOfflineCredential, verifyOfflineLogin, offlineSessionUser } from './services/offlineAuth';
+import { biometricAvailable, biometricEnrolled, disableBiometric, refreshStoredBiometricToken, unlockWithBiometric } from './services/biometric';
 import { formatJalaliDate, jalaliDateTimeToIso, jalaliDateToIsoRange, currentTimeInZone, formatJalaliDateTime, tehranDateKey, timeInZone, stampedFileName, fileStamp as fileStampNow } from './services/date';
 import { standardizeImage } from './services/image';
 import { plateText } from './services/plate';
@@ -65,6 +66,8 @@ export default function App() {
   }, []);
   const [view, setView] = useState('dashboard');
   const [online, setOnline] = useState(serverReachable());
+  const [bioReady, setBioReady] = useState(false);
+  const [bioBusy, setBioBusy] = useState(false);
   const [pending, setPending] = useState(0);
   const [cases, setCases] = useState<TruckCase[]>([]);
   const [drivers, setDrivers] = useState<Driver[]>([]);
@@ -124,26 +127,57 @@ export default function App() {
     const syncOwnerId = ownerUserId || user?.id;
     if (!syncOwnerId || !serverReachable() || !hasToken()) { await loadLocal(); return; }
     setBusy(true);
+    // Sending the queue and reading fresh data back are separate steps. A failed read must not be
+    // reported as a failed upload: the operations may already be on the server.
+    let result: Awaited<ReturnType<typeof syncPending>> | null = null;
+    let syncError: any = null;
+    try { result = await syncPending(syncOwnerId); } catch (e: any) { syncError = e; }
+    let readError: any = null;
+    try { await refreshLocalCache(); } catch (e: any) { readError = e; }
     try {
-      const result = await syncPending(syncOwnerId);
-      await refreshLocalCache();
       await loadLocal();
-      if (result.done || result.failed) {
-        const failedItems = result.failed ? (await allQueue()).filter(item => item.status === 'FAILED' || item.status === 'CONFLICT') : [];
-        const firstError = failedItems[0]?.error;
-        setNotice(`${result.done} عملیات همگام شد${result.failed ? `، ${result.failed} مورد نیازمند بررسی است${firstError ? `: ${firstError}` : ''}` : ''}.`);
+      if (syncError) { setNotice(`همگام‌سازی انجام نشد: ${syncError.message}`); return; }
+      const syncedText = result && result.done ? `${result.done} عملیات همگام شد` : '';
+      const failedText = result && result.failed ? `${result.failed} مورد نیازمند بررسی است` : '';
+      const failedItems = result && result.failed ? (await allQueue()).filter(item => item.status === 'FAILED' || item.status === 'CONFLICT') : [];
+      const firstError = failedItems[0]?.error;
+      const queueText = [syncedText, failedText].filter(Boolean).join('، ') + (failedText && firstError ? `: ${firstError}` : '');
+      if (readError) {
+        const readText = `خواندن اطلاعات تازه از سرور انجام نشد: ${readError.message}`;
+        const doneHint = result && result.done ? ' عملیات همگام‌شده روی سرور ثبت شده است.' : '';
+        setNotice(queueText ? `${queueText}. ${readText}.${doneHint}` : `${readText}.`);
+        return;
       }
-    } catch (e: any) { setNotice(`همگام‌سازی انجام نشد: ${e.message}`); await loadLocal(); }
-    finally { setBusy(false); }
+      if (queueText) setNotice(`${queueText}.`);
+    } finally { setBusy(false); }
   }, [loadLocal, user?.id, singleUser]);
 
   useEffect(() => { loadLocal(); }, [loadLocal]);
+  // Connection state comes from a real request to the server, not from navigator.onLine: the Android WebView
+  // keeps navigator.onLine=true with no network, so the browser's online event never fired and the queue stayed.
+  const wasOnline = useRef(false);
   useEffect(() => {
-    const onOnline = () => { setOnline(true); if (hasToken()) syncNow(); };
-    const onOffline = () => setOnline(false);
-    window.addEventListener('online', onOnline); window.addEventListener('offline', onOffline);
-    return () => { window.removeEventListener('online', onOnline); window.removeEventListener('offline', onOffline); };
-  }, [syncNow]);
+    let stopped = false;
+    const check = async () => {
+      const ok = await probeServer();
+      if (stopped) return;
+      setOnline(ok);
+      const cameBack = ok && !wasOnline.current;
+      wasOnline.current = ok;
+      if (!ok) { await loadLocal(); return; }
+      if (cameBack && hasToken()) { await syncNow(); return; }
+      await loadLocal();
+    };
+    const onNetworkChange = () => { void check(); };
+    window.addEventListener('online', onNetworkChange); window.addEventListener('offline', onNetworkChange);
+    const onVisible = () => { if (document.visibilityState === 'visible') void check(); };
+    document.addEventListener('visibilitychange', onVisible);
+    // The phone can lose and regain the network while the app stays open; no browser event reports it.
+    const timer = window.setInterval(() => { if (document.visibilityState === 'visible') void check(); }, 20000);
+    void check();
+    return () => { stopped = true; window.clearInterval(timer); window.removeEventListener('online', onNetworkChange);
+      window.removeEventListener('offline', onNetworkChange); document.removeEventListener('visibilitychange', onVisible); };
+  }, [syncNow, loadLocal]);
   useEffect(() => { if (user && !singleUser && hasToken() && serverReachable()) { refreshLocalCache().then(loadLocal).catch(() => loadLocal()); } }, [user, loadLocal]);
 
   useEffect(() => {
@@ -182,7 +216,44 @@ export default function App() {
       setLoginError(err.message);
     }
   }
-  async function signOut() { await logout(); setUser(null); setNotice(''); }
+  async function signOut() {
+    await logout();
+    // Logging out ends the session on the server, so the saved fingerprint token is useless from now on.
+    await disableBiometric(); setBioReady(false);
+    setUser(null); setNotice('');
+  }
+  // Fingerprint sign-in is offered only when this phone has a stored, still enrolled record.
+  useEffect(() => {
+    if (!biometricEnrolled()) { setBioReady(false); return; }
+    biometricAvailable().then(ok => setBioReady(ok)).catch(() => setBioReady(false));
+  }, []);
+  async function handleBiometricLogin() {
+    setLoginError(''); setBioBusy(true);
+    try {
+      const unlock = await unlockWithBiometric();
+      if (!unlock) return; // the user cancelled or the fingerprint did not match
+      try {
+        const u = await signInWithRefreshToken(unlock.refreshToken);
+        if (!u) {
+          await disableBiometric(); setBioReady(false);
+          setLoginError('ورود با اثر انگشت منقضی شده است. یک بار با نام کاربری و رمز وارد شوید و دوباره روشن کنید.');
+          return;
+        }
+        setUser(u); setNotice('ورود با اثر انگشت انجام شد.');
+        refreshStoredBiometricToken(u.username || unlock.username, getRefreshToken(), u);
+        try { await refreshLocalCache(); } catch { /* keep the local copy */ }
+        await loadLocal();
+        await syncNow(u.id);
+      } catch {
+        // Server unreachable: open the local copy saved at the last password login, like the offline login does.
+        const stored = unlock.user || offlineSessionUser();
+        if (!stored) { setLoginError('اتصال به سرور برقرار نیست و ورود آفلاین این دستگاه آماده نیست. یک بار با اینترنت و رمز وارد شوید.'); return; }
+        setSessionUser(stored); setUser(stored); await loadLocal();
+        setNotice('ورود آفلاین با اثر انگشت انجام شد.');
+      }
+    } catch (err: any) { setLoginError(err?.message || 'ورود با اثر انگشت انجام نشد.'); }
+    finally { setBioBusy(false); }
+  }
   async function deleteCaseNow(c: TruckCase, reason: string) {
     try {
       if ((c as any).sync_status === 'PENDING') await syncNow();
@@ -439,7 +510,7 @@ export default function App() {
 
   if (!user) {
     if (modeLoading || (singleUser && mode?.auto_login && !autoError)) return <div className="login-screen"><div className="login-card"><div className="brand-mark big">گ</div><h1>سامانه جامع مدیریت عملیات گمرکی</h1><p>در حال آماده‌سازی پایگاه داده اختصاصی…</p></div></div>;
-    return <LoginScreen onSubmit={handleLogin} error={loginError} online={online} mode={mode} autoError={autoError} onRetry={() => setAutoError('')} />;
+    return <LoginScreen onSubmit={handleLogin} error={loginError} online={online} mode={mode} autoError={autoError} onRetry={() => setAutoError('')} biometricReady={bioReady} biometricBusy={bioBusy} onBiometric={handleBiometricLogin} />;
   }
 
   const isManager = user.role === 'ADMIN' || user.role === 'OPERATIONS_MANAGER';
@@ -447,21 +518,21 @@ export default function App() {
     <aside className="sidebar">
       <div className="brand"><div className="brand-mark">گ</div><div><b>مدیریت عملیات گمرکی</b><small>Gomrok Management</small></div></div>
       <nav>
-        {can('dashboard') && <NavButton active={view==='dashboard'} onClick={()=>setView('dashboard')} icon="▦">داشبورد</NavButton>}
-        {can('cases') && <NavButton active={view==='cases'} onClick={()=>setView('cases')} icon="▤">پرونده‌های تریلی</NavButton>}
-        {user.role !== 'ACCOUNTING' && can('new-case') && <NavButton active={view==='new-case'} onClick={()=>setView('new-case')} icon="＋">ثبت تریلی جدید</NavButton>}
-        {user.role !== 'ACCOUNTING' && can('expense') && <NavButton active={view==='expense'} onClick={()=>setView('expense')} icon="ر">ثبت سریع هزینه</NavButton>}
-        {user.role !== 'ACCOUNTING' && can('receipt') && <NavButton active={view==='receipt'} onClick={()=>setView('receipt')} icon="و">ثبت واریزی</NavButton>}
-        {isManager && can('banks') && <NavButton active={view==='banks'} onClick={()=>setView('banks')} icon="ب">حساب‌ها و صورتحساب</NavButton>}
-        {can('accounting') && <NavButton active={view==='accounting'} onClick={()=>setView('accounting')} icon="⇧">صندوق حسابداری</NavButton>}
-        {can('transfer') && !singleUser && <NavButton active={view==='transfer'} onClick={()=>setView('transfer')} icon="⇧">ارسال اطلاعات روزانه</NavButton>}
-        {isManager && !singleUser && can('imports') && <NavButton active={view==='imports'} onClick={()=>setView('imports')} icon="⇩">دریافت و تأیید گوشی</NavButton>}
-        {can('sync') && !singleUser && <NavButton active={view==='sync'} onClick={()=>setView('sync')} icon="↻">صف همگام‌سازی</NavButton>}
-        {can('reports') && <NavButton active={view==='reports'} onClick={()=>setView('reports')} icon="▥">گزارش‌ها</NavButton>}
-        {user.role === 'ADMIN' && <NavButton active={view==='settings'} onClick={()=>setView('settings')} icon="⚙">تنظیمات و هزینه‌ها</NavButton>}
-        {user.role === 'ADMIN' && !singleUser && <NavButton active={view==='users'} onClick={()=>setView('users')} icon="♙">کاربران و نشست‌ها</NavButton>}
-        <NavButton active={view==='account'} onClick={()=>setView('account')} icon="🔑">{singleUser ? 'حساب من و قفل برنامه' : 'حساب من / تغییر رمز'}</NavButton>
-        {user.role === 'ADMIN' && can('diagnostics') && <NavButton active={view==='diagnostics'} onClick={()=>setView('diagnostics')} icon="⚕">عیب‌یابی</NavButton>}
+        {can('dashboard') && <NavButton active={view==='dashboard'} onClick={()=>setView('dashboard')} icon="dashboard" short="داشبورد">داشبورد</NavButton>}
+        {can('cases') && <NavButton active={view==='cases'} onClick={()=>setView('cases')} icon="cases" short="تریلی‌ها">پرونده‌های تریلی</NavButton>}
+        {user.role !== 'ACCOUNTING' && can('new-case') && <NavButton active={view==='new-case'} onClick={()=>setView('new-case')} icon="new-case" short="ثبت تریلی">ثبت تریلی جدید</NavButton>}
+        {user.role !== 'ACCOUNTING' && can('expense') && <NavButton active={view==='expense'} onClick={()=>setView('expense')} icon="expense" short="هزینه">ثبت سریع هزینه</NavButton>}
+        {user.role !== 'ACCOUNTING' && can('receipt') && <NavButton active={view==='receipt'} onClick={()=>setView('receipt')} icon="receipt" short="واریزی">ثبت واریزی</NavButton>}
+        {isManager && can('banks') && <NavButton active={view==='banks'} onClick={()=>setView('banks')} icon="banks" short="حساب‌ها">حساب‌ها و صورتحساب</NavButton>}
+        {can('accounting') && <NavButton active={view==='accounting'} onClick={()=>setView('accounting')} icon="accounting" short="صندوق">صندوق حسابداری</NavButton>}
+        {can('transfer') && !singleUser && <NavButton active={view==='transfer'} onClick={()=>setView('transfer')} icon="transfer" short="ارسال">ارسال اطلاعات روزانه</NavButton>}
+        {isManager && !singleUser && can('imports') && <NavButton active={view==='imports'} onClick={()=>setView('imports')} icon="imports" short="دریافت">دریافت و تأیید گوشی</NavButton>}
+        {can('sync') && !singleUser && <NavButton active={view==='sync'} onClick={()=>setView('sync')} icon="sync" short="صف">صف همگام‌سازی</NavButton>}
+        {can('reports') && <NavButton active={view==='reports'} onClick={()=>setView('reports')} icon="reports" short="گزارش">گزارش‌ها</NavButton>}
+        {user.role === 'ADMIN' && <NavButton active={view==='settings'} onClick={()=>setView('settings')} icon="settings" short="تنظیمات">تنظیمات و هزینه‌ها</NavButton>}
+        {user.role === 'ADMIN' && !singleUser && <NavButton active={view==='users'} onClick={()=>setView('users')} icon="users" short="کاربران">کاربران و نشست‌ها</NavButton>}
+        <NavButton active={view==='account'} onClick={()=>setView('account')} icon="account" short="حساب من">{singleUser ? 'حساب من و قفل برنامه' : 'حساب من / تغییر رمز'}</NavButton>
+        {user.role === 'ADMIN' && can('diagnostics') && <NavButton active={view==='diagnostics'} onClick={()=>setView('diagnostics')} icon="diagnostics" short="عیب‌یابی">عیب‌یابی</NavButton>}
       </nav>
       <div className="sidebar-bottom"><div className="user-card"><div className="avatar">{user.full_name?.slice(0,1) || 'ک'}</div><div className="user-info"><b>{user.full_name}</b><small>{singleUser ? 'مالک · همه بخش‌ها' : `${roles[user.role] || user.role}${user.user_code ? ` · ${user.user_code}` : ''}`}</small></div></div>{(!singleUser || mode?.lock_enabled) && <button className="logout" onClick={signOut}>{singleUser ? 'قفل برنامه' : 'خروج از حساب'}</button>}</div>
     </aside>
@@ -495,7 +566,7 @@ export default function App() {
   </div>;
 }
 
-function LoginScreen({ onSubmit, error, online, mode, autoError, onRetry }: { onSubmit: (e: React.FormEvent<HTMLFormElement>)=>void; error: string; online: boolean; mode: AppMode | null; autoError: string; onRetry: () => void }) {
+function LoginScreen({ onSubmit, error, online, mode, autoError, onRetry, biometricReady, biometricBusy, onBiometric }: { onSubmit: (e: React.FormEvent<HTMLFormElement>)=>void; error: string; online: boolean; mode: AppMode | null; autoError: string; onRetry: () => void; biometricReady?: boolean; biometricBusy?: boolean; onBiometric?: () => void }) {
   const single = Boolean(mode?.single_user);
   if (single && mode?.auto_login) {
     // Automatic sign-in failed (for example the built-in service stopped): show why, with the diagnostics.
@@ -503,16 +574,40 @@ function LoginScreen({ onSubmit, error, online, mode, autoError, onRetry }: { on
   }
   return <div className="login-screen"><form className="login-card" onSubmit={onSubmit}><div className="brand-mark big">گ</div><h1>سامانه جامع مدیریت عملیات گمرکی</h1>
     <p>{single ? 'برنامه قفل است؛ رمز عبور مالک را وارد کنید.' : 'برای ورود، نام کاربری و رمز عبور خود را وارد کنید.'}</p>
-    {!online && !desktopBridge() && <div className="warning">اتصال اینترنت برقرار نیست. برای ورود اولیه یا تمدید نشست، اتصال به سرور لازم است.</div>}
+    {!online && !desktopBridge() && <div className="warning">{isNativeAndroid() ? 'سرور در دسترس نیست. اگر قبلاً با این گوشی وارد شده‌اید، با همان نام کاربری و رمز می‌توانید آفلاین وارد شوید.' : 'اتصال اینترنت برقرار نیست. برای ورود اولیه یا تمدید نشست، اتصال به سرور لازم است.'}</div>}
     <label>نام کاربری<input name="username" autoComplete="username" required readOnly={single} defaultValue={single ? (mode?.owner_username || '') : ''} /></label>
     <label>رمز عبور<input name="password" type="password" autoComplete="current-password" required autoFocus={single} /></label>
     <details><summary>عیب‌یابی اتصال</summary><ConnectionDiagnostics /></details>
     {!single && <details><summary>نشانی سرور</summary><label>نشانی سرور (برای اولین ورود)<input name="server_url" dir="ltr" placeholder="192.168.1.10:8000" defaultValue={getApiBase()} /></label></details>}
     {error && <div className="error">{error}</div>}
-    <button className="primary full" disabled={!online && !desktopBridge()}>ورود به سامانه</button>
+    <button className="primary full" disabled={!online && !desktopBridge() && !isNativeAndroid()}>ورود به سامانه</button>
+    {biometricReady && <button type="button" className="secondary full" onClick={onBiometric} disabled={biometricBusy}>{biometricBusy ? 'در انتظار اثر انگشت…' : 'ورود با اثر انگشت'}</button>}
     {!single && <small>ارتباط رمزگذاری‌شده در استقرار واقعی باید از طریق HTTPS انجام شود.</small>}</form></div>;
 }
-function NavButton({ active, onClick, icon, children }: any) { return <button className={`nav-button ${active?'active':''}`} onClick={onClick}><span className="nav-icon">{icon}</span>{children}</button>; }
+const NAV_ICON: Record<string, React.ReactNode> = {
+  dashboard: <><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></>,
+  cases: <><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5"/><path d="M9 13h6M9 17h4"/></>,
+  'new-case': <><rect x="3" y="3" width="18" height="18" rx="4"/><path d="M12 8v8M8 12h8"/></>,
+  expense: <><path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6"/></>,
+  receipt: <><path d="M12 3v10"/><path d="M8 9l4 4 4-4"/><path d="M4 16v5h16v-5"/></>,
+  banks: <><path d="M3 9l9-6 9 6"/><path d="M5 10v9h14v-9"/><path d="M9 19v-5h6v5"/></>,
+  accounting: <><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="12" cy="12" r="3"/><path d="M12 12h.01"/></>,
+  transfer: <><path d="M4 16v5h16v-5"/><path d="M12 16V4"/><path d="M7 9l5-5 5 5"/></>,
+  imports: <><path d="M4 16v5h16v-5"/><path d="M12 4v11"/><path d="M7 10l5 5 5-5"/></>,
+  sync: <><path d="M20 12a8 8 0 1 1-2.4-5.7"/><path d="M20 4v5h-5"/></>,
+  reports: <><path d="M5 20V12M12 20V6M19 20v-6"/><path d="M3 20h18"/></>,
+  settings: <><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9L17 7M7 17l-2.1 2.1"/></>,
+  users: <><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c0-3.5 3-6 6.5-6s6.5 2.5 6.5 6"/><path d="M17 4.7a3.5 3.5 0 0 1 0 6.6"/><path d="M18.5 14.6c2 .8 3 2.8 3 5.4"/></>,
+  account: <><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9"/><path d="M16 4h4v4"/></>,
+  diagnostics: <><path d="M2 12h4l2-5 3 10 2-5h9"/></>,
+};
+function NavButton({ active, onClick, icon, short, children }: any) {
+  return <button className={`nav-button ${active?'active':''}`} onClick={onClick} title={short || children}>
+    <span className="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true">{NAV_ICON[icon] || null}</svg></span>
+    <span className="nav-text">{children}</span>
+    <span className="nav-mini">{short || children}</span>
+  </button>;
+}
 function PageTitle({ title, subtitle, action }: any) { return <div className="page-title"><div><h1>{title}</h1>{subtitle && <p>{subtitle}</p>}</div>{action}</div>; }
 function Dashboard({ cases, totals, pending, onGo, canCreate, singleUser }: any) {
   const recent = cases.slice(0,6);

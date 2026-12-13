@@ -1,3 +1,11 @@
+## 0.6.8
+- The phone layout now fits every screen size, in portrait and in landscape. Below 940 px the side menu becomes a narrow icon rail, safe-area padding keeps content away from notches and rounded edges, the page height uses `100dvh`, headings and plate boxes wrap instead of overflowing, and short screens get compact spacing.
+- The phone side menu shows an icon and a small label for every section: dashboard, cases, new trailer, expense, receipt, accounts, accounting, send, receive, sync queue, reports, settings, users, account and diagnostics.
+- Offline detection now asks the server with a real request (`/mode`, 4 second timeout) every 20 seconds, when the app comes back to the screen, and on the browser network events. `navigator.onLine` stays true in the Android WebView even with no network, so the queue was never sent by itself; now it is.
+- A failed read of server data after a successful queue upload no longer shows "همگام‌سازی انجام نشد". The app now says that reading from the server failed and that the uploaded operations are already on the server.
+- Fingerprint sign-in on Android. Turn it on in "حساب من"; after that the login screen offers "ورود با اثر انگشت". A small built-in Android plugin (`DeviceBiometricPlugin`, system prompt, API 28+) does the check, so the app needs no extra library.
+- `docs/device-package-review.md` now describes the phone layout, the menu labels and the new offline detection.
+
 ## 0.6.7
 - The Android build now sends the offline queue to the server directly. After sign-in, a new case, expense or document syncs as soon as the server is reachable, and the "همگام‌سازی" button in the top bar is no longer hidden. The sync queue page on the phone now works instead of doing nothing.
 - When the server cannot be reached the operation still stays on the phone, and the daily transfer package still sends it to the computer.
