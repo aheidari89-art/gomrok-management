@@ -7,7 +7,9 @@ import android.os.Build;
 import android.os.CancellationSignal;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
+import android.security.keystore.UserNotAuthenticatedException;
 import android.util.Base64;
+import android.util.Log;
 
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -25,8 +27,11 @@ import javax.crypto.spec.GCMParameterSpec;
 /**
  * Fingerprint check and the Keystore-protected sign-in token for the login screen.
  *
- * The refresh token is encrypted with an AES key inside the Android Keystore. The key needs a
- * fingerprint for every use, so the token can only be read after the phone confirms the owner.
+ * The refresh token is encrypted with an AES key inside the Android Keystore. The key accepts a
+ * strong fingerprint only, and a fingerprint opens a 30 second window. Every encrypt or decrypt
+ * after that window asks for the fingerprint again, so a copied app folder is not enough to read
+ * the token. The window also lets the app save the new token the server sends right after a
+ * fingerprint sign-in, without a second prompt.
  *
  * Android 9 has no BiometricManager and Android 10 has no Authenticators class, so each API level
  * gets its own small holder class. A missing class then never stops the app on an older phone.
@@ -34,11 +39,13 @@ import javax.crypto.spec.GCMParameterSpec;
 @CapacitorPlugin(name = "DeviceBiometric")
 public class DeviceBiometricPlugin extends Plugin {
 
+    private static final String TAG = "DeviceBiometric";
     private static final String KEY_NAME = "gomrok_bio_token_key";
     private static final String PREFS = "gomrok_bio";
     private static final String CIPHERTEXT = "token";
     private static final String IV = "iv";
     private static final String KEYSTORE = "AndroidKeyStore";
+    private static final int AUTH_WINDOW_SECONDS = 30;
     // Prompt error codes: the user backed out, so this is a cancel and not a failure.
     private static final int ERROR_CANCELED = 5;
     private static final int ERROR_USER_CANCELED = 10;
@@ -52,6 +59,11 @@ public class DeviceBiometricPlugin extends Plugin {
             return manager != null && manager.canAuthenticate(
                 android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG)
                 == android.hardware.biometrics.BiometricManager.BIOMETRIC_SUCCESS;
+        }
+
+        static void strongOnly(BiometricPrompt.Builder builder) {
+            builder.setAllowedAuthenticators(
+                android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG);
         }
     }
 
@@ -93,7 +105,9 @@ public class DeviceBiometricPlugin extends Plugin {
         return (SecretKey) store.getKey(KEY_NAME, null);
     }
 
-    private SecretKey createKey() throws Exception {
+    private SecretKey key() throws Exception {
+        SecretKey key = loadKey();
+        if (key != null) return key;
         KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE);
         KeyGenParameterSpec.Builder builder = new KeyGenParameterSpec.Builder(KEY_NAME,
             KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
@@ -103,14 +117,22 @@ public class DeviceBiometricPlugin extends Plugin {
             .setUserAuthenticationRequired(true)
             .setInvalidatedByBiometricEnrollment(true);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            // Strong biometric only, on every use, with no device-credential or time window.
-            builder.setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG);
+            builder.setUserAuthenticationParameters(AUTH_WINDOW_SECONDS, KeyProperties.AUTH_BIOMETRIC_STRONG);
         } else {
-            // Android 9 and 10: -1 means the user authenticates for each use.
-            builder.setUserAuthenticationValidityDurationSeconds(-1);
+            builder.setUserAuthenticationValidityDurationSeconds(AUTH_WINDOW_SECONDS);
         }
         generator.init(builder.build());
         return generator.generateKey();
+    }
+
+    /** True when the Keystore wants a fresh fingerprint before it uses the key. */
+    private boolean needsAuth(Throwable error) {
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (cause instanceof UserNotAuthenticatedException) return true;
+            String message = cause.getMessage();
+            if (message != null && message.toLowerCase().contains("not authenticated")) return true;
+        }
+        return false;
     }
 
     @PluginMethod
@@ -133,19 +155,10 @@ public class DeviceBiometricPlugin extends Plugin {
         if (value == null || value.isEmpty()) { call.reject("empty_value"); return; }
         if (!fingerprintReady()) { call.reject("biometric_unavailable"); return; }
         try {
-            SecretKey key = loadKey();
-            if (key == null) key = createKey();
-            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-            cipher.init(Cipher.ENCRYPT_MODE, key);
-            byte[] encrypted = cipher.doFinal(value.getBytes("UTF-8"));
-            prefs().edit()
-                .putString(CIPHERTEXT, Base64.encodeToString(encrypted, Base64.NO_WRAP))
-                .putString(IV, Base64.encodeToString(cipher.getIV(), Base64.NO_WRAP))
-                .apply();
-            call.resolve();
+            encrypt(call, key(), value.getBytes("UTF-8"), true);
         } catch (Exception error) {
-            clearStoredToken();
-            call.reject(error.getMessage() == null ? "biometric_save_failed" : error.getMessage());
+            Log.e(TAG, "save failed", error);
+            call.reject("biometric_save_failed");
         }
     }
 
@@ -162,7 +175,7 @@ public class DeviceBiometricPlugin extends Plugin {
         call.resolve();
     }
 
-    /** Shows the fingerprint prompt and returns the decrypted token only after a successful check. */
+    /** Returns the token only after the phone confirms the fingerprint. */
     @PluginMethod
     public void read(PluginCall call) {
         if (!fingerprintReady()) { call.reject("biometric_unavailable"); return; }
@@ -170,19 +183,66 @@ public class DeviceBiometricPlugin extends Plugin {
         String iv = prefs().getString(IV, null);
         if (encrypted == null || iv == null) { call.reject("no_credentials"); return; }
         try {
-            SecretKey key = loadKey();
-            if (key == null) { clearStoredToken(); call.reject("no_credentials"); return; }
-            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-            cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, Base64.decode(iv, Base64.NO_WRAP)));
-            byte[] data = Base64.decode(encrypted, Base64.NO_WRAP);
-            showPrompt(call, cipher, data);
+            decrypt(call, key(), Base64.decode(encrypted, Base64.NO_WRAP),
+                Base64.decode(iv, Base64.NO_WRAP), true);
         } catch (Exception error) {
+            Log.e(TAG, "read failed", error);
             clearStoredToken();
-            call.reject(error.getMessage() == null ? "biometric_read_failed" : error.getMessage());
+            call.reject("biometric_read_failed");
         }
     }
 
-    private void showPrompt(PluginCall call, Cipher cipher, byte[] data) {
+    private void encrypt(PluginCall call, SecretKey key, byte[] plain, boolean mayPrompt) {
+        Cipher cipher;
+        byte[] encrypted;
+        try {
+            cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.ENCRYPT_MODE, key);
+            encrypted = cipher.doFinal(plain);
+        } catch (Exception error) {
+            if (mayPrompt && needsAuth(error)) {
+                promptFingerprint(call, () -> encrypt(call, key, plain, false));
+                return;
+            }
+            Log.e(TAG, "encrypt failed", error);
+            clearStoredToken();
+            call.reject("biometric_save_failed");
+            return;
+        }
+        prefs().edit()
+            .putString(CIPHERTEXT, Base64.encodeToString(encrypted, Base64.NO_WRAP))
+            .putString(IV, Base64.encodeToString(cipher.getIV(), Base64.NO_WRAP))
+            .apply();
+        call.resolve();
+    }
+
+    private void decrypt(PluginCall call, SecretKey key, byte[] encrypted, byte[] iv, boolean mayPrompt) {
+        byte[] plain;
+        try {
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, iv));
+            plain = cipher.doFinal(encrypted);
+        } catch (Exception error) {
+            if (mayPrompt && needsAuth(error)) {
+                promptFingerprint(call, () -> decrypt(call, key, encrypted, iv, false));
+                return;
+            }
+            Log.e(TAG, "decrypt failed", error);
+            clearStoredToken();
+            call.reject("biometric_decrypt_failed");
+            return;
+        }
+        try {
+            JSObject out = new JSObject();
+            out.put("value", new String(plain, "UTF-8"));
+            call.resolve(out);
+        } catch (Exception error) {
+            call.reject("biometric_decrypt_failed");
+        }
+    }
+
+    /** Shows the phone's fingerprint prompt; runs the next step only after a successful check. */
+    private void promptFingerprint(PluginCall call, Runnable next) {
         final String title = call.getString("title", "ورود به سامانه");
         final String subtitle = call.getString("subtitle", "");
         final String negative = call.getString("negative", "لغو");
@@ -192,20 +252,12 @@ public class DeviceBiometricPlugin extends Plugin {
                     .setTitle(title)
                     .setNegativeButton(negative, getActivity().getMainExecutor(), (dialog, which) -> call.reject("user_cancel"));
                 if (subtitle != null && !subtitle.isEmpty()) builder.setSubtitle(subtitle);
-                BiometricPrompt prompt = builder.build();
-                prompt.authenticate(new BiometricPrompt.CryptoObject(cipher), new CancellationSignal(),
-                    getActivity().getMainExecutor(), new BiometricPrompt.AuthenticationCallback() {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) Api30.strongOnly(builder);
+                builder.build().authenticate(new CancellationSignal(), getActivity().getMainExecutor(),
+                    new BiometricPrompt.AuthenticationCallback() {
                         @Override
                         public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result) {
-                            try {
-                                Cipher authorized = result.getCryptoObject() == null ? cipher : result.getCryptoObject().getCipher();
-                                JSObject out = new JSObject();
-                                out.put("value", new String(authorized.doFinal(data), "UTF-8"));
-                                call.resolve(out);
-                            } catch (Exception error) {
-                                clearStoredToken();
-                                call.reject("biometric_decrypt_failed");
-                            }
+                            next.run();
                         }
 
                         @Override
@@ -220,7 +272,8 @@ public class DeviceBiometricPlugin extends Plugin {
                         }
                     });
             } catch (Exception error) {
-                call.reject(error.getMessage() == null ? "biometric_failed" : error.getMessage());
+                Log.e(TAG, "prompt failed", error);
+                call.reject("biometric_failed");
             }
         });
     }

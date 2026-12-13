@@ -50,9 +50,8 @@ async function store(username: string, refreshToken: string, user: any) {
 export async function enrollBiometric(username: string, refreshToken: string, user: any): Promise<boolean> {
   if (!biometricSupported() || !refreshToken) return false;
   try {
+    // Saving the token needs the Keystore key, and the key asks for a fingerprint first.
     await store(username, refreshToken, user);
-    // Read the token back right away: one fingerprint confirms the user and proves the key works.
-    await DeviceBiometric.read({ title: 'روشن‌کردن ورود با اثر انگشت', subtitle: 'برای روشن‌کردن، اثر انگشت را تأیید کنید.', negative: 'لغو' });
     return true;
   } catch {
     await disableBiometric();
