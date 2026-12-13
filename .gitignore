@@ -3,6 +3,7 @@
 venv/
 node_modules/
 dist/
+*.tsbuildinfo
 backend/build/
 build-logs/
 __pycache__/

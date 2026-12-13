@@ -7,6 +7,18 @@ import { fileURLToPath } from 'node:url';
 
 const TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'];
 
+// Every request from this file carries this device id, so the cleanup below finds exactly its own rows.
+const DEVICE_ID = 'a11y-suite';
+const FRONTEND_ORIGIN = 'http://localhost:5173';
+
+// Seed the device id in localStorage before the app loads; the page sends it as X-Device-ID.
+test.use({
+  storageState: {
+    cookies: [],
+    origins: [{ origin: FRONTEND_ORIGIN, localStorage: [{ name: 'gm_device_id', value: DEVICE_ID }] }],
+  },
+});
+
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const BACKEND = path.resolve(HERE, '../../backend');
 const PYTHON = fs.existsSync(path.join(BACKEND, '.venv/Scripts/python.exe'))
@@ -14,18 +26,47 @@ const PYTHON = fs.existsSync(path.join(BACKEND, '.venv/Scripts/python.exe'))
   : (fs.existsSync(path.join(BACKEND, '.venv/bin/python')) ? path.join(BACKEND, '.venv/bin/python') : 'python');
 const E2E_DB = path.join(BACKEND, 'var/e2e.db');
 
-/** Delete the rows this file creates, so the shared end-to-end database does not grow. */
+function runSql(lines: string[], args: string[]) {
+  execFileSync(PYTHON, ['-c', lines.join('\n'), E2E_DB, ...args]);
+}
+
+/** Delete the rows this test creates, so the shared end-to-end database does not grow. */
 function removeTestRows(prefix: string) {
-  const script = [
+  runSql([
     'import sqlite3, sys',
     'con = sqlite3.connect(sys.argv[1])',
+    'con.execute("BEGIN IMMEDIATE")',
     'con.execute("DELETE FROM banks WHERE account_title LIKE ?", (sys.argv[2] + "%",))',
     'con.execute("DELETE FROM expense_categories WHERE name LIKE ?", (sys.argv[2] + "%",))',
     'con.commit()',
     'con.close()',
-  ].join('\n');
-  execFileSync(PYTHON, ['-c', script, E2E_DB, prefix]);
+  ], [prefix]);
 }
+
+/**
+ * Remove what every sign-in in this file leaves behind: its sessions and audit rows, and the failed sign-in
+ * throttle. audit_logs rejects DELETE by design, so the guard is dropped and recreated in the same transaction,
+ * on this disposable end-to-end database only. A failure restores the guard on rollback.
+ */
+function removeSuiteRows() {
+  runSql([
+    'import sqlite3, sys',
+    'con = sqlite3.connect(sys.argv[1])',
+    'con.execute("BEGIN IMMEDIATE")',
+    'con.execute("DELETE FROM user_sessions WHERE device_id = ?", (sys.argv[2],))',
+    'con.execute("DELETE FROM login_throttles WHERE failures > 0")',
+    'con.execute("DROP TRIGGER IF EXISTS trg_audit_logs_no_delete")',
+    'con.execute("DELETE FROM audit_logs WHERE device_id = ?", (sys.argv[2],))',
+    'con.execute("CREATE TRIGGER trg_audit_logs_no_delete BEFORE DELETE ON audit_logs "',
+    '             "BEGIN SELECT RAISE(ABORT, \'audit_logs is append-only\'); END")',
+    'con.commit()',
+    'con.close()',
+  ], [DEVICE_ID]);
+}
+
+test.afterAll(() => {
+  removeSuiteRows();
+});
 
 /** Report only serious and critical problems, with the selector of every failing node. */
 async function expectNoSeriousViolations(page: Page) {
