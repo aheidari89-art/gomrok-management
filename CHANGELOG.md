@@ -1,4 +1,4 @@
-## Unreleased
+## 0.6.6
 - New CI job runs the real Docker deployment (PostgreSQL, API, nginx) and checks that two clients with different `X-Forwarded-For` values keep separate rate-limit buckets, and that a forged header does not open a fresh bucket.
 
 ## 0.6.5

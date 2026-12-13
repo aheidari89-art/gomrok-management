@@ -73,7 +73,7 @@ docker compose --env-file .env -f deployment/docker-compose.yml pull
 docker compose --env-file .env -f deployment/docker-compose.yml up -d --no-build
 ```
 
-برای نسخهٔ مشخص، `GOMROK_IMAGE_TAG` را برابر tag بگذارید (نمونه: `GOMROK_IMAGE_TAG=v0.6.5`). مقدار پیش‌فرض `latest` است. اگر imageها در جای دیگری منتشر می‌شوند، `GOMROK_REGISTRY` را تنظیم کنید.
+برای نسخهٔ مشخص، `GOMROK_IMAGE_TAG` را برابر tag بگذارید (نمونه: `GOMROK_IMAGE_TAG=v0.6.6`). مقدار پیش‌فرض `latest` است. اگر imageها در جای دیگری منتشر می‌شوند، `GOMROK_REGISTRY` را تنظیم کنید.
 
 **دسترسی به بسته‌ها:** بسته‌های GHCR به‌صورت پیش‌فرض **خصوصی** ساخته می‌شوند. اگر سرور بدون ورود `pull` می‌کند، در GitHub وارد صفحهٔ هر package شوید و Visibility را Public کنید. اگر خصوصی بمانند، با توکنی که دسترسی `read:packages` دارد وارد شوید:
 
@@ -96,7 +96,7 @@ imageها فعلاً فقط برای `linux/amd64` ساخته می‌شوند.
 نمونهٔ پاسخ سالم:
 
 ```json
-{"status":"ready","database":"connected","checks":{"database":"connected","upload_dir":"writable","export_dir":"writable"},"version":"0.6.5"}
+{"status":"ready","database":"connected","checks":{"database":"connected","upload_dir":"writable","export_dir":"writable"},"version":"0.6.6"}
 ```
 
 برای هشدار خودکار، در GitHub یک متغیر به نام `GOMROK_HEALTH_URL` با نشانی عمومی `/ready` تنظیم کنید (نمونه: `https://gomrok.example.com/ready`). گردش‌کار «Uptime check» هر ۱۰ دقیقه این نشانی را سه بار می‌آزماید. در صورت خرابی، یک issue با برچسب `incident` می‌سازد و آن را به‌روز می‌کند. پس از بازگشت سرویس، همان issue بسته می‌شود.
