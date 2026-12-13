@@ -23,3 +23,12 @@ def test_compose_trusts_only_the_internal_network():
     text = COMPOSE.read_text(encoding="utf-8")
     assert "TRUSTED_PROXIES:" in text
     assert "172.16.0.0/12" in text
+
+
+def test_uvicorn_trusts_proxy_headers_only_from_the_same_list():
+    # "*" would let any container that reaches the API name its own client
+    # address, so a caller could mint a fresh rate-limit bucket.
+    text = COMPOSE.read_text(encoding="utf-8")
+    command = next(line for line in text.splitlines() if "--forwarded-allow-ips" in line)
+    assert "--forwarded-allow-ips=${TRUSTED_PROXIES:-172.16.0.0/12}" in command
+    assert "forwarded-allow-ips='*'" not in text
