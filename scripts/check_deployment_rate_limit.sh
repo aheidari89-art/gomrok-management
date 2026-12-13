@@ -14,6 +14,8 @@ cd "$ROOT"
 
 PROJECT=gomrok-ci
 NETWORK="${PROJECT}_internal"
+CLIENT_A="${PROJECT}-client-a"
+CLIENT_B="${PROJECT}-client-b"
 LIMIT=2
 CERT_DIR="deployment/certs"
 CLEAN_ENV="$(mktemp "${TMPDIR:-/tmp}/gomrok-ci-XXXXXX.env")"
@@ -21,6 +23,7 @@ CLEAN_ENV="$(mktemp "${TMPDIR:-/tmp}/gomrok-ci-XXXXXX.env")"
 COMPOSE=(docker compose -p "$PROJECT" --env-file "$CLEAN_ENV" -f deployment/docker-compose.yml)
 
 cleanup() {
+  docker rm -f "$CLIENT_A" "$CLIENT_B" >/dev/null 2>&1 || true
   "${COMPOSE[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
   rm -f "$CLEAN_ENV"
   if [[ "${CREATED_CERTS:-0}" == "1" ]]; then
@@ -64,13 +67,22 @@ if [[ "$ready" != "1" ]]; then
   exit 1
 fi
 
-# 3. A client on the internal network. Each container gets its own address.
-client() {
-  docker run --rm --network "$NETWORK" --entrypoint sh curlimages/curl:8.10.1 -c "$1"
+# 3. Two clients on the internal network. Keep both alive at the same time,
+# because Docker reuses the address of a removed container.
+start_client() {
+  docker run -d --rm --network "$NETWORK" --name "$1" \
+    --entrypoint sh curlimages/curl:8.10.1 -c "sleep 300" >/dev/null
 }
 
+client() {
+  docker exec "$1" sh -c "$2"
+}
+
+start_client "$CLIENT_A"
+start_client "$CLIENT_B"
+
 echo "client A: two allowed requests, then a forged header"
-first="$(client "
+first="$(client "$CLIENT_A" "
   for _ in 1 2; do
     curl -sk -o /dev/null -w '%{http_code}\n' https://web/api/health
   done
@@ -78,7 +90,7 @@ first="$(client "
 ")"
 
 echo "client B: one request"
-second="$(client "curl -sk -o /dev/null -w '%{http_code}\n' https://web/api/health")"
+second="$(client "$CLIENT_B" "curl -sk -o /dev/null -w '%{http_code}\n' https://web/api/health")"
 
 echo "client A returned:"
 echo "$first"
