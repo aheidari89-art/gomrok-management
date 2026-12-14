@@ -1,4 +1,5 @@
 ## 0.6.8
+- The offline sign-in counter and its lock now live in `localStorage` (`gm_offline_lock`). Before, they were only in memory, so closing and reopening the app cleared the lock. A successful online or offline sign-in resets the counter.
 - In offline sign-in, the fifth wrong password now shows the lock message "تلاش‌های ناموفق زیاد بود…" at once. Before, the lock message came only on the next attempt.
 - The start screen on the phone now says "در حال بررسی اتصال به سرور…" while the app waits for the server's answer. Before, it said "در حال آماده‌سازی پایگاه داده اختصاصی…", which belongs to the single-user Windows edition. That text still shows in the single-user edition.
 - The login screen now opens when the server is off. Before, the app stayed on "preparing" because the `/mode` request had no deadline and `/auth/login` waited minutes before it failed, so offline sign-in never started on the phone. Both requests now stop after 6 and 10 seconds, and the phone falls back to the saved offline sign-in.
