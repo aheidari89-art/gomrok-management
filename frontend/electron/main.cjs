@@ -160,16 +160,38 @@ function isNetworkError(err) {
   return /ERR_INTERNET_DISCONNECTED|ERR_NAME_NOT_RESOLVED|ERR_CONNECTION|ERR_NETWORK|ENOTFOUND|ETIMEDOUT|net::/i.test(text);
 }
 
-function showUpdateError(headline, err) {
-  console.error('autoUpdater error', err && err.stack ? err.stack : err);
+// The window follows the step that failed, and the detail stays short and in
+// Persian. The full error and its stack go to the console only.
+const UPDATE_STAGE_HEADLINES = {
+  check: 'بررسی به‌روزرسانی انجام نشد.',
+  download: 'دانلود به‌روزرسانی انجام نشد.',
+  install: 'نصب به‌روزرسانی انجام نشد.',
+};
+let updateStage = 'check';
+
+function updateErrorDetail(err) {
+  const text = `${err?.code || ''} ${err?.message || err || ''}`;
+  if (/INVALID_SIGNATURE|not signed by the application owner/i.test(text)) return 'امضای فایل به‌روزرسانی معتبر نیست و فایل کنار گذاشته شد.';
+  if (/CHANNEL_FILE_NOT_FOUND|HttpError:\s*404/i.test(text)) return 'فایل فهرست به‌روزرسانی روی سرور پیدا نشد (خطای ۴۰۴).';
+  if (/YAMLException|Cannot parse update info/i.test(text)) return 'فایل فهرست به‌روزرسانی خراب است و خوانده نشد.';
+  if (/sha512|checksum/i.test(text)) return 'فایل دانلودشده با فهرست سرور یکی نیست.';
+  if (isNetworkError(err)) return 'اتصال به سرور به‌روزرسانی برقرار نشد.';
+  if (/EACCES|EPERM|elevat/i.test(text)) return 'ویندوز اجازهٔ نصب را نداد.';
+  if (/ENOENT/i.test(text)) return 'فایل نصب به‌روزرسانی پیدا نشد.';
+  return 'علت دقیق در گزارش برنامه ثبت شد.';
+}
+
+function showUpdateError(stage, err) {
+  console.error(`autoUpdater error (${stage})`, err && err.stack ? err.stack : err);
   if (updateErrorShown) return; // one message per run is enough
   updateErrorShown = true;
-  const detail = String(err?.message || err || '').slice(0, 800);
+  const message = `${UPDATE_STAGE_HEADLINES[stage] || UPDATE_STAGE_HEADLINES.check} برنامه با نسخهٔ فعلی ادامه می‌دهد.`;
+  const detail = updateErrorDetail(err);
   const parent = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
   dialog.showMessageBox(parent, {
     type: 'warning',
     title: 'به‌روزرسانی انجام نشد',
-    message: headline,
+    message,
     detail,
     buttons: ['باشه'],
     noLink: true,
@@ -201,7 +223,8 @@ app.whenReady().then(async () => {
           defaultId: 0, cancelId: 1
         }).then(({ response }) => {
           if (response === 0) {
-            autoUpdater.downloadUpdate().catch((err) => showUpdateError('دانلود به‌روزرسانی کامل نشد. برنامه با نسخهٔ فعلی ادامه می‌دهد.', err));
+            updateStage = 'download';
+            autoUpdater.downloadUpdate().catch((err) => showUpdateError('download', err));
           }
         });
       });
@@ -216,20 +239,21 @@ app.whenReady().then(async () => {
           if (response !== 0) return;
           // isSilent runs the NSIS installer with /S, so the user does not see the
           // installer pages; isForceRunAfter opens the app again after the update.
+          updateStage = 'install';
           try { autoUpdater.quitAndInstall(true, true); }
-          catch (err) { showUpdateError('نصب به‌روزرسانی شروع نشد. برنامه با نسخهٔ فعلی ادامه می‌دهد.', err); }
+          catch (err) { showUpdateError('install', err); }
         });
       });
       autoUpdater.on('error', (err) => {
         // No internet is normal and the app works offline, so that case stays quiet
         // here too: the event fires before the checkForUpdates promise rejects.
-        if (isNetworkError(err)) { console.error('autoUpdater error (network)', err); return; }
-        showUpdateError('دانلود یا نصب به‌روزرسانی کامل نشد. برنامه با نسخهٔ فعلی ادامه می‌دهد.', err);
+        if (isNetworkError(err) && updateStage === 'check') { console.error('autoUpdater error (network)', err); return; }
+        showUpdateError(updateStage, err);
       });
       autoUpdater.checkForUpdates().catch((err) => {
         // No internet is normal here and the app works offline, so that case stays quiet.
         if (isNetworkError(err)) { console.error('autoUpdater check failed', err); return; }
-        showUpdateError('بررسی به‌روزرسانی انجام نشد. برنامه با نسخهٔ فعلی ادامه می‌دهد.', err);
+        showUpdateError('check', err);
       });
     }
   } catch (error) {
