@@ -137,7 +137,7 @@ docker compose --env-file .env -f deployment/docker-compose.yml up -d api web ba
 
 بعد از انتشار با HTTPS، Chrome اندروید می‌تواند برنامه را Install/Add to Home screen کند و Edge/Chrome دسکتاپ نیز گزینه Install App دارد. Service Worker پوسته برنامه و IndexedDB داده عملیاتی محلی و صف را نگهداری می‌کنند.
 
-این نسخه PWA است و APK/AAB بومی مستقل تولید نشده است. نصب و چرخه عمر آفلاین باید روی دستگاه‌های واقعی سازمان آزمایش شود.
+این نسخه دو راه نصب دارد: PWA در مرورگر (همین بخش) و APK اندروید که با `scripts\build_android_debug.bat` یا `scripts/build_android_release.sh` ساخته می‌شود. برای ساخت APK و اتصال آن به سرور، بخش «۶. اتصال گوشی از Wi-Fi» را ببینید. فایل AAB برای Google Play ساخته نمی‌شود. نصب و چرخه عمر آفلاین باید روی دستگاه‌های واقعی سازمان آزمایش شود.
 
 ## ۵. به‌روزرسانی
 
