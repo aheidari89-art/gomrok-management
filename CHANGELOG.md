@@ -8,6 +8,8 @@
 - Fingerprint sign-in works on Android 9 and Android 10. Android 9 has no `BiometricManager` and Android 10 has no `Authenticators` class, so the availability check calls the fingerprint hardware on 9, `canAuthenticate()` on 10, and the strong-biometric check on 11 and newer. The Keystore key also accepts a strong fingerprint only on 9 and 10, with the same 30 second window.
 - Turning fingerprint sign-in on now asks for a fingerprint, as "حساب من" already said. A cancel leaves the option off.
 - `docs/device-package-review.md` now describes the phone layout, the menu labels and the new offline detection.
+- The API version now matches the app version: `backend/app/core/config.py` and `openapi.json` say 0.6.8.
+- The Docker deployment check publishes nginx on a free port of `127.0.0.1` instead of fixed 80 and 443, so a program that uses those ports no longer fails the check. On failure it shows a `FAIL:` line with the reason, and the pull request comment repeats it.
 
 ## 0.6.7
 - The Android build now sends the offline queue to the server directly. After sign-in, a new case, expense or document syncs as soon as the server is reachable, and the "همگام‌سازی" button in the top bar is no longer hidden. The sync queue page on the phone now works instead of doing nothing.
