@@ -100,7 +100,7 @@ bash scripts/test_all.sh && (cd frontend && npm run build)
 
 ## بسته‌بندی برنامه‌های Windows و Android
 
-راهنمای ساخت و معماری اجرای دسکتاپ در `docs/desktop-packaging.md` قرار دارد. ساخت نصب‌کننده باید روی Windows انجام شود؛ ساخت APK باید با Android SDK/JDK انجام شود.
+راهنمای ساخت و معماری اجرای دسکتاپ در `docs/desktop-packaging.md` قرار دارد. ساخت نصب‌کننده باید روی Windows انجام شود؛ ساخت APK باید با Android SDK/JDK انجام شود. برای وصل‌کردن گوشی به سرور از Wi-Fi (قاعدهٔ دیوار آتش، نشانی LAN در APK و بررسی `allowMixedContent`) بخش «اتصال گوشی از Wi-Fi» در `docs/installation.md` را ببینید.
 
 ## فایل‌ها و پوشه‌ها
 

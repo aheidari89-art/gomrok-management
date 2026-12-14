@@ -146,3 +146,80 @@ docker compose --env-file .env -f deployment/docker-compose.yml up -d api web ba
 3. Migration و log را بررسی کنید.
 4. login نقش‌ها، ثبت پرونده آزمایشی، هزینه، پیوست، ارسال ZIP و دریافت حسابداری را کنترل کنید.
 5. بعد از تأیید، نسخه را به production منتقل کنید.
+
+## ۶. اتصال گوشی از Wi-Fi
+
+این بخش برای آزمون و استفادهٔ محلی است: رایانه سرور و گوشی روی یک شبکهٔ Wi-Fi هستند و کابل لازم نیست.
+
+### ۱. نشانی رایانه
+
+در رایانه `ipconfig` را اجرا کنید و IPv4 کارت Wi-Fi را بردارید. نمونه: `10.48.129.145`. گوشی و رایانه باید در یک شبکه باشند.
+
+### ۲. اجرای API روی شبکه
+
+API را روی همهٔ رابط‌ها بالا بیاورید تا گوشی بتواند به آن برسد:
+
+```bash
+cd backend
+DATABASE_URL="sqlite:///./dev_gomrok.sqlite3" \
+CORS_ORIGINS="https://localhost,http://localhost" \
+./.venv/Scripts/uvicorn.exe app.main:app --host 0.0.0.0 --port 8000
+```
+
+صفحهٔ برنامه در WebView با مبدأ `https://localhost` باز می‌شود، پس `https://localhost` باید در `CORS_ORIGINS` باشد.
+
+### ۳. قاعدهٔ دیوار آتش ویندوز
+
+پنجرهٔ PowerShell را **به‌عنوان مدیر** باز کنید و این فرمان را اجرا کنید. محدودهٔ شبکه را با شبکهٔ خودتان عوض کنید:
+
+```powershell
+netsh advfirewall firewall add rule name="Gomrok API 8000" dir=in action=allow protocol=TCP localport=8000 remoteip=10.48.129.0/24
+```
+
+- اگر نشانی رایانه عوض شود، قاعده دیگر کار نمی‌کند؛ قاعده را پاک کنید و با نشانی تازه بسازید:
+  `netsh advfirewall firewall delete rule name="Gomrok API 8000"`
+- قاعده فقط به شبکهٔ محلی اجازه می‌دهد، نه به اینترنت.
+- بدون این قاعده، گوشی پیام «سرور در دسترس نیست» می‌گیرد، حتی وقتی سرور روشن است.
+
+### ۴. آزمون پیش از ساخت APK
+
+در مرورگر گوشی این نشانی را باز کنید:
+
+```
+http://10.48.129.145:8000/api/health
+```
+
+پاسخ JSON با `"status": "ok"` باید دیده شود. اگر باز نشد، دیوار آتش یا شبکه را بررسی کنید. برای آزمون با کابل، `adb reverse tcp:8000 tcp:8000` هم کار می‌کند، ولی برای Wi-Fi لازم نیست.
+
+### ۵. ساخت APK با نشانی LAN
+
+نشانی `localhost` یا `127.0.0.1` روی گوشی کار نمی‌کند. اسکریپت‌ها همین را رد می‌کنند.
+
+در `cmd`:
+
+```bat
+set "VITE_API_BASE_URL=http://10.48.129.145:8000/api"
+scripts\build_android_debug.bat
+```
+
+در Git Bash، برای نسخهٔ ریلیز:
+
+```bash
+VITE_API_BASE_URL="http://10.48.129.145:8000/api" bash scripts/build_android_release.sh
+```
+
+خروجی در `dist` است: `Gomrok-Management-Android-debug.apk` یا `Gomrok-Management-Android-release.apk`. سپس با `adb install -r <file>` نصب کنید، یا فایل را روی گوشی بفرستید.
+
+### ۶. بررسی allowMixedContent
+
+صفحهٔ برنامه با `https://localhost` باز می‌شود و API با `http://` است، پس این درخواست «محتوای مخلوط» است. WebView فقط وقتی آن را می‌فرستد که این پرچم روشن باشد:
+
+```bash
+grep allowMixedContent frontend/android/app/src/main/assets/capacitor.config.json
+```
+
+باید `"allowMixedContent": true` باشد. اگر `false` باشد، برنامه روی گوشی «سرور در دسترس نیست» نشان می‌دهد، در حالی که مرورگر همان گوشی نشانی را باز می‌کند. در این حالت `VITE_API_BASE_URL` را تنظیم کنید و دوباره `npx cap sync android` یا یکی از اسکریپت‌های ساخت را اجرا کنید.
+
+هر دو اسکریپت ساخت این مقدار را خودشان بررسی می‌کنند و اگر `false` باشد با پیام `[ERROR]` می‌ایستند.
+
+این روش HTTP فقط برای شبکهٔ محلی مورد اعتماد است. برای استقرار واقعی از HTTPS با گواهی معتبر استفاده کنید.
