@@ -1,4 +1,5 @@
 ## 0.6.11
+- After a silent update the app shows a short window "به‌روزرسانی نصب شد" with "برنامه به نسخهٔ X به‌روزرسانی شد." before the update starts it writes the target version to `update-installed.json` in the user data folder, compares it with the running version on the next start, and deletes the file. A failed install leaves an older version in the file, so no wrong message appears.
 - The update error detail now also covers a failed download: a 404 on the installer says "فایل نصب به‌روزرسانی روی سرور پیدا نشد (خطای ۴۰۴)." and a 5xx answer says "سرور به‌روزرسانی پاسخ درست نداد." Before, a download failure fell back to "علت دقیق در گزارش برنامه ثبت شد." because electron-updater words it as `Cannot download "...exe", status 404`.
 - Version 0.6.11.
 
