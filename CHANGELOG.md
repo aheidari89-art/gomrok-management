@@ -1,4 +1,5 @@
 ## 0.6.10
+- The update error detail now also covers a failed download: a 404 on the installer says "فایل نصب به‌روزرسانی روی سرور پیدا نشد (خطای ۴۰۴)." and a 5xx answer says "سرور به‌روزرسانی پاسخ درست نداد." Before, a download failure fell back to "علت دقیق در گزارش برنامه ثبت شد." because electron-updater words it as `Cannot download "...exe", status 404`.
 - The update error window names the step that failed: check, download or install. The detail is one short Persian line (a 404, a broken list, a bad signature, no connection, and so on) instead of the English stack trace and the "authentication token" hint; the full error goes to the console only.
 - Without internet the update check no longer opens the "update did not finish" window. The `error` event of electron-updater fires before the `checkForUpdates` promise rejects, so the network check now runs there too and only writes to the console.
 - The update installs without the installer pages. `quitAndInstall(true, true)` runs the NSIS installer with `/S` and opens the app again afterwards, so the user only sees the app come back. The "update is ready" window says so.
