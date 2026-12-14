@@ -209,12 +209,14 @@ app.whenReady().then(async () => {
         dialog.showMessageBox(mainWindow, {
           type: 'info',
           title: 'به‌روزرسانی آمادهٔ نصب',
-          message: 'دانلود کامل شد. برنامه بسته و نصب می‌شود.',
+          message: 'دانلود کامل شد. برنامه بسته می‌شود، نسخهٔ جدید بدون هیچ پرسشی نصب می‌شود و برنامه دوباره باز می‌شود.',
           buttons: ['نصب و راه‌اندازی مجدد', 'بعداً'],
           defaultId: 0, cancelId: 1
         }).then(({ response }) => {
           if (response !== 0) return;
-          try { autoUpdater.quitAndInstall(); }
+          // isSilent runs the NSIS installer with /S, so the user does not see the
+          // installer pages; isForceRunAfter opens the app again after the update.
+          try { autoUpdater.quitAndInstall(true, true); }
           catch (err) { showUpdateError('نصب به‌روزرسانی شروع نشد. برنامه با نسخهٔ فعلی ادامه می‌دهد.', err); }
         });
       });
