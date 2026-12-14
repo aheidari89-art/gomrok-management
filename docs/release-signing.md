@@ -114,3 +114,71 @@ secretها در GitHub Settings تنظیم می‌شوند و نیاز به comm
 - اگر کلید لو رفت، کلید تازه بسازید و با همان کلید تازه نسخهٔ بعدی را منتشر کنید. کاربران باید نسخهٔ قبلی را پاک کنند و نسخهٔ تازه را نصب کنند.
 - هر کسی که به Settings مخزن دسترسی داشته باشد می‌تواند secretها را عوض کند. دسترسی مدیران را محدود نگه دارید.
 - برای Google Play، همین کلید یا App Signing گوگل را به کار ببرید. کلید را گم نکنید؛ بازیابی آن سخت است.
+
+## ۸. امضای واقعی نصب‌کنندهٔ ویندوز
+
+این بخش اختیاری است. بدون این secretها نصب‌کننده ساخته می‌شود ولی امضا ندارد و ویندوز هشدار «ناشر ناشناس» می‌دهد.
+
+امضا با سرویس Azure Artifact Signing (نام قبلی: Trusted Signing) انجام می‌شود. گواهی را باید از آن سرویس بگیرید. جزئیات در `frontend/electron-builder.azure.cjs` است.
+
+### هفت secret لازم
+
+در GitHub: مخزن ← Settings ← Secrets and variables ← Actions ← New repository secret.
+
+| نام secret | مقدار | از کجا |
+|---|---|---|
+| `GOMROK_PUBLISHER_NAME` | نام ناشر، دقیقاً همان CN گواهی. مثل `Gomrok Management LLC` | صفحهٔ گواهی در Azure |
+| `AZURE_SIGNING_ENDPOINT` | نشانی منطقه، مثل `https://weu.codesigning.azure.net` | حساب Artifact Signing |
+| `AZURE_SIGNING_ACCOUNT` | نام حساب امضا | حساب Artifact Signing |
+| `AZURE_SIGNING_PROFILE` | نام پروفایل گواهی | حساب Artifact Signing |
+| `AZURE_TENANT_ID` | شناسهٔ Tenant مایکروسافت | Microsoft Entra ID |
+| `AZURE_CLIENT_ID` | شناسهٔ برنامه (App registration) | Microsoft Entra ID |
+| `AZURE_CLIENT_SECRET` | مقدار Secret همان برنامه | Microsoft Entra ID |
+
+نام‌ها باید دقیقاً همین باشند. برنامه (App registration) باید اجازهٔ امضا در حساب Artifact Signing داشته باشد.
+
+**مهم:** `GOMROK_PUBLISHER_NAME` باید دقیقاً با CN گواهی یکی باشد. این نام در `app-update.yml` می‌آید و برنامه امضای به‌روزرسانی را با آن می‌سنجد. اگر یکی نباشد، نسخهٔ نصب‌شده به‌روزرسانی را رد می‌کند.
+
+با GitHub CLI:
+
+```bash
+gh secret set GOMROK_PUBLISHER_NAME
+gh secret set AZURE_SIGNING_ENDPOINT
+gh secret set AZURE_SIGNING_ACCOUNT
+gh secret set AZURE_SIGNING_PROFILE
+gh secret set AZURE_TENANT_ID
+gh secret set AZURE_CLIENT_ID
+gh secret set AZURE_CLIENT_SECRET
+```
+
+هر دستور بدون `<` مقدار را مخفی می‌پرسد.
+
+### بررسی با یک برچسب تازه
+
+1. شمارهٔ نسخه را در `frontend/package.json`، `frontend/package-lock.json` و `backend/app/core/config.py` بالا ببرید و در pull request ادغام کنید.
+2. برچسب بزنید و push کنید:
+
+```bash
+git tag v0.6.10
+git push origin v0.6.10
+```
+
+3. در تب Actions کار «Release» را باز کنید. سه مرحله را ببینید:
+   - «Say what happened to the signature» نباید هشدار «No GOMROK_PUBLISHER_NAME secret» بدهد.
+   - «Check the real installer signature» باید سبز شود. لاگ آن `Status: Valid`، نام امضاکننده و `publisherName` را نشان می‌دهد.
+   - «Publish the installer and latest.yml to the GitHub Release» باید سبز شود.
+4. نصب‌کننده را از صفحهٔ Release دانلود و امضا را روی ویندوز بررسی کنید:
+
+```powershell
+Get-AuthenticodeSignature "$env:USERPROFILE\Downloads\Gomrok-Management-0.6.10-Setup.exe" |
+  Format-List Status, StatusMessage, SignerCertificate
+```
+
+باید `Status` برابر `Valid` باشد. در پنجرهٔ نصب هم نام ناشر دیده می‌شود.
+
+### نکته‌ها
+
+- اگر یکی از این هفت secret نباشد، ساخت با موفقیت تمام می‌شود ولی نصب‌کننده بدون امضا است. مرحلهٔ «Say what happened to the signature» در لاگ هشدار می‌دهد.
+- نام ناشر را بین نسخه‌ها عوض نکنید. با نام تازه، نسخهٔ نصب‌شده به‌روزرسانی را رد می‌کند و کاربر باید یک بار دستی نصب کند.
+- امضای معتبر هشدار SmartScreen را فوراً برنمی‌دارد. تا ساخته‌شدن شهرت، ویندوز چند هفته هشدار نشان می‌دهد.
+- `AZURE_CLIENT_SECRET` را در هیچ فایل مخزن نگذارید. فقط در secret بگذارید. اگر لو رفت، در Entra ID Secret تازه بسازید.
