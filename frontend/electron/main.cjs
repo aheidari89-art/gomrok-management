@@ -220,7 +220,12 @@ app.whenReady().then(async () => {
           catch (err) { showUpdateError('نصب به‌روزرسانی شروع نشد. برنامه با نسخهٔ فعلی ادامه می‌دهد.', err); }
         });
       });
-      autoUpdater.on('error', (err) => showUpdateError('دانلود یا نصب به‌روزرسانی کامل نشد. برنامه با نسخهٔ فعلی ادامه می‌دهد.', err));
+      autoUpdater.on('error', (err) => {
+        // No internet is normal and the app works offline, so that case stays quiet
+        // here too: the event fires before the checkForUpdates promise rejects.
+        if (isNetworkError(err)) { console.error('autoUpdater error (network)', err); return; }
+        showUpdateError('دانلود یا نصب به‌روزرسانی کامل نشد. برنامه با نسخهٔ فعلی ادامه می‌دهد.', err);
+      });
       autoUpdater.checkForUpdates().catch((err) => {
         // No internet is normal here and the app works offline, so that case stays quiet.
         if (isNetworkError(err)) { console.error('autoUpdater check failed', err); return; }
