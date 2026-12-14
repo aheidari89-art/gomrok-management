@@ -119,7 +119,46 @@ jobs:
           ./scripts/sign_windows_test_cert.ps1 -GithubEnv
 
       - name: Build the Windows installer
+        # Add these repository secrets to sign the installer with a real
+        # certificate. Without GOMROK_PUBLISHER_NAME the build stays unsigned.
+        env:
+          GOMROK_PUBLISHER_NAME: ${{ secrets.GOMROK_PUBLISHER_NAME }}
+          AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
         run: cmd /c scripts\build_windows.bat
+
+      - name: Say what happened to the signature
+        shell: bash
+        env:
+          PUBLISHER: ${{ secrets.GOMROK_PUBLISHER_NAME }}
+        run: |
+          if [ -z "$PUBLISHER" ]; then
+            echo "::warning::No GOMROK_PUBLISHER_NAME secret, so the installer is not signed. Windows will warn about an unknown publisher."
+          else
+            echo "Signing with Azure Artifact Signing as $PUBLISHER."
+          fi
+
+      - name: Check the real installer signature
+        if: ${{ !inputs.test_signing && secrets.GOMROK_PUBLISHER_NAME != '' }}
+        shell: powershell
+        env:
+          PUBLISHER: ${{ secrets.GOMROK_PUBLISHER_NAME }}
+        run: |
+          $installer = (Get-ChildItem frontend/release/*Setup.exe | Select-Object -First 1).FullName
+          $sig = Get-AuthenticodeSignature -LiteralPath $installer
+          $publisher = (Get-Content frontend/release/win-unpacked/resources/app-update.yml | Select-String 'publisherName' -Context 0,1)
+          Write-Output "Installer: $installer"
+          Write-Output "Status: $($sig.Status)"
+          Write-Output "Signer: $($sig.SignerCertificate.Subject)"
+          Write-Output "app-update.yml: $publisher"
+          if ($sig.Status -ne 'Valid') { throw "The installer signature is not Valid: $($sig.Status)" }
+          if ($sig.SignerCertificate.Subject -notlike "*$env:PUBLISHER*") { throw "The signer does not match GOMROK_PUBLISHER_NAME." }
+          if (-not $publisher) { throw "app-update.yml has no publisherName, so the update check would skip the signature." }
+          if ($publisher -notlike "*$env:PUBLISHER*") { throw "app-update.yml publisherName does not match GOMROK_PUBLISHER_NAME, so the app would reject its own updates." }
 
       - name: Check the installer signature
         if: ${{ inputs.test_signing }}
