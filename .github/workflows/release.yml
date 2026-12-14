@@ -111,6 +111,7 @@ jobs:
 
       - name: Create a self-signed test certificate
         if: ${{ inputs.test_signing }}
+        timeout-minutes: 10
         shell: powershell
         run: |
           ./scripts/sign_windows_test_cert.ps1 -Trust -GithubEnv
