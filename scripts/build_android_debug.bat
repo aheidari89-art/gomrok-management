@@ -54,6 +54,12 @@ echo [STAGE] Android network policy
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0configure_android.ps1" -Manifest "android\app\src\main\AndroidManifest.xml" -Cleartext %CLEARTEXT%
 if errorlevel 1 (echo [ERROR] Could not configure Android network policy.& exit /b 1)
 if not exist android\gradlew.bat (echo [ERROR] Android Gradle wrapper not found.& exit /b 1)
+REM cap sync writes the mixed-content flag. Check it, because an APK that blocks HTTP
+REM shows "server not reachable" on the phone and looks like a network fault.
+if /i "%CLEARTEXT%"=="true" (
+  findstr /c:"\"allowMixedContent\": true" "android\app\src\main\assets\capacitor.config.json" >nul
+  if errorlevel 1 (echo [ERROR] capacitor.config.json blocks HTTP. Check that VITE_API_BASE_URL is set before cap sync.& exit /b 1)
+)
 
 echo [STAGE] Android SDK licenses
 REM Best effort: accept SDK licenses so Gradle can auto-install missing platform/build-tools.
@@ -64,10 +70,10 @@ if exist "%SDKM%" (
 )
 
 echo [STAGE] Gradle assembleDebug
-pushd android
-call gradlew.bat assembleDebug
+REM Use the full path: some shells do not look for gradlew.bat in the current folder.
+set "ANDROID_DIR=%~dp0..\frontend\android"
+call "%ANDROID_DIR%\gradlew.bat" -p "%ANDROID_DIR%" assembleDebug
 set "GRADLE_RC=%ERRORLEVEL%"
-popd
 if not "%GRADLE_RC%"=="0" (echo [ERROR] Gradle failed with exit code %GRADLE_RC%.& exit /b %GRADLE_RC%)
 
 echo [STAGE] Verify APK artifact

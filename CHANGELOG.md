@@ -9,6 +9,7 @@
 - Turning fingerprint sign-in on now asks for a fingerprint, as "حساب من" already said. A cancel leaves the option off.
 - `docs/device-package-review.md` now describes the phone layout, the menu labels and the new offline detection.
 - The API version now matches the app version: `backend/app/core/config.py` and `openapi.json` say 0.6.8.
+- `scripts/build_android_debug.bat` now calls Gradle by its full path. Before, some shells said "'gradlew.bat' is not recognized". The script also stops when `capacitor.config.json` blocks HTTP, because that APK shows "server not reachable" on the phone.
 - The Docker deployment check publishes nginx on a free port of `127.0.0.1` instead of fixed 80 and 443, so a program that uses those ports no longer fails the check. On failure it shows a `FAIL:` line with the reason, and the pull request comment repeats it.
 
 ## 0.6.7
