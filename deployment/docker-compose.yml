@@ -69,8 +69,11 @@ services:
       dockerfile: deployment/Dockerfile.frontend
     restart: unless-stopped
     ports:
-      - "80:80"
-      - "443:443"
+      # The two settings below change only where nginx is published. The deployment
+      # check sets them to 127.0.0.1: so Docker picks a free port, and a program that
+      # already uses 80 or 443 cannot break the check.
+      - "${WEB_HTTP_BIND:-0.0.0.0:80}:80"
+      - "${WEB_HTTPS_BIND:-0.0.0.0:443}:443"
     volumes:
       - ./certs:/etc/nginx/certs:ro
       - ./certbot-www:/var/www/certbot:ro

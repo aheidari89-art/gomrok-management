@@ -247,9 +247,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           {
-            echo 'The deployment check failed. Last lines of the log:'
+            echo 'The deployment check failed.'
+            echo
+            echo '### Reason'
             echo '```'
-            tail -n 120 deployment.log 2>/dev/null || echo 'No log file.'
+            grep -m 3 '^FAIL:' deployment.log 2>/dev/null || echo 'The script stopped before it printed a FAIL: line. Read the log below.'
+            echo '```'
+            echo
+            echo '### Last lines of the log'
+            echo '```'
+            tail -n 80 deployment.log 2>/dev/null || echo 'No log file.'
             echo '```'
           } > failure.md
           gh pr comment "${{ github.event.pull_request.number }}" --body-file failure.md
