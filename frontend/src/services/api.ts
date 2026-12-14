@@ -108,20 +108,33 @@ async function request<T = any>(path: string, options: RequestInit = {}, allowRe
   return (ct.includes('application/json') ? response.json() : response.blob()) as Promise<T>;
 }
 export async function api<T = any>(path: string, options: RequestInit = {}) { return request<T>(path, options); }
+/** A deadline for one request: a server that is off must not hold the screen forever. */
+function deadline(ms: number) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ms);
+  return { signal: controller.signal, cancel: () => clearTimeout(timer) };
+}
 export async function login(username: string, password: string) {
-  const result = await api<any>('/auth/login', { method: 'POST', body: JSON.stringify({ username, password }) });
-  setTokens(result.access_token, result.refresh_token);
-  currentUser = result.user;
-  return result.user;
+  // Without the deadline a phone with the server off stayed on "preparing" until the network gave up minutes later.
+  const limit = deadline(10000);
+  try {
+    const result = await api<any>('/auth/login', { method: 'POST', body: JSON.stringify({ username, password }), signal: limit.signal });
+    setTokens(result.access_token, result.refresh_token);
+    currentUser = result.user;
+    return result.user;
+  } finally { limit.cancel(); }
 }
 export type AppMode = { edition: 'single' | 'multi'; single_user: boolean; auto_login: boolean; lock_enabled: boolean;
   owner_username: string | null; owner_name: string | null; app_version: string };
 /** Which edition the server runs. Returns null when the server cannot be reached (the login form is shown then). */
 export async function fetchMode(): Promise<AppMode | null> {
+  // The login screen waits for this answer. Without a deadline the app stays on the start screen when the server is off.
+  const limit = deadline(6000);
   try {
-    const response = await fetch(`${API_BASE}/mode`, { headers: { 'X-Device-ID': deviceId() } });
+    const response = await fetch(`${API_BASE}/mode`, { headers: { 'X-Device-ID': deviceId() }, signal: limit.signal });
     return response.ok ? await response.json() : null;
   } catch { return null; }
+  finally { limit.cancel(); }
 }
 /** Single-user edition: open the owner's session without a password (the desktop shell supplies its launch secret). */
 export async function localSignIn() {
