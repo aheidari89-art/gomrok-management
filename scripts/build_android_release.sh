@@ -70,6 +70,15 @@ npx cap sync android
 stage "Android network policy"
 CLEARTEXT=false
 case "$VITE_API_BASE_URL" in http://*) CLEARTEXT=true ;; esac
+# cap sync writes the mixed-content flag. Check it, because an APK that blocks HTTP
+# shows "server not reachable" on the phone and looks like a network fault.
+if [ "$CLEARTEXT" = "true" ]; then
+  CONFIG="$FRONTEND/android/app/src/main/assets/capacitor.config.json"
+  grep -q '"allowMixedContent": *true' "$CONFIG" || {
+    echo "[ERROR] $CONFIG blocks HTTP. Check that VITE_API_BASE_URL is set before cap sync."
+    exit 1
+  }
+fi
 if command -v powershell.exe >/dev/null; then
   powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$ROOT/scripts/configure_android.ps1" \
     -Manifest "$FRONTEND/android/app/src/main/AndroidManifest.xml" -Cleartext "$CLEARTEXT"
@@ -85,8 +94,17 @@ chmod +x gradlew
 stage "Verify and copy the APK"
 APK="$FRONTEND/android/app/build/outputs/apk/release/app-release.apk"
 [ -f "$APK" ] || { echo "[ERROR] Release APK not found."; exit 1; }
-APKSIGNER="$(ls -1 "$ANDROID_SDK_ROOT"/build-tools/*/apksigner.bat "$ANDROID_SDK_ROOT"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1)"
-if [ -n "${APKSIGNER:-}" ]; then "$APKSIGNER" verify --print-certs "$APK"; else echo "apksigner not found: skipped signature verification."; fi
+# Look for one name at a time. `ls` fails on a missing name, and with `set -o pipefail`
+# that used to stop the script here without a message, before the copy below.
+APKSIGNER="$(ls -1 "$ANDROID_SDK_ROOT"/build-tools/*/apksigner.bat 2>/dev/null | sort -V | tail -1 || true)"
+if [ -z "$APKSIGNER" ]; then
+  APKSIGNER="$(ls -1 "$ANDROID_SDK_ROOT"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1 || true)"
+fi
+if [ -n "$APKSIGNER" ] && [ -f "$APKSIGNER" ]; then
+  "$APKSIGNER" verify --print-certs "$APK" || { echo "[ERROR] apksigner could not verify the APK. Is the keystore set?"; exit 1; }
+else
+  echo "apksigner not found: skipped signature verification."
+fi
 mkdir -p "$ROOT/dist"
 cp "$APK" "$ROOT/dist/Gomrok-Management-Android-release.apk"
 echo "Release APK: dist/Gomrok-Management-Android-release.apk"
