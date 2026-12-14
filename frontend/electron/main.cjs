@@ -166,7 +166,8 @@ app.whenReady().then(async () => {
     if (app.isPackaged) {
       autoUpdater.autoDownload = false;
       autoUpdater.autoInstallOnAppQuit = true;
-      autoUpdater.verifyUpdateCodeSignature = false;
+      // Signature check stays on (the electron-updater default). A downloaded update
+      // must be signed by the same publisher, so a tampered file is rejected.
       autoUpdater.on('update-available', (info) => {
         dialog.showMessageBox(mainWindow, {
           type: 'info',
