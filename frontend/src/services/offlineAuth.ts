@@ -10,6 +10,7 @@ const ITERATIONS = 210_000;
 const MAX_AGE_MS = 30 * 24 * 3600 * 1000;
 const MAX_ATTEMPTS = 5;
 const LOCK_MS = 5 * 60 * 1000;
+const LOCK_MESSAGE = 'تلاش‌های ناموفق زیاد بود. چند دقیقه دیگر دوباره تلاش کنید.';
 
 type Record_ = { username: string; salt: string; hash: string; iterations: number; savedAt: number; user: any };
 let failures = 0;
@@ -51,14 +52,15 @@ export function offlineSessionUser(): any | null {
 
 /** Returns the stored user when username + password match, otherwise throws a Persian message. */
 export async function verifyOfflineLogin(username: string, password: string): Promise<any> {
-  if (Date.now() < lockedUntil) throw new Error('تلاش‌های ناموفق زیاد بود. چند دقیقه دیگر دوباره تلاش کنید.');
+  if (Date.now() < lockedUntil) throw new Error(LOCK_MESSAGE);
   let rec: Record_ | null = null;
   try { rec = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch { rec = null; }
   if (!rec) throw new Error('اتصال به سرور برقرار نیست و ورود آفلاین برای این دستگاه فعال نشده است. یک بار با اینترنت وارد شوید.');
   if (Date.now() - rec.savedAt > MAX_AGE_MS) { clearOfflineCredential(); throw new Error('مهلت ورود آفلاین تمام شده است. برای ورود به اینترنت وصل شوید.'); }
   const ok = norm(username) === rec.username && safeEqual(await derive(password, unb64(rec.salt), rec.iterations), rec.hash);
   if (!ok) {
-    if (++failures >= MAX_ATTEMPTS) { failures = 0; lockedUntil = Date.now() + LOCK_MS; }
+    // The attempt that reaches the limit tells the user about the lock, so the message matches the state.
+    if (++failures >= MAX_ATTEMPTS) { failures = 0; lockedUntil = Date.now() + LOCK_MS; throw new Error(LOCK_MESSAGE); }
     throw new Error('نام کاربری یا رمز عبور درست نیست.');
   }
   failures = 0;
