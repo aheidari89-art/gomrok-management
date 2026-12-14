@@ -52,7 +52,8 @@ set CSC_IDENTITY_AUTO_DISCOVERY=false
 if exist "%LOCALAPPDATA%\electron-builder\Cache\winCodeSign" rmdir /s /q "%LOCALAPPDATA%\electron-builder\Cache\winCodeSign"
 if exist release rmdir /s /q release
 if exist release (echo [ERROR] Could not remove old Windows output. Close the app and retry.& exit /b 1)
-call npm run electron:dist
+rem A real signing certificate comes from the Azure settings in the environment.
+if defined GOMROK_PUBLISHER_NAME (call npm run electron:dist:azure) else (call npm run electron:dist)
 if errorlevel 1 exit /b 1
 
 echo [STAGE] Verify packaged API and installer

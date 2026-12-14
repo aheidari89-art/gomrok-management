@@ -1,4 +1,5 @@
 ## 0.6.9
+- Real Windows signing is prepared. `win.signAndEditExecutable: false` is gone, so electron-builder can sign and edit the executable again. `frontend/electron-builder.azure.cjs` adds `publisherName` and `win.azureSignOptions` (with an RFC 3161 timestamp) and reads the certificate details from environment variables. `scripts/build_windows.bat` uses it only when `GOMROK_PUBLISHER_NAME` is set, and the Release workflow passes the `GOMROK_*` and `AZURE_*` secrets to it and checks the signature when they are present.
 - The `test_signing` input of the Release workflow now works. The certificate comes from openssl (New-SelfSignedCertificate hung on the build server), the passphrase is passed on the command line (an env-var passphrase made openssl wait at a prompt), and CI does not write the root store. The check step accepts a valid signature or one that only lacks a trusted root, and also fails when `app-update.yml` has no `publisherName`.
 - Version 0.6.9. The Windows app now shows a window when an update check, download or install fails (merged in #87), and the offline sign-in lock survives a restart (#85).
 ## 0.6.8
