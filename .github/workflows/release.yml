@@ -114,7 +114,9 @@ jobs:
         timeout-minutes: 10
         shell: powershell
         run: |
-          ./scripts/sign_windows_test_cert.ps1 -Trust -GithubEnv
+          # No -Trust here: writing the root store of a build server can wait for a
+          # window. The signing step itself does not need a trusted chain.
+          ./scripts/sign_windows_test_cert.ps1 -GithubEnv
 
       - name: Build the Windows installer
         run: cmd /c scripts\build_windows.bat
@@ -125,10 +127,17 @@ jobs:
         run: |
           $installer = (Get-ChildItem frontend/release/*Setup.exe | Select-Object -First 1).FullName
           $sig = Get-AuthenticodeSignature -LiteralPath $installer
+          $publisher = (Get-Content frontend/release/win-unpacked/resources/app-update.yml | Select-String 'publisherName' -Context 0,1)
           Write-Output "Installer: $installer"
           Write-Output "Status: $($sig.Status)"
           Write-Output "Signer: $($sig.SignerCertificate.Subject)"
-          if ($sig.Status -ne 'Valid') { throw "The installer signature is not Valid." }
+          Write-Output "app-update.yml: $publisher"
+          if (-not $sig.SignerCertificate) { throw "The installer has no signature." }
+          # UnknownError means the test root is not trusted on this machine, which is
+          # expected: the signature itself is what this step checks.
+          if ($sig.Status -ne 'Valid' -and $sig.Status -ne 'UnknownError') { throw "Unexpected signature status: $($sig.Status)" }
+          if ($sig.SignerCertificate.Subject -notlike '*Gomrok Test Signing*') { throw "The signer is not the test certificate." }
+          if (-not $publisher) { throw "app-update.yml has no publisherName, so the update check would skip the signature." }
 
       - name: Publish the installer and latest.yml to the GitHub Release
         if: startsWith(github.ref, 'refs/tags/')

@@ -64,14 +64,13 @@ authorityKeyIdentifier = keyid:always
   & $openssl req -x509 -newkey rsa:3072 -sha256 -days 730 -nodes `
     -keyout $keyPath -out $cerPath -config $configPath
   if ($LASTEXITCODE -ne 0) { throw "openssl could not create the certificate (exit $LASTEXITCODE)." }
-  $env:GOMROK_TEST_CERT_PASS = $Password
-  & $openssl pkcs12 -export -out $pfxPath -inkey $keyPath -in $cerPath -passout "env:GOMROK_TEST_CERT_PASS"
+  # A literal password, so openssl never waits at a prompt for one.
+  & $openssl pkcs12 -export -out $pfxPath -inkey $keyPath -in $cerPath -passout "pass:$Password"
   if ($LASTEXITCODE -ne 0) { throw "openssl could not create the PFX (exit $LASTEXITCODE)." }
 } else {
   Write-Output "Using the existing test certificate: $pfxPath"
 }
 
-$certutil = Join-Path $env:SystemRoot "System32\certutil.exe"
 $flags = [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::EphemeralKeySet
 $cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($pfxPath, $Password, $flags)
 $thumbprint = $cert.Thumbprint
