@@ -172,7 +172,15 @@ let updateStage = 'check';
 function updateErrorDetail(err) {
   const text = `${err?.code || ''} ${err?.message || err || ''}`;
   if (/INVALID_SIGNATURE|not signed by the application owner/i.test(text)) return 'امضای فایل به‌روزرسانی معتبر نیست و فایل کنار گذاشته شد.';
-  if (/CHANNEL_FILE_NOT_FOUND|HttpError:\s*404/i.test(text)) return 'فایل فهرست به‌روزرسانی روی سرور پیدا نشد (خطای ۴۰۴).';
+  if (/CHANNEL_FILE_NOT_FOUND/i.test(text)) return 'فایل فهرست به‌روزرسانی روی سرور پیدا نشد (خطای ۴۰۴).';
+  // A download error reads `Cannot download "...exe", status 404`, so the URL
+  // in the text tells the installer apart from the list.
+  if (/status[\s:]+404|HttpError:\s*404/i.test(text)) {
+    return /\.[Ee][Xx][Ee]\b/.test(text)
+      ? 'فایل نصب به‌روزرسانی روی سرور پیدا نشد (خطای ۴۰۴).'
+      : 'فایل فهرست به‌روزرسانی روی سرور پیدا نشد (خطای ۴۰۴).';
+  }
+  if (/status[\s:]+5\d\d/i.test(text)) return 'سرور به‌روزرسانی پاسخ درست نداد.';
   if (/YAMLException|Cannot parse update info/i.test(text)) return 'فایل فهرست به‌روزرسانی خراب است و خوانده نشد.';
   if (/sha512|checksum/i.test(text)) return 'فایل دانلودشده با فهرست سرور یکی نیست.';
   if (isNetworkError(err)) return 'اتصال به سرور به‌روزرسانی برقرار نشد.';
