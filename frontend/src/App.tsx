@@ -502,7 +502,8 @@ export default function App() {
   }
 
   if (!user) {
-    if (modeLoading || (singleUser && mode?.auto_login && !autoError)) return <div className="login-screen"><div className="login-card"><div className="brand-mark big">گ</div><h1>سامانه جامع مدیریت عملیات گمرکی</h1><p>در حال آماده‌سازی پایگاه داده اختصاصی…</p></div></div>;
+    // The single-user edition opens its own database; every other build waits for the server's answer, so the phone must not talk about a local database.
+    if (modeLoading || (singleUser && mode?.auto_login && !autoError)) return <div className="login-screen"><div className="login-card"><div className="brand-mark big">گ</div><h1>سامانه جامع مدیریت عملیات گمرکی</h1><p>{singleUser ? 'در حال آماده‌سازی پایگاه داده اختصاصی…' : 'در حال بررسی اتصال به سرور…'}</p></div></div>;
     return <LoginScreen onSubmit={handleLogin} error={loginError} online={online} mode={mode} autoError={autoError} onRetry={() => setAutoError('')} biometricReady={bioReady} biometricBusy={bioBusy} onBiometric={handleBiometricLogin} />;
   }
 

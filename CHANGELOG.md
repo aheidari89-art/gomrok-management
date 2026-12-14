@@ -1,4 +1,5 @@
 ## 0.6.8
+- The start screen on the phone now says "در حال بررسی اتصال به سرور…" while the app waits for the server's answer. Before, it said "در حال آماده‌سازی پایگاه داده اختصاصی…", which belongs to the single-user Windows edition. That text still shows in the single-user edition.
 - The login screen now opens when the server is off. Before, the app stayed on "preparing" because the `/mode` request had no deadline and `/auth/login` waited minutes before it failed, so offline sign-in never started on the phone. Both requests now stop after 6 and 10 seconds, and the phone falls back to the saved offline sign-in.
 - The phone layout now fits every screen size, in portrait and in landscape. Below 940 px the side menu becomes a narrow icon rail, safe-area padding keeps content away from notches and rounded edges, the page height uses `100dvh`, headings and plate boxes wrap instead of overflowing, and short screens get compact spacing.
 - The phone side menu shows an icon and a small label for every section: dashboard, cases, new trailer, expense, receipt, accounts, accounting, send, receive, sync queue, reports, settings, users, account and diagnostics.
