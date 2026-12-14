@@ -89,9 +89,8 @@ jobs:
   release-desktop:
     name: Build and publish Windows desktop installer
     runs-on: windows-latest
-    # The desktop build is heavy and platform-specific; a failure here must not
-    # block the Android release, but it is required for desktop auto-update.
-    continue-on-error: true
+    # Desktop auto-update needs the installer AND latest.yml on the release, so a
+    # failure here must fail the release instead of leaving a release the app cannot use.
     steps:
       - uses: actions/checkout@v4
 
@@ -108,20 +107,35 @@ jobs:
       - name: Build the Windows installer
         run: cmd /c scripts\build_windows.bat
 
-      - name: Publish the installer to the GitHub Release
+      - name: Publish the installer and latest.yml to the GitHub Release
         if: startsWith(github.ref, 'refs/tags/')
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           INSTALLER=$(ls frontend/release/*Setup.exe 2>/dev/null | head -1)
+          UPDATE_INFO=$(ls frontend/release/latest.yml 2>/dev/null | head -1)
+          BLOCKMAP=$(ls frontend/release/*Setup.exe.blockmap 2>/dev/null | head -1)
           if [ -z "$INSTALLER" ]; then
             echo "No Windows installer was produced."
             exit 1
           fi
+          if [ -z "$UPDATE_INFO" ]; then
+            echo "No latest.yml was produced. Desktop auto-update cannot work without it."
+            exit 1
+          fi
           echo "Publishing: $INSTALLER"
+          echo "Update info: $UPDATE_INFO"
+          ASSETS="$INSTALLER $UPDATE_INFO"
+          [ -n "$BLOCKMAP" ] && ASSETS="$ASSETS $BLOCKMAP"
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" "$INSTALLER" --clobber
+            gh release upload "$GITHUB_REF_NAME" $ASSETS --clobber
           else
-            gh release create "$GITHUB_REF_NAME" "$INSTALLER" --title "$GITHUB_REF_NAME" --generate-notes
+            gh release create "$GITHUB_REF_NAME" $ASSETS --title "$GITHUB_REF_NAME" --generate-notes
+          fi
+          # The app downloads the file named inside latest.yml; it must be on the release.
+          ASSET_NAME=$(sed -n 's/^path: *//p' "$UPDATE_INFO" | head -1)
+          if [ -n "$ASSET_NAME" ] && ! gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name' | grep -qx "$ASSET_NAME"; then
+            echo "latest.yml points to $ASSET_NAME, but that file is not on the release."
+            exit 1
           fi

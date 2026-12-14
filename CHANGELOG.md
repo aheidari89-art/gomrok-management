@@ -1,4 +1,6 @@
 ## 0.6.8
+- Release workflow: the Windows job now uploads `latest.yml` and the `.blockmap` next to the installer, and fails when `latest.yml` is missing or names a file that is not on the release. The job also no longer ignores its own failure. Before, only the `Setup.exe` reached the release, so the desktop app could not find any update.
+- Desktop auto-update no longer turns off the signature check (`verifyUpdateCodeSignature`). The check runs when the installer is signed and `app-update.yml` has a publisher name; the SHA-512 from `latest.yml` is always checked.
 - The offline sign-in counter and its lock now live in `localStorage` (`gm_offline_lock`). Before, they were only in memory, so closing and reopening the app cleared the lock. A successful online or offline sign-in resets the counter.
 - In offline sign-in, the fifth wrong password now shows the lock message "تلاش‌های ناموفق زیاد بود…" at once. Before, the lock message came only on the next attempt.
 - The start screen on the phone now says "در حال بررسی اتصال به سرور…" while the app waits for the server's answer. Before, it said "در حال آماده‌سازی پایگاه داده اختصاصی…", which belongs to the single-user Windows edition. That text still shows in the single-user edition.
