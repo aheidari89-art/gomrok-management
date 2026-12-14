@@ -152,6 +152,30 @@ ipcMain.handle('gomrok:diagnostics', () => {
   };
 });
 
+// Update failures used to go to the console only, so the user never knew about them.
+let updateErrorShown = false;
+
+function isNetworkError(err) {
+  const text = String(err?.message || err || '');
+  return /ERR_INTERNET_DISCONNECTED|ERR_NAME_NOT_RESOLVED|ERR_CONNECTION|ERR_NETWORK|ENOTFOUND|ETIMEDOUT|net::/i.test(text);
+}
+
+function showUpdateError(headline, err) {
+  console.error('autoUpdater error', err && err.stack ? err.stack : err);
+  if (updateErrorShown) return; // one message per run is enough
+  updateErrorShown = true;
+  const detail = String(err?.message || err || '').slice(0, 800);
+  const parent = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
+  dialog.showMessageBox(parent, {
+    type: 'warning',
+    title: 'به‌روزرسانی انجام نشد',
+    message: headline,
+    detail,
+    buttons: ['باشه'],
+    noLink: true,
+  }).catch(() => {});
+}
+
 app.whenReady().then(async () => {
   if (!hasInstanceLock) return;
   try {
@@ -175,7 +199,11 @@ app.whenReady().then(async () => {
           message: `نسخهٔ جدید (${info.version}) آمادهٔ دانلود است. آیا دانلود شود؟`,
           buttons: ['دانلود', 'بعداً'],
           defaultId: 0, cancelId: 1
-        }).then(({ response }) => { if (response === 0) autoUpdater.downloadUpdate(); });
+        }).then(({ response }) => {
+          if (response === 0) {
+            autoUpdater.downloadUpdate().catch((err) => showUpdateError('دانلود به‌روزرسانی کامل نشد. برنامه با نسخهٔ فعلی ادامه می‌دهد.', err));
+          }
+        });
       });
       autoUpdater.on('update-downloaded', () => {
         dialog.showMessageBox(mainWindow, {
@@ -184,10 +212,18 @@ app.whenReady().then(async () => {
           message: 'دانلود کامل شد. برنامه بسته و نصب می‌شود.',
           buttons: ['نصب و راه‌اندازی مجدد', 'بعداً'],
           defaultId: 0, cancelId: 1
-        }).then(({ response }) => { if (response === 0) autoUpdater.quitAndInstall(); });
+        }).then(({ response }) => {
+          if (response !== 0) return;
+          try { autoUpdater.quitAndInstall(); }
+          catch (err) { showUpdateError('نصب به‌روزرسانی شروع نشد. برنامه با نسخهٔ فعلی ادامه می‌دهد.', err); }
+        });
       });
-      autoUpdater.on('error', (err) => { console.error('autoUpdater error', err && err.stack ? err.stack : err); });
-      autoUpdater.checkForUpdates().catch((err) => console.error('autoUpdater check failed', err));
+      autoUpdater.on('error', (err) => showUpdateError('دانلود یا نصب به‌روزرسانی کامل نشد. برنامه با نسخهٔ فعلی ادامه می‌دهد.', err));
+      autoUpdater.checkForUpdates().catch((err) => {
+        // No internet is normal here and the app works offline, so that case stays quiet.
+        if (isNetworkError(err)) { console.error('autoUpdater check failed', err); return; }
+        showUpdateError('بررسی به‌روزرسانی انجام نشد. برنامه با نسخهٔ فعلی ادامه می‌دهد.', err);
+      });
     }
   } catch (error) {
     dialog.showErrorBox('راه‌اندازی سامانه ناموفق بود', String(error?.stack || error));

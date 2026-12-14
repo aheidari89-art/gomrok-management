@@ -1,4 +1,5 @@
 ## 0.6.8
+- When a desktop update cannot be checked, downloaded or started, the user now sees a window "به‌روزرسانی انجام نشد" with the reason and "باشه", instead of a console line only. One such window per run. A check that fails for lack of internet stays quiet, because the app works offline.
 - Release workflow: the Windows job now uploads `latest.yml` and the `.blockmap` next to the installer, and fails when `latest.yml` is missing or names a file that is not on the release. The job also no longer ignores its own failure. Before, only the `Setup.exe` reached the release, so the desktop app could not find any update.
 - Desktop auto-update no longer turns off the signature check (`verifyUpdateCodeSignature`). The check runs when the installer is signed and `app-update.yml` has a publisher name; the SHA-512 from `latest.yml` is always checked.
 - The offline sign-in counter and its lock now live in `localStorage` (`gm_offline_lock`). Before, they were only in memory, so closing and reopening the app cleared the lock. A successful online or offline sign-in resets the counter.
