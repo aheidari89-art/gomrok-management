@@ -206,6 +206,29 @@ function showUpdateError(stage, err) {
   }).catch(() => {});
 }
 
+// A silent update leaves no visible result, so the version to install is written
+// before the installer starts and reported once on the next start.
+const updateMarkerPath = () => path.join(app.getPath('userData'), 'update-installed.json');
+
+function rememberPendingUpdate(version) {
+  try { fs.writeFileSync(updateMarkerPath(), JSON.stringify({ version })); } catch { /* a missing message is not worth failing the update */ }
+}
+
+function showFinishedUpdate() {
+  let pending;
+  try { pending = JSON.parse(fs.readFileSync(updateMarkerPath(), 'utf8')); } catch { return; }
+  try { fs.unlinkSync(updateMarkerPath()); } catch { /* ignore */ }
+  // A failed install leaves the file behind; the version check keeps the message honest.
+  if (!pending || pending.version !== app.getVersion()) return;
+  dialog.showMessageBox(mainWindow, {
+    type: 'info',
+    title: 'به‌روزرسانی نصب شد',
+    message: `برنامه به نسخهٔ ${pending.version} به‌روزرسانی شد.`,
+    buttons: ['باشه'],
+    noLink: true,
+  }).catch(() => {});
+}
+
 app.whenReady().then(async () => {
   if (!hasInstanceLock) return;
   try {
@@ -218,6 +241,7 @@ app.whenReady().then(async () => {
     }
     createWindow();
     if (app.isPackaged) {
+      showFinishedUpdate();
       autoUpdater.autoDownload = false;
       autoUpdater.autoInstallOnAppQuit = true;
       // Signature check stays on (the electron-updater default). A downloaded update
@@ -236,7 +260,7 @@ app.whenReady().then(async () => {
           }
         });
       });
-      autoUpdater.on('update-downloaded', () => {
+      autoUpdater.on('update-downloaded', (info) => {
         dialog.showMessageBox(mainWindow, {
           type: 'info',
           title: 'به‌روزرسانی آمادهٔ نصب',
@@ -248,6 +272,7 @@ app.whenReady().then(async () => {
           // isSilent runs the NSIS installer with /S, so the user does not see the
           // installer pages; isForceRunAfter opens the app again after the update.
           updateStage = 'install';
+          rememberPendingUpdate(info.version);
           try { autoUpdater.quitAndInstall(true, true); }
           catch (err) { showUpdateError('install', err); }
         });
