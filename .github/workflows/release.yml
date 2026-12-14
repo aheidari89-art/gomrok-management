@@ -143,11 +143,15 @@ jobs:
           fi
 
       - name: Check the real installer signature
-        if: ${{ !inputs.test_signing && secrets.GOMROK_PUBLISHER_NAME != '' }}
+        if: ${{ !inputs.test_signing }}
         shell: powershell
         env:
           PUBLISHER: ${{ secrets.GOMROK_PUBLISHER_NAME }}
         run: |
+          if (-not $env:PUBLISHER) {
+            Write-Output "No GOMROK_PUBLISHER_NAME secret. Skipping the signature check."
+            return
+          }
           $installer = (Get-ChildItem frontend/release/*Setup.exe | Select-Object -First 1).FullName
           $sig = Get-AuthenticodeSignature -LiteralPath $installer
           $publisher = (Get-Content frontend/release/win-unpacked/resources/app-update.yml | Select-String 'publisherName' -Context 0,1)
