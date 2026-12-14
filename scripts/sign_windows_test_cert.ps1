@@ -9,7 +9,9 @@
 #             Authorities" store of the current user, because Windows reports a
 #             signature as Valid only when the chain is trusted. The update
 #             signature check needs that.
-#   -Remove   deletes the test certificate from the current user's stores.
+#   To delete the test certificate later, open certmgr.msc and remove
+#   "Gomrok Test Signing" from Personal and from Trusted Root Certification
+#   Authorities. Windows does not let a script delete a root certificate.
 #
 # A self-signed certificate is for internal testing only. Public downloads need
 # a certificate from a real certificate authority.
@@ -18,24 +20,10 @@ param(
   [string]$Subject = "CN=Gomrok Test Signing",
   [string]$Password = "gomrok-test-cert",
   [switch]$Trust,
-  [switch]$Remove,
   [switch]$GithubEnv
 )
 
 $ErrorActionPreference = "Stop"
-
-function Get-TestCerts {
-  @(Get-ChildItem Cert:\CurrentUser\My, Cert:\CurrentUser\Root -ErrorAction SilentlyContinue |
-    Where-Object { $_.Subject -eq $Subject })
-}
-
-if ($Remove) {
-  $found = Get-TestCerts
-  if (-not $found) { Write-Output "No test certificate found for $Subject."; exit 0 }
-  foreach ($c in $found) { Remove-Item -LiteralPath $c.PSPath -Force }
-  Write-Output "Removed $($found.Count) test certificate(s) from the current user's stores."
-  exit 0
-}
 
 if (-not (Test-Path $OutDir)) { New-Item -ItemType Directory -Path $OutDir | Out-Null }
 
@@ -65,11 +53,15 @@ Export-Certificate -Cert $cert -FilePath $cerPath | Out-Null
 $inRoot = Get-ChildItem Cert:\CurrentUser\Root -ErrorAction SilentlyContinue |
   Where-Object { $_.Thumbprint -eq $cert.Thumbprint }
 if ($Trust -and -not $inRoot) {
-  Import-Certificate -FilePath $cerPath -CertStoreLocation Cert:\CurrentUser\Root | Out-Null
+  # certutil runs without a window. Import-Certificate can wait for a confirmation
+  # box, which never gets an answer on a build server and hangs the job.
+  $certutil = Join-Path $env:SystemRoot "System32\certutil.exe"
+  & $certutil -addstore -f -user Root $cerPath | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "certutil could not add the certificate to Root (exit $LASTEXITCODE)." }
   Write-Output "Added the test certificate to Trusted Root (current user)."
   $inRoot = $true
 }
-if (-not $Trust) {
+if (-not $inRoot) {
   Write-Output "Not trusted yet. Windows treats the signature as unverified until the certificate is in Trusted Root (-Trust)."
 }
 
