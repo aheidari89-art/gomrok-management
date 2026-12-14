@@ -39,6 +39,10 @@ JWT_SECRET_KEY=ci-only-secret-key-for-the-deployment-check-0123456789
 BACKUP_ENCRYPTION_KEY=ci-only-backup-key
 CORS_ORIGINS=https://localhost
 RATE_LIMIT_PER_MINUTE=$LIMIT
+# Publish nginx on a free port of 127.0.0.1, so a program that already uses 80 or 443
+# cannot fail the check with "address already in use".
+WEB_HTTP_BIND=127.0.0.1:
+WEB_HTTPS_BIND=127.0.0.1:
 EOF
 
 # 2. nginx needs a certificate. Do not touch real certificates on a server.
@@ -50,19 +54,35 @@ if [[ ! -f "$CERT_DIR/fullchain.pem" || ! -f "$CERT_DIR/privkey.pem" ]]; then
 fi
 
 echo "starting the deployment"
-"${COMPOSE[@]}" up -d --build db api web
+if ! "${COMPOSE[@]}" up -d --build db api web; then
+  echo "FAIL: docker compose could not start db, api and web. See the log above."
+  "${COMPOSE[@]}" ps || true
+  "${COMPOSE[@]}" logs --tail 40 web || true
+  exit 1
+fi
+
+HTTPS_ADDRESS="$("${COMPOSE[@]}" port web 443 2>/dev/null | head -n 1)"
+HTTPS_PORT="${HTTPS_ADDRESS##*:}"
+if [[ -z "$HTTPS_PORT" ]]; then
+  echo "FAIL: nginx has no published HTTPS port."
+  "${COMPOSE[@]}" ps || true
+  exit 1
+fi
+HTTPS_URL="https://127.0.0.1:$HTTPS_PORT"
+echo "nginx is published on $HTTPS_URL"
 
 echo "waiting for the API through nginx"
 ready=0
 for _ in $(seq 1 90); do
-  if curl -ksf -o /dev/null --max-time 3 https://localhost/api/health; then
+  if curl -ksf -o /dev/null --max-time 3 "$HTTPS_URL/api/health"; then
     ready=1
     break
   fi
   sleep 2
 done
 if [[ "$ready" != "1" ]]; then
-  echo "FAIL: the API did not answer through nginx."
+  echo "FAIL: the API did not answer through nginx on $HTTPS_URL."
+  "${COMPOSE[@]}" ps || true
   "${COMPOSE[@]}" logs --tail 80 api web || true
   exit 1
 fi
@@ -99,12 +119,12 @@ echo "$second"
 
 expected_first="$(printf '200\n200\n429')"
 if [[ "$first" != "$expected_first" ]]; then
-  echo "FAIL: client A must get 200, 200, then 429 even with a forged header."
+  echo "FAIL: client A must get 200, 200, then 429 even with a forged header. It got: $first"
   "${COMPOSE[@]}" logs --tail 40 api || true
   exit 1
 fi
 if [[ "$second" != "200" ]]; then
-  echo "FAIL: client B must keep its own bucket and get 200."
+  echo "FAIL: client B must keep its own bucket and get 200. It got: $second"
   "${COMPOSE[@]}" logs --tail 40 api || true
   exit 1
 fi
