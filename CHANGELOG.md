@@ -1,3 +1,7 @@
+## 0.6.15
+- The dashboard shows a "هشدار پرونده‌های معطل" panel when a case stays open, in progress or ready for accounting for 7 days or more from its entry date. The panel lists the case number, plate, driver, cargo owner, entry date, status and waiting time in days, sorted by the longest wait. It is hidden when there is no stalled case.
+- Version 0.6.15.
+
 ## 0.6.14
 - The reports page has a new "سود صاحب بار" table. For each cargo owner it shows the number of cases, total expenses, total receipts and profit (receipts minus expenses), sorted from the highest profit. A negative profit is shown in red. The date filters apply to the case entry date.
 - New API route `GET /api/reports/owner-profit` with optional `from_date` and `to_date`.
