@@ -1,3 +1,7 @@
+## 0.6.18
+- Every Jalali date field now has a calendar button that opens a Persian month calendar. You can move between months and years, pick a day, or press «امروز». Typing the date by hand still works. The calendar is on the case, expense, receipt, bank account, bank statement and report filter date fields.
+- Version 0.6.18.
+
 ## 0.6.17
 - The owner profit report labels its total as «جمع سود», shows the minus sign next to negative amounts and wraps long owner names so all five columns fit the minimum window width.
 - Version 0.6.17.
