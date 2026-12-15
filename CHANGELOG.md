@@ -1,3 +1,7 @@
+## 0.6.16
+- The printed case summary keeps dates, types and amounts on one line in the expense table, prints the plate in the right order, repeats the table header on each page and keeps table rows, totals and signatures together.
+- Version 0.6.16.
+
 ## 0.6.15
 - The dashboard shows a "هشدار پرونده‌های معطل" panel when a case stays open, in progress or ready for accounting for 7 days or more from its entry date. The panel lists the case number, plate, driver, cargo owner, entry date, status and waiting time in days, sorted by the longest wait. It is hidden when there is no stalled case.
 - Version 0.6.15.
