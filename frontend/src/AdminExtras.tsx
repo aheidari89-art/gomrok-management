@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { api, getRefreshToken, serverReachable, type AppMode } from './services/api';
 import { biometricAvailable, biometricEnrolled, biometricSupported, disableBiometric, enrollBiometric } from './services/biometric';
 import { fileStamp, formatJalaliDateTime } from './services/date';
+import { formatNumber } from './services/number';
 import type { User } from './types';
 
 /** Menu sections the admin can show or hide, globally and per user. */
@@ -43,7 +44,7 @@ export function UserModulesEditor({ value, onSave }: { value: string[] | null; o
   const [all, setAll] = useState(value === null);
   const [picked, setPicked] = useState<string[]>(value || MODULES.map(m => m.key));
   return <div>
-    <button className="small-button" type="button" onClick={() => setOpen(!open)}>{value === null ? 'همه بخش‌ها' : `${value.length} بخش`} ▾</button>
+    <button className="small-button" type="button" onClick={() => setOpen(!open)}>{value === null ? 'همه بخش‌ها' : `${formatNumber(value.length)} بخش`} ▾</button>
     {open && <div className="module-card" style={{ marginTop: 6, whiteSpace: 'normal', minWidth: 220 }}>
       <label className="check"><input type="checkbox" checked={all} onChange={e => setAll(e.target.checked)} /> همه بخش‌های مجاز نقش</label>
       {!all && MODULES.map(m => <label key={m.key} className="check"><input type="checkbox" checked={picked.includes(m.key)} onChange={e => setPicked(p => e.target.checked ? [...p, m.key] : p.filter(x => x !== m.key))} /> {m.label}</label>)}
@@ -164,8 +165,8 @@ export function AuditLogPanel() {
       <label className="field" style={{ maxWidth: 200 }}><span>نگهداری در دیتابیس (روز)</span><input type="number" min={30} max={3650} value={days} onChange={e => setDays(Number(e.target.value))} /></label>
       <button className="secondary" onClick={saveRetention}>ذخیره سیاست</button>
     </div>
-    {status && <p className="muted">سیاست نگهداری: {status.retention_days} روز · کل رکوردها: {status.total} · قدیمی‌تر از سیاست: {status.older_than_policy}. حذف خودکار انجام نمی‌شود؛ برای نگهداری بلندمدت خروجی بگیرید.</p>}
-    <div className="table-wrap" role="region" aria-label="جدول گزارش ورودها و تغییرات" tabIndex={0} style={{ maxHeight: 420 }}><table><thead><tr><th>تاریخ و ساعت</th><th>کاربر</th><th>رویداد</th><th>بخش</th><th>جزئیات</th></tr></thead><tbody>
+    {status && <p className="muted">سیاست نگهداری: {formatNumber(status.retention_days)} روز · کل رکوردها: {formatNumber(status.total)} · قدیمی‌تر از سیاست: {formatNumber(status.older_than_policy)}. حذف خودکار انجام نمی‌شود؛ برای نگهداری بلندمدت خروجی بگیرید.</p>}
+    <div className="table-wrap" role="region" aria-label="جدول گزارش ورودها و تغییرات" tabIndex={0} style={{ maxHeight: 420 }}><table className="audit-table"><thead><tr><th>تاریخ و ساعت</th><th>کاربر</th><th>رویداد</th><th>بخش</th><th>جزئیات</th></tr></thead><tbody>
       {rows.map(r => <tr key={r.id}><td>{formatJalaliDateTime(r.created_at)}</td><td>{r.full_name || r.username || '—'}</td><td>{ACTIONS[r.action] || r.action}</td><td>{r.entity_type}</td><td className="mono" title={r.new_value || ''}>{(r.new_value || '').slice(0, 70)}</td></tr>)}
     </tbody></table></div></div>;
 }

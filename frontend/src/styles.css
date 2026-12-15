@@ -213,3 +213,17 @@ input::placeholder,textarea::placeholder{color:#a1a1a6}
 .jalali-day.selected{background:var(--ap-accent);color:#fff;font-weight:700}
 .jalali-foot{display:flex;gap:6px;margin-top:8px;padding-top:8px;border-top:1px solid var(--ap-line)}
 .panel:has(.jalali-pop){position:relative;z-index:20}
+
+/* 0.6.19: compact tables at narrow window widths, readable bank page, normal radio/checkbox size in fields */
+.field input[type="radio"],.field input[type="checkbox"]{width:auto;min-height:0;height:auto;padding:0;margin:0;accent-color:var(--ap-accent)}
+.plate-kind .check{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.settings-grid .form-grid{grid-template-columns:1fr}
+.audit-table td:last-child{white-space:normal;overflow-wrap:anywhere;max-width:260px;font-size:9px;line-height:1.6}
+.bank-lines-table td:nth-child(2),.bank-lines-table td:nth-child(3),.bank-lines-table th:nth-child(2),.bank-lines-table th:nth-child(3){white-space:normal;overflow-wrap:anywhere;min-width:110px}
+.stalled-table td:nth-child(3),.stalled-table td:nth-child(4),.recent-table td:nth-child(3),.debtors-table td:nth-child(3),.cases-table td:nth-child(3),.cases-table td:nth-child(4){white-space:normal;overflow-wrap:anywhere;line-height:1.55}
+@media(max-width:1300px){th,td{padding:9px 7px}table{font-size:10px}.plate-box{font-size:10px}}
+@media(max-width:1150px){.cases-table th:nth-child(3),.cases-table td:nth-child(3){display:none}}
+.settings-grid{align-items:start}
+@media(max-width:1300px){th,td{padding:9px 6px}}
+@media(max-width:1150px){th,td{padding:8px 4px}.cases-table th:last-child,.cases-table td:last-child{padding-left:6px}}
+td > .small-button + .small-button{margin-right:6px}
