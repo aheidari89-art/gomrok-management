@@ -1,3 +1,8 @@
+## 0.6.14
+- The reports page has a new "سود صاحب بار" table. For each cargo owner it shows the number of cases, total expenses, total receipts and profit (receipts minus expenses), sorted from the highest profit. A negative profit is shown in red. The date filters apply to the case entry date.
+- New API route `GET /api/reports/owner-profit` with optional `from_date` and `to_date`.
+- Version 0.6.14.
+
 ## 0.6.13
 - Each case now shows its remaining balance (expenses minus receipts) in the case list and on the dashboard. The dashboard has a new "پرونده‌های بدهکار" panel that lists the cases with an unpaid balance, the count and the total debt. After a receipt is added, edited or deleted, the balance refreshes.
 - Case details has a "چاپ خلاصه پرونده" button. It opens the Windows print dialog with a one-page A4 sheet: case fields, expense rows, totals, receipts, balance and the list of documents.
