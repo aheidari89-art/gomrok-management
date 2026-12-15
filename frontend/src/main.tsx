@@ -13,6 +13,9 @@ if (sentryDsn) {
 
 installErrorCapture();
 
+// The Windows desktop build uses softer, translucent surfaces. Web and Android keep the plain theme.
+if ((window as unknown as { gomrokDesktop?: unknown }).gomrokDesktop) document.documentElement.classList.add('desktop-ui');
+
 // Service workers only work over http(s); the Electron build loads file:// and must skip it.
 if ('serviceWorker' in navigator && /^https?:$/.test(window.location.protocol))
   window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(console.error));
