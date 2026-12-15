@@ -1,3 +1,10 @@
+## 0.6.19
+- Tables on the dashboard, cases list, bank statement and audit log fit the minimum window width without clipped columns. The bank account form and the bank statement table now use the full width, and edit/delete buttons in tables have a gap.
+- The plate type radio buttons in the case form show at normal size.
+- Negative balances in the case list, dashboard and printed case summary keep the minus sign next to the digits.
+- Page counters use Persian digits like the rest of the app.
+- Version 0.6.19.
+
 ## 0.6.18
 - Every Jalali date field now has a calendar button that opens a Persian month calendar. You can move between months and years, pick a day, or press «امروز». Typing the date by hand still works. The calendar is on the case, expense, receipt, bank account, bank statement and report filter date fields.
 - Version 0.6.18.
