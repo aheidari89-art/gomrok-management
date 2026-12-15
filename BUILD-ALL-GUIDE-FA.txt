@@ -1,4 +1,4 @@
-راهنمای ساخت خودکار ویندوز و اندروید - Gomrok Management 0.6.16
+راهنمای ساخت خودکار ویندوز و اندروید - Gomrok Management 0.6.17
 
 1) همه فایل ZIP را در یک مسیر ساده و فقط انگلیسی مثل C:\GomrokManagement استخراج کنید.
    مسیرهایی که حرف فارسی یا غیرانگلیسی دارند (مثل Desktop\سیستانی\...) باعث خطای ساخت اندروید می‌شوند؛ اسکریپت در این حالت متوقف می‌شود و راهکار را نشان می‌دهد.
@@ -50,7 +50,7 @@
    - GOMROK_KEY_PASSWORD: رمز کلید (پیش‌فرض برابر رمز فایل کلید)
    - VITE_API_BASE_URL: نشانی API سرور
    فایل کلید و رمزها را گم نکنید؛ برای به‌روزرسانی همان برنامه به همان کلید نیاز دارید.
-   نسخهٔ APK از frontend\package.json خوانده می‌شود. با نسخهٔ 0.6.16 نتیجه چنین است: versionName=0.6.16 و versionCode=616. برای نسخهٔ تازه scripts\bump_version.bat را اجرا کنید (یا bash scripts/bump_version.sh). این اسکریپت نسخه را در package.json و package-lock.json با هم جلو می‌برد و versionCode را چاپ می‌کند. نسخه را دستی در build.gradle نگذارید؛ CI آن را رد می‌کند.
+   نسخهٔ APK از frontend\package.json خوانده می‌شود. با نسخهٔ 0.6.17 نتیجه چنین است: versionName=0.6.17 و versionCode=617. برای نسخهٔ تازه scripts\bump_version.bat را اجرا کنید (یا bash scripts/bump_version.sh). این اسکریپت نسخه را در package.json و package-lock.json با هم جلو می‌برد و versionCode را چاپ می‌کند. نسخه را دستی در build.gradle نگذارید؛ CI آن را رد می‌کند.
    راهنمای کامل secretها و تبدیل کلید به base64 در docs\release-signing.md است.
    در GitHub Actions کار اختیاری «Android release APK (optional)» همین کار را انجام می‌دهد. برای فعال شدن آن این secretها را در مخزن بگذارید: ANDROID_KEYSTORE_BASE64 (فایل کلید به base64)، ANDROID_KEYSTORE_PASSWORD، ANDROID_KEY_ALIAS و ANDROID_KEY_PASSWORD. بدون این secretها کار فقط پیام می‌دهد و رد می‌شود.
 

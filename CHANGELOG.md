@@ -1,3 +1,7 @@
+## 0.6.17
+- The owner profit report labels its total as «جمع سود», shows the minus sign next to negative amounts and wraps long owner names so all five columns fit the minimum window width.
+- Version 0.6.17.
+
 ## 0.6.16
 - The printed case summary keeps dates, types and amounts on one line in the expense table, prints the plate in the right order, repeats the table header on each page and keeps table rows, totals and signatures together.
 - Version 0.6.16.
