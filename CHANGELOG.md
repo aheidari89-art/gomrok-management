@@ -1,3 +1,8 @@
+## 0.6.13
+- Each case now shows its remaining balance (expenses minus receipts) in the case list and on the dashboard. The dashboard has a new "پرونده‌های بدهکار" panel that lists the cases with an unpaid balance, the count and the total debt. After a receipt is added, edited or deleted, the balance refreshes.
+- Case details has a "چاپ خلاصه پرونده" button. It opens the Windows print dialog with a one-page A4 sheet: case fields, expense rows, totals, receipts, balance and the list of documents.
+- Version 0.6.13.
+
 ## 0.6.12
 - The app has an Apple-like look: a frosted light sidebar and top bar, a silver background, blue accent colour, capsule primary buttons, rounded inputs, pill status badges and soft rounded cards. Only `frontend/src/styles.css` changed; the logic and layout are the same on Windows, web and Android. On the Windows desktop build the scrollbars are thin and rounded too.
 - Version 0.6.12.
