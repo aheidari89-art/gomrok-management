@@ -1,3 +1,8 @@
+## 0.6.20
+- Document file names in the printed case summary and in the case documents list keep their direction, so the file extension stays at the end of the name.
+- Long unbroken values in the printed case fields wrap inside their column.
+- Version 0.6.20.
+
 ## 0.6.19
 - Tables on the dashboard, cases list, bank statement and audit log fit the minimum window width without clipped columns. The bank account form and the bank statement table now use the full width, and edit/delete buttons in tables have a gap.
 - The plate type radio buttons in the case form show at normal size.
