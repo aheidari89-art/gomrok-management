@@ -19,7 +19,7 @@
   },
   "dependencies": {
     "@capacitor/android": "^6.2.0",
-    "@capacitor/core": "^6.2.0",
+    "@capacitor/core": "^9.2.0",
     "@sentry/react": "^8.0.0",
     "electron-updater": "^6.8.11",
     "idb": "8.0.2",
