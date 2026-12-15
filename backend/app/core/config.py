@@ -4,7 +4,7 @@ from pydantic import Field
 
 class Settings(BaseSettings):
     app_name: str = "Gomrok Management System"
-    app_version: str = "0.6.11"
+    app_version: str = "0.6.12"
     app_time_zone: str = "Asia/Tehran"
     environment: str = "development"
     database_url: str = "postgresql+psycopg://gomrok:change-me@localhost:5432/gomrok"
