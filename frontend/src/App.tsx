@@ -27,6 +27,7 @@ import { receiptTypeNames, type ReceiptPayload } from './receipts/receiptPayload
 import { optionalNumber, optionalText } from './services/form';
 
 const money = (value: number) => formatMoney(value);
+const caseBalance = (c: TruckCase) => c.balance_rial ?? ((c.total_expenses_rial || (c.expenses || []).reduce((s, e) => s + e.amount_rial, 0)) - (c.total_receipts_rial || 0));
 const isAllowedDocument = (file: File) => { const ext = file.name.toLowerCase().split('.').pop(); return ['jpg','jpeg','png','pdf'].includes(ext || '') && ['image/jpeg','image/png','application/pdf',''].includes(file.type); };
 const dateText = (value?: string) => formatJalaliDateTime(value);
 const roles: Record<string,string> = { ADMIN: 'مدیر سیستم', OPERATIONS_MANAGER: 'مدیر عملیات', RECORDER: 'ثبت‌کننده', ACCOUNTING: 'حسابداری' };
@@ -116,8 +117,11 @@ export default function App() {
       const caseExpenses = exps.filter((e: any) => e.truck_case_id === c.id && !e.is_deleted);
       const fixedTotal = caseExpenses.filter((e: any) => e.expense_type === 'FIXED').reduce((sum: number, e: any) => sum + e.amount_rial, 0);
       const variableTotal = caseExpenses.filter((e: any) => e.expense_type === 'VARIABLE').reduce((sum: number, e: any) => sum + e.amount_rial, 0);
+      const totalExpenses = fixedTotal + variableTotal;
+      const totalReceipts = Number(c.total_receipts_rial || 0);
       return { ...c, expenses: caseExpenses, expense_count: caseExpenses.length, fixed_total_rial: fixedTotal,
-        variable_total_rial: variableTotal, total_expenses_rial: fixedTotal + variableTotal };
+        variable_total_rial: variableTotal, total_expenses_rial: totalExpenses,
+        total_receipts_rial: totalReceipts, balance_rial: totalExpenses - totalReceipts };
     }).sort((a: any,b: any) => b.entry_at.localeCompare(a.entry_at)));
     setDrivers(ds); setOwners(os); setCategories(cats); setQueue(q.filter((item: QueueItem) => item.owner_user_id === user?.id || !item.owner_user_id)); setPending(p);
   }, [user?.id, user?.role, singleUser]);
@@ -544,7 +548,7 @@ export default function App() {
       {view==='cases' && <CasesPage cases={filteredCases} query={query} setQuery={setQuery} selected={selectedCase} onSelect={(c: TruckCase)=>setSelected(c.id)} onTransition={transitionCase} user={user} singleUser={singleUser} onDeleteCase={deleteCaseNow} onUpload={uploadCaseDocument} onEditCase={editCase} onEditExpense={editExpense} onDeleteExpense={deleteExpense} attachments={attachments} />}
       {view==='new-case' && user.role !== 'ACCOUNTING' && <NewCasePage onSubmit={createCase} drivers={drivers} owners={owners} singleUser={singleUser} />}
       {view==='expense' && user.role !== 'ACCOUNTING' && <ExpensePage cases={cases} categories={categories} onSubmit={createExpense} singleUser={singleUser} />}
-      {view==='receipt' && user.role !== 'ACCOUNTING' && <ReceiptPage cases={cases} onNotice={setNotice} />}
+      {view==='receipt' && user.role !== 'ACCOUNTING' && <ReceiptPage cases={cases} onNotice={setNotice} onChanged={async()=>{ if (!singleUser) await refreshLocalCache(); await loadLocal(); }} />}
       {view==='banks' && isManager && <BanksPage onNotice={setNotice} />}
       {view==='accounting' && <AccountingInbox cases={cases} onExport={exportCases} user={user} singleUser={singleUser} onChanged={async()=>{ if (!singleUser) await refreshLocalCache(); await loadLocal(); }} />}
       {view==='transfer' && <section className="content"><PageTitle title="ارسال اطلاعات روزانه" subtitle="پرونده‌های جدید و ارسال‌نشده همراه تصاویر و اسناد در یک بسته انتقال قرار می‌گیرند."/><div className="panel"><h2>ساخت بسته انتقال برای رایانه</h2><p className="muted">اطلاعات در یک فایل رمزگذاری‌شده با AES-GCM آماده می‌شود. فایل را با اینترنت یا به‌صورت آفلاین به رایانه منتقل کنید. رمز را جداگانه و از مسیر امن به کاربر رایانه بدهید.</p><label className="field"><span>رمز مشترک بسته (حداقل ۱۲ نویسه)</span><input type="password" value={transferPassphrase} onChange={e=>setTransferPassphrase(e.target.value)} autoComplete="new-password" /></label><button className="primary" disabled={busy} onClick={sendDevicePackage}>{busy?'در حال آماده‌سازی…':'ساخت فایل و ارسال اطلاعات'}</button><div className="warning">فقط پرونده‌های جدیدِ ارسال‌نشده به همراه راننده، صاحب بار، هزینه‌ها و اسناد وابسته بسته‌بندی می‌شوند. فایل اصلی روی گوشی حذف نمی‌شود.</div></div></section>}
@@ -605,10 +609,15 @@ function NavButton({ active, onClick, icon, short, children }: any) {
 function PageTitle({ title, subtitle, action }: any) { return <div className="page-title"><div><h1>{title}</h1>{subtitle && <p>{subtitle}</p>}</div>{action}</div>; }
 function Dashboard({ cases, totals, pending, onGo, canCreate, singleUser }: any) {
   const recent = cases.slice(0,6);
+  const debtors = cases.filter((c: TruckCase) => caseBalance(c) > 0).sort((a: TruckCase, b: TruckCase) => caseBalance(b) - caseBalance(a));
+  const totalDebt = debtors.reduce((sum: number, c: TruckCase) => sum + caseBalance(c), 0);
   return <section className="content"><PageTitle title="داشبورد عملیاتی" subtitle="نمای کلی وضعیت ورود و ترخیص کشنده‌ها" action={canCreate ? <button className="primary" onClick={()=>onGo('new-case')}>＋ ثبت تریلی جدید</button> : null} />
     <div className="stats-grid"><Stat title="پرونده‌های امروز" value={totals.today} icon="▤"/><Stat title="در حال ترخیص" value={totals.active} icon="◷"/><Stat title="آماده حسابداری" value={totals.ready} icon="✓"/><Stat title="ارسال‌شده" value={totals.exported} icon="⇧"/></div>
     <div className="panel"><div className="panel-head"><div><h2>آخرین پرونده‌ها</h2><p>آخرین عملیات ثبت‌شده روی این دستگاه</p></div><button className="text-button" onClick={()=>onGo('cases')}>مشاهده همه</button></div>
-      {recent.length ? <div className="table-wrap"><table><thead><tr><th>شماره پرونده</th><th>پلاک کشنده</th><th>راننده</th><th>تاریخ ورود</th><th>وضعیت</th><th>جمع هزینه‌ها</th></tr></thead><tbody>{recent.map((c: TruckCase)=><tr key={c.id}><td className="mono">{c.case_number}</td><td><PlateView value={c.tractor_plate} /></td><td>{c.driver?.full_name || '—'}</td><td>{dateText(c.entry_at)}</td><td><Status status={c.status}/></td><td>{money(c.total_expenses_rial || (c.expenses||[]).reduce((s,e)=>s+e.amount_rial,0))}</td></tr>)}</tbody></table></div> : <EmptyState title="هنوز پرونده‌ای ثبت نشده است" text="با ثبت اولین کشنده، اطلاعات عملیاتی اینجا نمایش داده می‌شود."/>}
+      {recent.length ? <div className="table-wrap"><table><thead><tr><th>شماره پرونده</th><th>پلاک کشنده</th><th>راننده</th><th>تاریخ ورود</th><th>وضعیت</th><th>جمع هزینه‌ها</th><th>مانده</th></tr></thead><tbody>{recent.map((c: TruckCase)=><tr key={c.id}><td className="mono">{c.case_number}</td><td><PlateView value={c.tractor_plate} /></td><td>{c.driver?.full_name || '—'}</td><td>{dateText(c.entry_at)}</td><td><Status status={c.status}/></td><td>{money(c.total_expenses_rial || (c.expenses||[]).reduce((s,e)=>s+e.amount_rial,0))}</td><td className={caseBalance(c) > 0 ? 'amount-due' : undefined}>{money(caseBalance(c))}</td></tr>)}</tbody></table></div> : <EmptyState title="هنوز پرونده‌ای ثبت نشده است" text="با ثبت اولین کشنده، اطلاعات عملیاتی اینجا نمایش داده می‌شود."/>}
+    </div>
+    <div className="panel"><div className="panel-head"><div><h2>پرونده‌های بدهکار</h2><p>پرونده‌هایی که واریزی آن‌ها کمتر از جمع هزینه‌هاست</p></div><span>{formatNumber(debtors.length)} پرونده · <b className="amount-due">{money(totalDebt)}</b></span></div>
+      {debtors.length ? <div className="table-wrap"><table><thead><tr><th>شماره پرونده</th><th>پلاک کشنده</th><th>صاحب بار</th><th>جمع هزینه‌ها</th><th>واریزی</th><th>مانده</th></tr></thead><tbody>{debtors.map((c: TruckCase)=><tr key={c.id}><td className="mono">{c.case_number}</td><td><PlateView value={c.tractor_plate} /></td><td>{c.cargo_owner?.name || '—'}</td><td>{money(c.total_expenses_rial || (c.expenses||[]).reduce((s,e)=>s+e.amount_rial,0))}</td><td>{money(c.total_receipts_rial || 0)}</td><td className="amount-due">{money(caseBalance(c))}</td></tr>)}</tbody></table></div> : <EmptyState title="پرونده بدهکاری وجود ندارد" text="مانده همه پرونده‌ها صفر یا منفی است."/>}
     </div><div className="bottom-grid">{singleUser ? <div className="panel compact"><h3>آماده ارسال به حسابداری</h3><div className="sync-count">{totals.ready}<small>تریلی</small></div><button className="secondary" onClick={()=>onGo('accounting')}>ساخت بسته حسابداری</button></div> : <div className="panel compact"><h3>وضعیت همگام‌سازی</h3><div className="sync-count">{pending}<small>عملیات در صف</small></div><p className="muted">عملیات آفلاین تا دریافت تأیید سرور، همگام‌شده محسوب نمی‌شوند.</p></div>}{canCreate && <div className="panel compact"><h3>میانبرهای عملیات</h3><div className="shortcuts"><button onClick={()=>onGo('new-case')}>ثبت کشنده</button><button onClick={()=>onGo('expense')}>ثبت هزینه</button><button onClick={()=>onGo('accounting')}>تحویل حسابداری</button></div></div>}{!canCreate && <div className="panel compact"><h3>دسترسی حسابداری</h3><p className="muted">برای دریافت بسته‌ها و ثبت تأیید دریافت، وارد بخش تحویل به حسابداری شوید.</p><button className="secondary" onClick={()=>onGo('accounting')}>مشاهده بسته‌ها</button></div>}</div>
   </section>;
 }
@@ -619,9 +628,70 @@ function EmptyState({ title, text }: any) { return <div className="empty"><div>�
 function CasesPage({ cases, query, setQuery, selected, onSelect, onTransition, user, onUpload, onEditCase, onEditExpense, onDeleteExpense, singleUser, onDeleteCase, attachments }: any) {
   return <section className="content"><PageTitle title="پرونده‌های تریلی" subtitle="جستجو و مشاهده پرونده‌های ورود کشنده" />
     <div className="panel"><div className="filters"><input className="search" value={query} onChange={e=>setQuery(e.target.value)} placeholder="جستجو بر اساس پلاک، شماره پرونده، راننده یا صاحب بار…"/><span className="muted">{cases.length} پرونده</span></div>
-    {cases.length ? <div className="table-wrap"><table><thead><tr><th>شماره پرونده</th><th>پلاک کشنده</th><th>راننده</th><th>صاحب بار</th><th>تاریخ ورود</th><th>وضعیت</th><th>جمع کل</th><th></th></tr></thead><tbody>{cases.map((c: TruckCase)=><tr key={c.id} className={selected?.id===c.id?'selected-row':''}><td className="mono">{c.case_number}</td><td><PlateView value={c.tractor_plate} /></td><td>{c.driver?.full_name || '—'}</td><td>{c.cargo_owner?.name || '—'}</td><td>{dateText(c.entry_at)}</td><td><Status status={c.status}/></td><td>{money(c.total_expenses_rial || (c.expenses||[]).reduce((s,e)=>s+e.amount_rial,0))}</td><td><button className="small-button" onClick={()=>onSelect(c)}>جزئیات</button></td></tr>)}</tbody></table></div> : <EmptyState title="پرونده‌ای پیدا نشد" text="عبارت جستجو را تغییر دهید یا یک پرونده جدید ثبت کنید."/>}</div>
+    {cases.length ? <div className="table-wrap"><table><thead><tr><th>شماره پرونده</th><th>پلاک کشنده</th><th>راننده</th><th>صاحب بار</th><th>تاریخ ورود</th><th>وضعیت</th><th>جمع کل</th><th>مانده</th><th></th></tr></thead><tbody>{cases.map((c: TruckCase)=><tr key={c.id} className={selected?.id===c.id?'selected-row':''}><td className="mono">{c.case_number}</td><td><PlateView value={c.tractor_plate} /></td><td>{c.driver?.full_name || '—'}</td><td>{c.cargo_owner?.name || '—'}</td><td>{dateText(c.entry_at)}</td><td><Status status={c.status}/></td><td>{money(c.total_expenses_rial || (c.expenses||[]).reduce((s,e)=>s+e.amount_rial,0))}</td><td className={caseBalance(c) > 0 ? 'amount-due' : undefined}>{money(caseBalance(c))}</td><td><button className="small-button" onClick={()=>onSelect(c)}>جزئیات</button></td></tr>)}</tbody></table></div> : <EmptyState title="پرونده‌ای پیدا نشد" text="عبارت جستجو را تغییر دهید یا یک پرونده جدید ثبت کنید."/>}</div>
     {selected && <CaseDetails key={selected.id} selected={selected} onTransition={onTransition} user={user} onUpload={onUpload} onEditCase={onEditCase} onEditExpense={onEditExpense} onDeleteExpense={onDeleteExpense} singleUser={singleUser} onDeleteCase={onDeleteCase} attachments={attachments}/>}
   </section>;
+}
+/** Opens the system print dialog with a one-page summary of the case, using a hidden frame so the app page stays as it is. */
+function printCaseSummary(c: TruckCase, docs: any[]) {
+  const esc = (v: any) => String(v ?? '').replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch] as string));
+  const blank = (v: any) => esc(v === null || v === undefined || v === '' ? '—' : v);
+  const expenses = (c.expenses || []).slice().sort((a, b) => (a.occurred_at || '').localeCompare(b.occurred_at || ''));
+  const fixed = expenses.filter(e => e.expense_type === 'FIXED').reduce((s, e) => s + e.amount_rial, 0);
+  const variable = expenses.filter(e => e.expense_type === 'VARIABLE').reduce((s, e) => s + e.amount_rial, 0);
+  const total = c.total_expenses_rial ?? (fixed + variable);
+  const receipts = c.total_receipts_rial || 0;
+  const balance = caseBalance(c);
+  const rows = expenses.map(e => `<tr><td>${esc(e.category_name)}${e.description ? ` <small>(${esc(e.description)})</small>` : ''}</td><td>${e.expense_type === 'FIXED' ? 'ثابت' : 'متغیر'}</td><td>${esc(dateText(e.occurred_at))}</td><td>${esc(money(e.amount_rial))}</td></tr>`).join('');
+  const docList = docs.length ? docs.map(d => `<li>${esc(d.filename || d.original_name || 'سند')}</li>`).join('') : '<li>سندی ثبت نشده است.</li>';
+  const html = `<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8"><title>خلاصه پرونده ${esc(c.case_number)}</title><style>
+    @page{size:A4;margin:14mm}
+    *{box-sizing:border-box}
+    body{font-family:Tahoma,'Segoe UI',sans-serif;font-size:12px;color:#111;margin:0}
+    h1{font-size:18px;margin:0 0 2px} h2{font-size:13px;margin:16px 0 6px;border-bottom:1px solid #999;padding-bottom:3px}
+    .head{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:10px}
+    .head small{color:#555}
+    .grid{display:grid;grid-template-columns:1fr 1fr;gap:4px 18px;margin-top:8px}
+    .grid div b{font-weight:700} .grid div span{color:#555}
+    table{width:100%;border-collapse:collapse;margin-top:4px}
+    th,td{border:1px solid #999;padding:4px 6px;text-align:right;vertical-align:top}
+    th{background:#eee;font-weight:700}
+    td:last-child,th:last-child{direction:ltr;text-align:left}
+    .totals{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:8px}
+    .due{color:#b00020;font-weight:700}
+    ul{margin:4px 0;padding-right:18px}
+    .sign{margin-top:28px;display:flex;justify-content:space-between;color:#555}
+  </style></head><body>
+  <div class="head"><div><h1>خلاصه پرونده ${esc(c.case_number)}</h1><small>سامانه جامع مدیریت عملیات گمرکی</small></div><div><small>تاریخ چاپ: ${esc(formatJalaliDateTime(new Date().toISOString()))}</small><br><small>وضعیت: ${esc(statusNames[c.status] || c.status)}</small></div></div>
+  <div class="grid">
+    <div><span>پلاک کشنده: </span><b dir="ltr">${esc(plateText(c.tractor_plate))}</b></div>
+    <div><span>تاریخ ورود: </span><b>${esc(dateText(c.entry_at))}</b></div>
+    <div><span>راننده: </span><b>${blank(c.driver?.full_name)}</b></div>
+    <div><span>موبایل راننده: </span><b dir="ltr">${blank(c.driver?.mobile)}</b></div>
+    <div><span>صاحب بار: </span><b>${blank(c.cargo_owner?.name)}</b></div>
+    <div><span>موبایل صاحب بار: </span><b dir="ltr">${blank(c.cargo_owner?.mobile)}</b></div>
+    <div><span>شماره اظهارنامه: </span><b>${blank(c.declaration_number)}</b></div>
+    <div><span>شرح کالا: </span><b>${blank(c.cargo_description)}</b></div>
+    <div style="grid-column:1/-1"><span>توضیحات: </span><b>${blank(c.notes)}</b></div>
+  </div>
+  <h2>ریز هزینه‌ها (${formatNumber(expenses.length)} مورد)</h2>
+  ${expenses.length ? `<table><thead><tr><th>عنوان</th><th>نوع</th><th>تاریخ</th><th>مبلغ</th></tr></thead><tbody>${rows}</tbody></table>` : '<p>هزینه‌ای ثبت نشده است.</p>'}
+  <div class="totals"><span>ثابت: <b>${esc(money(fixed))}</b></span><span>متغیر: <b>${esc(money(variable))}</b></span><span>جمع هزینه‌ها: <b>${esc(money(total))}</b></span><span>جمع واریزی: <b>${esc(money(receipts))}</b></span><span class="${balance > 0 ? 'due' : ''}">مانده: <b>${esc(money(balance))}</b></span></div>
+  <h2>مدارک و تصاویر (${formatNumber(docs.length)} سند)</h2><ul>${docList}</ul>
+  <div class="sign"><span>امضای ثبت‌کننده: ............................</span><span>امضای حسابداری: ............................</span></div>
+  </body></html>`;
+  const frame = document.createElement('iframe');
+  frame.setAttribute('aria-hidden', 'true');
+  frame.style.cssText = 'position:fixed;width:0;height:0;border:0;right:0;bottom:0;';
+  document.body.appendChild(frame);
+  const win = frame.contentWindow;
+  if (!win) { frame.remove(); alert('چاپ خلاصه پرونده ممکن نشد.'); return; }
+  win.document.open(); win.document.write(html); win.document.close();
+  let removed = false;
+  const cleanup = () => { if (removed) return; removed = true; frame.remove(); };
+  win.addEventListener('afterprint', cleanup);
+  window.setTimeout(() => { win.focus(); win.print(); }, 200);
+  window.setTimeout(cleanup, 120000);
 }
 function CaseDetails({ selected, onTransition, user, onUpload, onEditCase, onEditExpense, onDeleteExpense, singleUser, onDeleteCase, attachments }: any) {
   const [localDocs, setLocalDocs] = useState<any[]>([]);
@@ -646,7 +716,7 @@ function CaseDetails({ selected, onTransition, user, onUpload, onEditCase, onEdi
   const canEditCaseInfo = user.role !== 'ACCOUNTING' && !['EXPORTED','CLOSED'].includes(selected.status) && (isManagerRole(user) || selected.status !== 'READY_FOR_ACCOUNTING');
   const fixed = expenses.filter(e=>e.expense_type==='FIXED').reduce((s,e)=>s+e.amount_rial,0);
   const variable = expenses.filter(e=>e.expense_type==='VARIABLE').reduce((s,e)=>s+e.amount_rial,0);
-  return <div className="panel details-panel"><div className="panel-head"><div><h2>جزئیات پرونده {selected.case_number}</h2><p><PlateView value={selected.tractor_plate} /> · {dateText(selected.entry_at)}</p></div><div className="head-actions"><Status status={selected.status}/>{canEditCaseInfo && !editInfo && <button className="secondary edit-case-button" type="button" onClick={()=>setEditInfo(true)}>✎ ویرایش اطلاعات پرونده</button>}</div></div>
+  return <div className="panel details-panel"><div className="panel-head"><div><h2>جزئیات پرونده {selected.case_number}</h2><p><PlateView value={selected.tractor_plate} /> · {dateText(selected.entry_at)}</p></div><div className="head-actions"><Status status={selected.status}/><button className="secondary" type="button" onClick={()=>printCaseSummary(selected, docs)}>چاپ خلاصه پرونده</button>{canEditCaseInfo && !editInfo && <button className="secondary edit-case-button" type="button" onClick={()=>setEditInfo(true)}>✎ ویرایش اطلاعات پرونده</button>}</div></div>
     {editInfo
       ? <form className="form-panel" onSubmit={async (event: React.FormEvent<HTMLFormElement>) => { event.preventDefault(); if (await onEditCase(selected, new FormData(event.currentTarget))) setEditInfo(false); }}>
           <div className="form-grid">
@@ -746,7 +816,7 @@ function bankLineFields(data: FormData) {
 }
 
 /** Receipts (money received) for a trailer case; they fill the Receipts sheet of the accounting export. */
-function ReceiptPage({ cases, onNotice }: any) {
+function ReceiptPage({ cases, onNotice, onChanged }: any) {
   const [caseId, setCaseId] = useState('');
   const [banks, setBanks] = useState<Bank[]>([]);
   const [rows, setRows] = useState<Receipt[]>([]);
@@ -763,19 +833,19 @@ function ReceiptPage({ cases, onNotice }: any) {
     setSaving(true);
     try {
       await api('/receipts', { method: 'POST', body: JSON.stringify({ client_uuid: uuid(), truck_case_id: caseId, ...payload }) });
-      await loadRows(caseId); setFormKey(k => k + 1); onNotice('واریزی ثبت شد.');
+      await loadRows(caseId); setFormKey(k => k + 1); await onChanged?.(); onNotice('واریزی ثبت شد.');
     } catch (err: any) { alert(err.message); } finally { setSaving(false); }
   }
   async function saveEdit(payload: ReceiptPayload) {
     if (!editing) return; setSaving(true);
     try {
       await api(`/receipts/${editing.id}`, { method: 'PATCH', body: JSON.stringify({ ...payload, version: editing.version }) });
-      setEditing(null); await loadRows(caseId); onNotice('واریزی اصلاح شد.');
+      setEditing(null); await loadRows(caseId); await onChanged?.(); onNotice('واریزی اصلاح شد.');
     } catch (err: any) { alert(err.message); } finally { setSaving(false); }
   }
   async function remove(row: Receipt) {
     if (!confirm(`واریزی ${money(row.amount_rial)} حذف شود؟`)) return;
-    try { await api(`/receipts/${row.id}`, { method: 'DELETE' }); await loadRows(caseId); onNotice('واریزی حذف شد.'); }
+    try {       await api(`/receipts/${row.id}`, { method: 'DELETE' }); await loadRows(caseId); await onChanged?.(); onNotice('واریزی حذف شد.'); }
     catch (err: any) { alert(err.message); }
   }
   const total = rows.reduce((sum, row) => sum + (row.amount_rial || 0), 0);

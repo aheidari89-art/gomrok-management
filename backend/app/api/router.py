@@ -1113,12 +1113,22 @@ def sync_bootstrap(db: Session = Depends(get_db), user: User = Depends(get_curre
         case_rows = db.scalars(case_stmt.order_by(TruckCase.entry_at.desc()).limit(500)).unique().all()
     case_ids = [c.id for c in case_rows]
     active_expenses = db.scalars(select(Expense).where(Expense.truck_case_id.in_(case_ids), Expense.is_deleted.is_(False))).all() if case_ids else []
+    receipt_totals = dict(db.execute(select(Receipt.truck_case_id, func.sum(Receipt.amount_rial))
+                                     .where(Receipt.truck_case_id.in_(case_ids), Receipt.is_deleted.is_(False))
+                                     .group_by(Receipt.truck_case_id)).all()) if case_ids else {}
     attachment_rows = db.scalars(select(Attachment).where(Attachment.truck_case_id.in_(case_ids))).all() if case_ids else []
     driver_rows = db.scalars(select(Driver).order_by(Driver.full_name)).all()
     owner_rows = db.scalars(select(CargoOwner).order_by(CargoOwner.name)).all()
     category_rows = db.scalars(select(ExpenseCategory).where(ExpenseCategory.is_active.is_(True)).order_by(ExpenseCategory.sort_order)).all()
+    case_items = []
+    for c in case_rows:
+        item = case_dict(c)
+        receipts_total = int(receipt_totals.get(c.id, 0) or 0)
+        item["total_receipts_rial"] = receipts_total
+        item["balance_rial"] = item["total_expenses_rial"] - receipts_total
+        case_items.append(item)
     return {
-        "cases": [case_dict(c) for c in case_rows],
+        "cases": case_items,
         # Trailers removed after an approved deletion request, so devices drop their cached copy.
         "deleted_case_ids": list(db.scalars(select(CaseDeletionRequest.truck_case_id).where(CaseDeletionRequest.status == "APPROVED")).all()),
         "drivers": [driver_dict(x) for x in driver_rows],
