@@ -56,6 +56,7 @@ OpenAPI هنگام اجرا در `/openapi.json` و Swagger در `/docs` در د
 - `GET /api/sync/bootstrap`: دریافت داده اولیه متناسب با نقش.
 - `GET /api/dashboard`
 - `GET /api/reports/expense-summary?group_by=category|owner|type|user`
+- `GET /api/reports/owner-profit`: سود هر صاحب بار (جمع واریزی منهای جمع هزینه‌ها) با فیلتر اختیاری `from_date` و `to_date` روی تاریخ ورود پرونده
 - `GET /api/reports/incomplete-documents`
 - `GET /api/reports/export.xlsx?report_type=cases|expenses`
 
@@ -163,6 +164,7 @@ ZIP دارای `Accounting.xlsx` با نه برگه، پوشه `Documents` و `m
 | GET | `/api/sync/bootstrap` |
 | GET | `/api/dashboard` |
 | GET | `/api/reports/expense-summary` |
+| GET | `/api/reports/owner-profit` |
 | GET | `/api/reports/incomplete-documents` |
 | GET | `/api/reports/export.xlsx` |
 | GET | `/api/accounting/batches` |

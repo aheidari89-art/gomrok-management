@@ -1091,6 +1091,7 @@ function ReportsPage() {
   const [fromDate,setFromDate] = useState('');
   const [toDate,setToDate] = useState('');
   const [rows,setRows] = useState<any[]>([]);
+  const [profitRows,setProfitRows] = useState<any[]>([]);
   const [incomplete,setIncomplete] = useState<any[]>([]);
   const [loading,setLoading] = useState(false);
   async function runReport() {
@@ -1098,10 +1099,11 @@ function ReportsPage() {
     setLoading(true);
     try {
       const params = new URLSearchParams({ group_by: groupBy });
-      if (fromDate) params.set('from_date', jalaliDateToIsoRange(fromDate, false));
-      if (toDate) params.set('to_date', jalaliDateToIsoRange(toDate, true));
-      const [data, docs] = await Promise.all([api<any[]>(`/reports/expense-summary?${params}`), api<any[]>('/reports/incomplete-documents')]);
-      setRows(data); setIncomplete(docs);
+      const range = new URLSearchParams();
+      if (fromDate) { params.set('from_date', jalaliDateToIsoRange(fromDate, false)); range.set('from_date', jalaliDateToIsoRange(fromDate, false)); }
+      if (toDate) { params.set('to_date', jalaliDateToIsoRange(toDate, true)); range.set('to_date', jalaliDateToIsoRange(toDate, true)); }
+      const [data, profit, docs] = await Promise.all([api<any[]>(`/reports/expense-summary?${params}`), api<any[]>(`/reports/owner-profit?${range}`), api<any[]>('/reports/incomplete-documents')]);
+      setRows(data); setProfitRows(profit); setIncomplete(docs);
     } catch(e:any) { alert(e.message); } finally { setLoading(false); }
   }
   async function download(type: 'cases'|'expenses') {
@@ -1112,9 +1114,10 @@ function ReportsPage() {
     try { const blob = await api<Blob>(`/reports/export.xlsx?${params}`); const url = URL.createObjectURL(blob); const a=document.createElement('a'); a.href=url; a.download=`Gomrok-${type}-report.xlsx`; a.click(); URL.revokeObjectURL(url); } catch(e:any) { alert(e.message); }
   }
   useEffect(()=>{ if(hasToken()) runReport(); },[]);
-  return <section className="content"><PageTitle title="گزارش‌ها" subtitle="گزارش هزینه بر اساس دسته، نوع، صاحب بار یا کاربر؛ همراه با خروجی Excel." />
+  return <section className="content"><PageTitle title="گزارش‌ها" subtitle="گزارش هزینه بر اساس دسته، نوع، صاحب بار یا کاربر؛ سود صاحب بار؛ همراه با خروجی Excel." />
     <div className="panel report-filter"><Field label="گروه‌بندی"><select value={groupBy} onChange={e=>setGroupBy(e.target.value)}><option value="category">نوع هزینه</option><option value="type">ثابت / متغیر</option><option value="owner">صاحب بار</option><option value="user">کاربر ثبت‌کننده</option></select></Field><Field label="از تاریخ شمسی"><input type="text" dir="ltr" placeholder="۱۴۰۵/۰۸/۰۱" value={fromDate} onChange={e=>setFromDate(e.target.value)} /></Field><Field label="تا تاریخ شمسی"><input type="text" dir="ltr" placeholder="۱۴۰۵/۰۸/۳۰" value={toDate} onChange={e=>setToDate(e.target.value)} /></Field><button className="primary" onClick={runReport} disabled={loading}>{loading?'در حال دریافت…':'اجرای گزارش'}</button><div className="export-actions"><button className="secondary" onClick={()=>download('expenses')}>خروجی هزینه‌ها Excel</button><button className="secondary" onClick={()=>download('cases')}>خروجی پرونده‌ها Excel</button></div></div>
     <div className="panel"><div className="panel-head"><div><h2>خلاصه هزینه‌ها</h2><p>{rows.length} گروه</p></div><b>{money(rows.reduce((sum,x)=>sum+x.amount_rial,0))}</b></div>{rows.length?<div className="table-wrap"><table><thead><tr><th>گروه</th><th>مبلغ (ریال)</th></tr></thead><tbody>{rows.map(x=><tr key={x.group}><td>{x.group}</td><td>{money(x.amount_rial)}</td></tr>)}</tbody></table></div>:<EmptyState title="داده‌ای برای گزارش وجود ندارد" text="پس از ثبت هزینه‌ها، گزارش در این بخش نمایش داده می‌شود."/>}</div>
+    <div className="panel"><div className="panel-head"><div><h2>سود صاحب بار</h2><p>جمع واریزی‌ها منهای جمع هزینه‌ها برای هر صاحب بار</p></div><b className={profitRows.reduce((sum,x)=>sum+x.profit_rial,0) < 0 ? 'amount-due' : undefined}>{money(profitRows.reduce((sum,x)=>sum+x.profit_rial,0))}</b></div>{profitRows.length?<div className="table-wrap"><table><thead><tr><th>صاحب بار</th><th>تعداد پرونده</th><th>جمع هزینه‌ها</th><th>جمع واریزی</th><th>سود</th></tr></thead><tbody>{profitRows.map(x=><tr key={x.owner}><td>{x.owner}</td><td>{formatNumber(x.case_count)}</td><td>{money(x.expenses_rial)}</td><td>{money(x.receipts_rial)}</td><td className={x.profit_rial < 0 ? 'amount-due' : undefined}>{money(x.profit_rial)}</td></tr>)}</tbody></table></div>:<EmptyState title="داده‌ای برای گزارش وجود ندارد" text="پس از ثبت پرونده، هزینه و واریزی، سود هر صاحب بار اینجا نمایش داده می‌شود."/>}</div>
     <div className="panel"><div className="panel-head"><div><h2>هزینه‌های فاقد سند اجباری</h2><p>مواردی که پیش از آماده‌سازی حسابداری باید تکمیل شوند.</p></div><b>{incomplete.length} مورد</b></div>{incomplete.length?<div className="table-wrap"><table><thead><tr><th>پرونده</th><th>هزینه</th><th>مبلغ</th></tr></thead><tbody>{incomplete.map(x=><tr key={x.expense_id}><td>{x.case_number}</td><td>{x.category}</td><td>{money(x.amount_rial)}</td></tr>)}</tbody></table></div>:<p className="muted">مورد ناقصی در محدوده قابل مشاهده وجود ندارد.</p>}</div>
   </section>;
 }

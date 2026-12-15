@@ -1181,6 +1181,35 @@ def expense_summary(from_date: datetime | None = None, to_date: datetime | None 
     return [{"group": k, "amount_rial": v} for k, v in sorted(grouped.items())]
 
 
+@router.get("/reports/owner-profit")
+def owner_profit(from_date: datetime | None = None, to_date: datetime | None = None,
+                 db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """Profit per cargo owner: total receipts minus total expenses of the owner's cases."""
+    stmt = select(TruckCase).options(joinedload(TruckCase.cargo_owner))
+    if user.role == "RECORDER": stmt = stmt.where(TruckCase.created_by == user.id)
+    if user.role == "ACCOUNTING": stmt = stmt.where(TruckCase.status.in_(["READY_FOR_ACCOUNTING", "EXPORTED", "CLOSED"]))
+    if from_date: stmt = stmt.where(TruckCase.entry_at >= from_date)
+    if to_date: stmt = stmt.where(TruckCase.entry_at <= to_date)
+    cases = db.scalars(stmt).unique().all()
+    case_ids = [c.id for c in cases]
+    expense_totals = dict(db.execute(select(Expense.truck_case_id, func.sum(Expense.amount_rial))
+                                     .where(Expense.truck_case_id.in_(case_ids), Expense.is_deleted.is_(False))
+                                     .group_by(Expense.truck_case_id)).all()) if case_ids else {}
+    receipt_totals = dict(db.execute(select(Receipt.truck_case_id, func.sum(Receipt.amount_rial))
+                                     .where(Receipt.truck_case_id.in_(case_ids), Receipt.is_deleted.is_(False))
+                                     .group_by(Receipt.truck_case_id)).all()) if case_ids else {}
+    grouped: dict[str, dict] = {}
+    for c in cases:
+        name = c.cargo_owner.name if c.cargo_owner else "بدون صاحب بار"
+        item = grouped.setdefault(name, {"owner": name, "case_count": 0, "expenses_rial": 0, "receipts_rial": 0})
+        item["case_count"] += 1
+        item["expenses_rial"] += int(expense_totals.get(c.id, 0) or 0)
+        item["receipts_rial"] += int(receipt_totals.get(c.id, 0) or 0)
+    for item in grouped.values():
+        item["profit_rial"] = item["receipts_rial"] - item["expenses_rial"]
+    return sorted(grouped.values(), key=lambda x: x["profit_rial"], reverse=True)
+
+
 @router.get("/reports/incomplete-documents")
 def incomplete_documents(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     stmt = select(TruckCase).options(joinedload(TruckCase.expenses)).where(TruckCase.status.in_(["OPEN", "IN_PROGRESS", "READY_FOR_ACCOUNTING"]))
