@@ -186,6 +186,7 @@ input::placeholder,textarea::placeholder{color:#a1a1a6}
 .diag-result{background:rgba(0,113,227,.07);border-color:rgba(0,113,227,.16);border-radius:12px}
 .danger-zone{border-top-color:rgba(255,59,48,.35)}
 .amount-due{color:#d70015;font-weight:600}
+.profit-table td:first-child,.profit-table th:first-child{white-space:normal;min-width:140px}
 .stalled-panel{border:1px solid rgba(255,159,10,.45);background:rgba(255,159,10,.07)}
 
 /* Login */
