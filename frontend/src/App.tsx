@@ -5,7 +5,7 @@ import { saveOfflineCredential, verifyOfflineLogin, offlineSessionUser } from '.
 import { biometricAvailable, biometricEnrolled, disableBiometric, refreshStoredBiometricToken, unlockWithBiometric } from './services/biometric';
 import { formatJalaliDate, jalaliDateTimeToIso, jalaliDateToIsoRange, currentTimeInZone, formatJalaliDateTime, tehranDateKey, timeInZone, stampedFileName, fileStamp as fileStampNow } from './services/date';
 import { standardizeImage } from './services/image';
-import { plateText } from './services/plate';
+import { parseIranPlate, plateText } from './services/plate';
 import { PlateInput, PlateView } from './Plate';
 import { caseActions, caseNextStep } from './services/caseActions';
 import { ErrorsPanel } from './ErrorUi';
@@ -652,27 +652,35 @@ function printCaseSummary(c: TruckCase, docs: any[]) {
   const balance = caseBalance(c);
   const rows = expenses.map(e => `<tr><td>${esc(e.category_name)}${e.description ? ` <small>(${esc(e.description)})</small>` : ''}</td><td>${e.expense_type === 'FIXED' ? 'ثابت' : 'متغیر'}</td><td>${esc(dateText(e.occurred_at))}</td><td>${esc(money(e.amount_rial))}</td></tr>`).join('');
   const docList = docs.length ? docs.map(d => `<li>${esc(d.filename || d.original_name || 'سند')}</li>`).join('') : '<li>سندی ثبت نشده است.</li>';
+  // Each plate part is isolated, so the Persian letter and the word ایران do not push the digits out of order.
+  const plate = parseIranPlate(c.tractor_plate);
+  const plateHtml = plate
+    ? [plate.left, plate.letter, plate.middle, '|', 'ایران', plate.code].map((part, i) => i === 3 ? '|' : `<bdi dir="auto">${esc(part)}</bdi>`).join(' ')
+    : esc(c.tractor_plate || '—');
   const html = `<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8"><title>خلاصه پرونده ${esc(c.case_number)}</title><style>
     @page{size:A4;margin:14mm}
     *{box-sizing:border-box}
     body{font-family:Tahoma,'Segoe UI',sans-serif;font-size:12px;color:#111;margin:0}
-    h1{font-size:18px;margin:0 0 2px} h2{font-size:13px;margin:16px 0 6px;border-bottom:1px solid #999;padding-bottom:3px}
+    h1{font-size:18px;margin:0 0 2px} h2{font-size:13px;margin:16px 0 6px;border-bottom:1px solid #999;padding-bottom:3px;page-break-after:avoid}
     .head{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:10px}
     .head small{color:#555}
     .grid{display:grid;grid-template-columns:1fr 1fr;gap:4px 18px;margin-top:8px}
     .grid div b{font-weight:700} .grid div span{color:#555}
     table{width:100%;border-collapse:collapse;margin-top:4px}
-    th,td{border:1px solid #999;padding:4px 6px;text-align:right;vertical-align:top}
+    th,td{border:1px solid #999;padding:4px 6px;text-align:right;vertical-align:top;overflow-wrap:break-word}
     th{background:#eee;font-weight:700}
+    thead{display:table-header-group} tr{page-break-inside:avoid}
+    th:nth-child(2),td:nth-child(2),th:nth-child(3),td:nth-child(3),th:last-child,td:last-child{white-space:nowrap}
     td:last-child,th:last-child{direction:ltr;text-align:left}
-    .totals{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:8px}
+    .totals{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:8px;page-break-inside:avoid}
+    .totals span{white-space:nowrap}
     .due{color:#b00020;font-weight:700}
-    ul{margin:4px 0;padding-right:18px}
-    .sign{margin-top:28px;display:flex;justify-content:space-between;color:#555}
+    ul{margin:4px 0;padding-right:18px} li{overflow-wrap:anywhere}
+    .sign{margin-top:28px;display:flex;justify-content:space-between;color:#555;page-break-inside:avoid}
   </style></head><body>
   <div class="head"><div><h1>خلاصه پرونده ${esc(c.case_number)}</h1><small>سامانه جامع مدیریت عملیات گمرکی</small></div><div><small>تاریخ چاپ: ${esc(formatJalaliDateTime(new Date().toISOString()))}</small><br><small>وضعیت: ${esc(statusNames[c.status] || c.status)}</small></div></div>
   <div class="grid">
-    <div><span>پلاک کشنده: </span><b dir="ltr">${esc(plateText(c.tractor_plate))}</b></div>
+    <div><span>پلاک کشنده: </span><b dir="ltr">${plateHtml}</b></div>
     <div><span>تاریخ ورود: </span><b>${esc(dateText(c.entry_at))}</b></div>
     <div><span>راننده: </span><b>${blank(c.driver?.full_name)}</b></div>
     <div><span>موبایل راننده: </span><b dir="ltr">${blank(c.driver?.mobile)}</b></div>
