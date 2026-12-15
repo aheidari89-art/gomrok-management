@@ -186,6 +186,7 @@ input::placeholder,textarea::placeholder{color:#a1a1a6}
 .diag-result{background:rgba(0,113,227,.07);border-color:rgba(0,113,227,.16);border-radius:12px}
 .danger-zone{border-top-color:rgba(255,59,48,.35)}
 .amount-due{color:#d70015;font-weight:600}
+.stalled-panel{border:1px solid rgba(255,159,10,.45);background:rgba(255,159,10,.07)}
 
 /* Login */
 .login-screen{background:radial-gradient(circle at 20% 10%,#dfeaff 0%,transparent 42%),radial-gradient(circle at 80% 90%,#e6e9f2 0%,transparent 45%),#f5f5f7}

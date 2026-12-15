@@ -32,6 +32,7 @@ const isAllowedDocument = (file: File) => { const ext = file.name.toLowerCase().
 const dateText = (value?: string) => formatJalaliDateTime(value);
 const roles: Record<string,string> = { ADMIN: 'مدیر سیستم', OPERATIONS_MANAGER: 'مدیر عملیات', RECORDER: 'ثبت‌کننده', ACCOUNTING: 'حسابداری' };
 const statusNames: Record<string,string> = { OPEN: 'باز', IN_PROGRESS: 'در حال ترخیص', READY_FOR_ACCOUNTING: 'آماده حسابداری', EXPORTED: 'ارسال‌شده', CLOSED: 'بسته‌شده' };
+const STALLED_AFTER_DAYS = 7;
 
 export default function App() {
   const [user, setUser] = useState<User | null>(null); // always start signed out: the login screen is shown every time the app opens
@@ -611,8 +612,15 @@ function Dashboard({ cases, totals, pending, onGo, canCreate, singleUser }: any)
   const recent = cases.slice(0,6);
   const debtors = cases.filter((c: TruckCase) => caseBalance(c) > 0).sort((a: TruckCase, b: TruckCase) => caseBalance(b) - caseBalance(a));
   const totalDebt = debtors.reduce((sum: number, c: TruckCase) => sum + caseBalance(c), 0);
+  const stalled = cases.filter((c: TruckCase) => !['EXPORTED','CLOSED'].includes(c.status))
+    .map((c: TruckCase) => ({ c, days: Math.floor((Date.now() - new Date(c.entry_at).getTime()) / 86400000) }))
+    .filter((x: any) => x.days >= STALLED_AFTER_DAYS)
+    .sort((a: any, b: any) => b.days - a.days);
   return <section className="content"><PageTitle title="داشبورد عملیاتی" subtitle="نمای کلی وضعیت ورود و ترخیص کشنده‌ها" action={canCreate ? <button className="primary" onClick={()=>onGo('new-case')}>＋ ثبت تریلی جدید</button> : null} />
     <div className="stats-grid"><Stat title="پرونده‌های امروز" value={totals.today} icon="▤"/><Stat title="در حال ترخیص" value={totals.active} icon="◷"/><Stat title="آماده حسابداری" value={totals.ready} icon="✓"/><Stat title="ارسال‌شده" value={totals.exported} icon="⇧"/></div>
+    {stalled.length > 0 && <div className="panel stalled-panel"><div className="panel-head"><div><h2>هشدار پرونده‌های معطل</h2><p>پرونده‌هایی که بیش از {formatNumber(STALLED_AFTER_DAYS)} روز در جریان مانده‌اند</p></div><b className="amount-due">{formatNumber(stalled.length)} پرونده</b></div>
+      <div className="table-wrap"><table><thead><tr><th>شماره پرونده</th><th>پلاک کشنده</th><th>راننده</th><th>صاحب بار</th><th>تاریخ ورود</th><th>وضعیت</th><th>مدت انتظار</th></tr></thead><tbody>{stalled.map(({ c, days }: any)=><tr key={c.id}><td className="mono">{c.case_number}</td><td><PlateView value={c.tractor_plate} /></td><td>{c.driver?.full_name || '—'}</td><td>{c.cargo_owner?.name || '—'}</td><td>{dateText(c.entry_at)}</td><td><Status status={c.status}/></td><td className="amount-due">{formatNumber(days)} روز</td></tr>)}</tbody></table></div>
+    </div>}
     <div className="panel"><div className="panel-head"><div><h2>آخرین پرونده‌ها</h2><p>آخرین عملیات ثبت‌شده روی این دستگاه</p></div><button className="text-button" onClick={()=>onGo('cases')}>مشاهده همه</button></div>
       {recent.length ? <div className="table-wrap"><table><thead><tr><th>شماره پرونده</th><th>پلاک کشنده</th><th>راننده</th><th>تاریخ ورود</th><th>وضعیت</th><th>جمع هزینه‌ها</th><th>مانده</th></tr></thead><tbody>{recent.map((c: TruckCase)=><tr key={c.id}><td className="mono">{c.case_number}</td><td><PlateView value={c.tractor_plate} /></td><td>{c.driver?.full_name || '—'}</td><td>{dateText(c.entry_at)}</td><td><Status status={c.status}/></td><td>{money(c.total_expenses_rial || (c.expenses||[]).reduce((s,e)=>s+e.amount_rial,0))}</td><td className={caseBalance(c) > 0 ? 'amount-due' : undefined}>{money(caseBalance(c))}</td></tr>)}</tbody></table></div> : <EmptyState title="هنوز پرونده‌ای ثبت نشده است" text="با ثبت اولین کشنده، اطلاعات عملیاتی اینجا نمایش داده می‌شود."/>}
     </div>
