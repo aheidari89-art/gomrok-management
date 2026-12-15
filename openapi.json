@@ -3,7 +3,7 @@
   "info": {
     "title": "Gomrok Management System",
     "description": "API سامانه جامع مدیریت عملیات گمرکی و ترخیص تریلی",
-    "version": "0.6.19"
+    "version": "0.6.20"
   },
   "paths": {
     "/api/health": {
