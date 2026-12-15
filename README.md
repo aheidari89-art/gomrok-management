@@ -3,13 +3,13 @@
 [![CI](https://github.com/aheidari89-art/gomrok-management/actions/workflows/ci.yml/badge.svg)](https://github.com/aheidari89-art/gomrok-management/actions/workflows/ci.yml)
 
 **نام فنی:** Gomrok Management System  
-**نسخه:** 0.6.13 (آزمون واقعی استقرار Docker در CI)  
+**نسخه:** 0.6.14 (آزمون واقعی استقرار Docker در CI)  
 **زبان رابط:** فارسی و راست‌چین  
 **واحد پول:** ریال  
 **پایگاه داده عملیاتی هدف:** PostgreSQL 16  
 **کلاینت فعلی:** React PWA؛ پوسته‌های اولیه Electron برای Windows و Capacitor برای Android افزوده شده‌اند
 
-## وضعیت واقعی نسخه 0.6.13
+## وضعیت واقعی نسخه 0.6.14
 
 این نسخه پنل ممیزی با سیاست نگهداری و خروجی CSV/JSON، محدودسازی نرخ برای هر IP و سقف سخت‌گیرانه‌تر برای عملیات سنگین، و استقرار Docker با imageهای GHCR و انتشار خودکار را افزوده است. **نسخه را می‌توان در محیط توسعه SQLite اجرا کرد و تست‌های بک‌اند و فرانت‌اند با یک فرمان اجرا می‌شوند؛ اما هنوز نسخه تأییدشده برای بهره‌برداری عمومی/واقعی گمرک نیست.**
 
