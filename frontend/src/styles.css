@@ -82,3 +82,12 @@ img,svg,video{max-width:100%}
   .login-screen{place-items:start center;padding:10px}
   .login-card{padding:16px;gap:9px}
 }
+
+/* Windows desktop build: soft translucent surfaces so the app looks lighter and more modern. */
+html.desktop-ui{background:linear-gradient(160deg,#e9f0fc 0%,#f5f7fc 42%,#eaf1fb 100%)}
+html.desktop-ui body{background:transparent}
+html.desktop-ui .sidebar{background:linear-gradient(180deg,rgba(18,41,94,.97),rgba(23,52,112,.93));box-shadow:-8px 0 24px rgba(18,41,94,.12)}
+html.desktop-ui .topbar{background:rgba(255,255,255,.72);backdrop-filter:blur(14px) saturate(1.15);border-bottom-color:rgba(210,222,240,.75)}
+html.desktop-ui .panel,html.desktop-ui .stat-card{background:rgba(255,255,255,.8);backdrop-filter:blur(10px);border-color:rgba(214,225,242,.85);box-shadow:0 10px 26px rgba(27,50,90,.06)}
+html.desktop-ui .login-screen{background:radial-gradient(circle at 15% 10%,rgba(96,165,250,.22),transparent 40%),radial-gradient(circle at 85% 90%,rgba(30,58,138,.12),transparent 42%)}
+html.desktop-ui .login-card{background:rgba(255,255,255,.82);backdrop-filter:blur(16px);border-color:rgba(255,255,255,.9);box-shadow:0 18px 50px rgba(26,50,96,.12)}
