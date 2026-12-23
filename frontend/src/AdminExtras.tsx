@@ -88,7 +88,7 @@ export function BackupPanel() {
   return <div className="panel"><div className="panel-head"><div><h2>نسخه پشتیبان</h2><p>همه اطلاعات و اسناد در یک فایل ZIP که نامش تاریخ و ساعت شمسی دارد.</p></div><button className="primary" disabled={busy || !serverReachable()} onClick={run}>{busy ? 'در حال ساخت…' : 'ساخت نسخه پشتیبان'}</button></div>{message && <p className="muted">{message}</p>}</div>;
 }
 
-type BackupSettings = { auto_enabled: boolean; interval_hours: number; keep_count: number; folder: string; include_documents: boolean; last_auto_at?: string | null };
+type BackupSettings = { auto_enabled: boolean; interval_hours: number; keep_count: number; folder: string; mirror_folder: string; include_documents: boolean; last_auto_at?: string | null; last_auto_mirror_saved?: boolean | null };
 
 /** Admin settings for automatic backups: folder, how often, how many to keep. */
 export function BackupSettingsPanel() {
@@ -97,7 +97,7 @@ export function BackupSettingsPanel() {
   useEffect(() => { api('/settings/backup').then(apply).catch((e: any) => setMessage(e.message)); }, []);
   async function save() {
     if (!cfg) return; setBusy(true);
-    try { const { last_auto_at, ...body } = cfg; apply(await api('/settings/backup', { method: 'PUT', body: JSON.stringify(body) })); setMessage('تنظیمات پشتیبان ذخیره شد.'); }
+    try { const { last_auto_at, last_auto_mirror_saved, ...body } = cfg; apply(await api('/settings/backup', { method: 'PUT', body: JSON.stringify(body) })); setMessage('تنظیمات پشتیبان ذخیره شد.'); }
     catch (e: any) { setMessage(e.message); } finally { setBusy(false); }
   }
   async function runNow() {
@@ -105,7 +105,7 @@ export function BackupSettingsPanel() {
     setBusy(true);
     try {
       const url = password ? `/admin/backups/run?password=${encodeURIComponent(password)}` : '/admin/backups/run';
-      const r = await api<any>(url, { method: 'POST' }); setFiles(r.backups || []); setMessage(`نسخه پشتیبان در پوشه ذخیره شد: ${r.folder}`);
+      const r = await api<any>(url, { method: 'POST' }); setFiles(r.backups || []); setMessage(`نسخه پشتیبان در پوشه ذخیره شد: ${r.folder}${r.mirror_folder ? ` و کپی دوم در: ${r.mirror_folder}` : ''}`);
     }
     catch (e: any) { setMessage(e.message); } finally { setBusy(false); }
   }
@@ -119,9 +119,11 @@ export function BackupSettingsPanel() {
       <label className="field"><span>هر چند ساعت یک‌بار</span><input type="number" min={1} max={720} value={cfg.interval_hours} onChange={e => set({ interval_hours: Number(e.target.value) })} /></label>
       <label className="field"><span>تعداد نسخه‌های نگه‌داشته‌شده</span><input type="number" min={1} max={365} value={cfg.keep_count} onChange={e => set({ keep_count: Number(e.target.value) })} /></label>
       <label className="field"><span>پوشه ذخیره (روی رایانه سرور)</span><input dir="ltr" value={cfg.folder} onChange={e => set({ folder: e.target.value })} /></label>
+      <label className="field"><span>پوشه دوم (کپی اضافه، مثلاً حافظه جدا — خالی = بدون کپی)</span><input dir="ltr" value={cfg.mirror_folder} onChange={e => set({ mirror_folder: e.target.value })} placeholder="E:\Gomrok-Backups" /></label>
       <label className="check"><input type="checkbox" checked={cfg.include_documents} onChange={e => set({ include_documents: e.target.checked })} /> اسناد و تصاویر هم در پشتیبان باشد</label>
     </div>
     <p className="muted">آخرین پشتیبان خودکار: {cfg.last_auto_at ? formatJalaliDateTime(cfg.last_auto_at) : 'هنوز انجام نشده'}</p>
+    <p className="muted">کپی دوم آخرین پشتیبان خودکار: {!cfg.last_auto_at ? 'هنوز پشتیبان خودکاری ساخته نشده' : !cfg.mirror_folder.trim() ? 'پوشه دوم تنظیم نشده' : cfg.last_auto_mirror_saved ? <b style={{ color: '#16794c' }}>ذخیره شد ({cfg.mirror_folder})</b> : <b style={{ color: '#b42318' }}>ذخیره نشد — پوشه دوم در دسترس نیست</b>}</p>
     {files.length > 0 && <div className="table-wrap" style={{ maxHeight: 240 }}><table><thead><tr><th>فایل</th><th>حجم</th><th>تاریخ</th></tr></thead><tbody>
       {files.map(f => <tr key={f.name}><td className="mono">{f.name}</td><td>{(f.size / 1048576).toFixed(1)} MB</td><td>{formatJalaliDateTime(new Date(f.modified_at * 1000).toISOString())}</td></tr>)}
     </tbody></table></div>}

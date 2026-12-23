@@ -39,7 +39,7 @@ from app.schemas import (ExportIn, DeletionRequestIn, DeletionDecisionIn, Backup
 from app.services.jalali import jalali_date, local_time, file_stamp
 from app.services.audit import log_action
 from app.services.backup import (build_backup, get_backup_settings, save_backup_settings, list_backups,
-                                 backup_folder, save_backup_to_folder)
+                                 backup_folder, mirror_folder, save_backup_to_folder, last_auto_mirror_saved)
 from app.services.errors import record_error, recent_errors
 from app.services.audit_retention import get_retention, retention_status, save_retention
 from app.services.serials import next_case_number
@@ -494,20 +494,25 @@ def admin_backup(password: str | None = Query(default=None, max_length=200),
 @router.get("/settings/backup")
 def read_backup_settings(db: Session = Depends(get_db), user: User = Depends(require_roles(*ADMIN_ROLES))):
     cfg = get_backup_settings(db)
-    return {"settings": cfg, "backups": list_backups(cfg)}
+    return {"settings": {**cfg, "last_auto_mirror_saved": last_auto_mirror_saved(cfg)}, "backups": list_backups(cfg)}
 
 
 @router.put("/settings/backup")
 def update_backup_settings(data: BackupSettingsIn, db: Session = Depends(get_db), user: User = Depends(require_roles(*ADMIN_ROLES))):
     old = get_backup_settings(db)
+    values = data.model_dump()
+    values["mirror_folder"] = values["mirror_folder"].strip()
     try:
-        backup_folder(data.model_dump())
+        primary = backup_folder(values)
+        mirror = mirror_folder(values)
     except OSError:
         raise HTTPException(422, "پوشه پشتیبان قابل ساخت یا نوشتن نیست؛ مسیر دیگری انتخاب کنید")
-    cfg = save_backup_settings(db, data.model_dump())
+    if mirror and mirror.resolve() == primary.resolve():
+        raise HTTPException(422, "پوشه دوم نباید با پوشه اصلی یکی باشد؛ مسیر دیگری انتخاب کنید")
+    cfg = save_backup_settings(db, values)
     log_action(db, user.id, "UPDATE_BACKUP_SETTINGS", "AppSetting", "backup", old, cfg)
     db.commit()
-    return {"settings": cfg, "backups": list_backups(cfg)}
+    return {"settings": {**cfg, "last_auto_mirror_saved": last_auto_mirror_saved(cfg)}, "backups": list_backups(cfg)}
 
 
 @router.post("/admin/backups/run")

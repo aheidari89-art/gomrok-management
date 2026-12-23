@@ -61,6 +61,7 @@ class BackupSettingsIn(BaseModel):
     interval_hours: int = Field(24, ge=1, le=720)
     keep_count: int = Field(10, ge=1, le=365)
     folder: str = Field("./var/backups", min_length=1, max_length=500)
+    mirror_folder: str = Field("", max_length=500)
     include_documents: bool = True
 
 

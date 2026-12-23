@@ -15,7 +15,8 @@ from app.models import AppSetting, utcnow
 from app.services.jalali import file_stamp, jalali_date, local_time
 
 DEFAULT_BACKUP_SETTINGS = {"auto_enabled": False, "interval_hours": 24, "keep_count": 10,
-                           "folder": "./var/backups", "include_documents": True, "last_auto_at": None}
+                           "folder": "./var/backups", "mirror_folder": "", "include_documents": True,
+                           "last_auto_at": None, "last_auto_file": ""}
 log = logging.getLogger("gomrok")
 
 
@@ -68,10 +69,28 @@ def build_backup(db, include_documents: bool = True, password: str | None = None
     return name, buffer.getvalue()
 
 
-def backup_folder(cfg: dict) -> Path:
-    folder = Path(cfg.get("folder") or DEFAULT_BACKUP_SETTINGS["folder"]).expanduser()
+def _folder(value: str) -> Path:
+    folder = Path(value).expanduser()
     folder.mkdir(parents=True, exist_ok=True)
     return folder
+
+
+def backup_folder(cfg: dict) -> Path:
+    return _folder(cfg.get("folder") or DEFAULT_BACKUP_SETTINGS["folder"])
+
+
+def mirror_folder(cfg: dict) -> Path | None:
+    value = (cfg.get("mirror_folder") or "").strip()
+    return _folder(value) if value else None
+
+
+def last_auto_mirror_saved(cfg: dict) -> bool | None:
+    """True when the copy of the last automatic backup exists in the second folder."""
+    value = (cfg.get("mirror_folder") or "").strip()
+    if not value:
+        return None
+    name = cfg.get("last_auto_file") or ""
+    return bool(name) and (Path(value).expanduser() / name).is_file()
 
 
 def list_backups(cfg: dict) -> list[dict]:
@@ -82,9 +101,9 @@ def list_backups(cfg: dict) -> list[dict]:
     return [{"name": p.name, "size": p.stat().st_size, "modified_at": p.stat().st_mtime} for p in items]
 
 
-def prune_backups(cfg: dict) -> None:
+def prune_backups(cfg: dict, folder: Path | None = None) -> None:
+    folder = folder or backup_folder(cfg)
     keep = max(1, int(cfg.get("keep_count") or 1))
-    folder = backup_folder(cfg)
     items = sorted(folder.glob("Gomrok-Backup-*.zip"), key=lambda p: p.stat().st_mtime, reverse=True)
     for old in items[keep:]:
         old.unlink(missing_ok=True)
@@ -93,9 +112,19 @@ def prune_backups(cfg: dict) -> None:
 def save_backup_to_folder(db, password: str | None = None) -> dict:
     cfg = get_backup_settings(db)
     name, data = build_backup(db, cfg.get("include_documents", True), password=password)
-    (backup_folder(cfg) / name).write_bytes(data)
+    primary = backup_folder(cfg)
+    (primary / name).write_bytes(data)
     prune_backups(cfg)
-    return {"name": name, "size": len(data), "folder": str(backup_folder(cfg).resolve())}
+    result = {"name": name, "size": len(data), "folder": str(primary.resolve())}
+    try:
+        mirror = mirror_folder(cfg)
+        if mirror and mirror.resolve() != primary.resolve():
+            (mirror / name).write_bytes(data)
+            prune_backups(cfg, mirror)
+            result["mirror_folder"] = str(mirror.resolve())
+    except OSError:
+        log.exception("copying backup to the second folder failed")
+    return result
 
 
 def auto_backup_due(cfg: dict, now) -> bool:
@@ -116,7 +145,7 @@ def run_auto_backup_once(session_factory) -> dict | None:
         if not auto_backup_due(cfg, now):
             return None
         result = save_backup_to_folder(db)
-        save_backup_settings(db, {"last_auto_at": now.isoformat()})
+        save_backup_settings(db, {"last_auto_at": now.isoformat(), "last_auto_file": result["name"]})
         log_action(db, None, "BACKUP", "System", "auto-backup", new_value={"file": result["name"], "automatic": True})
         db.commit()
         return result
