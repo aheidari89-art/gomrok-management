@@ -1,9 +1,16 @@
 import { getLocalDeviceId, isNativeAndroid } from '../platform/device';
-const DESKTOP_ORIGIN = (window as unknown as { gomrokDesktop?: { backendOrigin?: string } }).gomrokDesktop?.backendOrigin;
+const DESKTOP = (window as unknown as { gomrokDesktop?: { backendOrigin?: string; edition?: string } }).gomrokDesktop;
+// The single-user Windows edition uses its own built-in service and database. Every other build, including the
+// default Windows app, is a client of the central server like the phone app: localhost by default here, or the
+// address saved on the login screen.
+const DESKTOP_SINGLE = DESKTOP?.edition === 'single' && Boolean(DESKTOP.backendOrigin);
 // The Android app talks to the server PC over Wi-Fi, so localhost cannot work there.
 // VITE_API_BASE_URL (or the address saved on the login screen) overrides this default.
 const ANDROID_DEFAULT_API_BASE = 'http://10.66.50.145:8000/api';
-const DEFAULT_API_BASE = (DESKTOP_ORIGIN ? `${DESKTOP_ORIGIN}/api` : (import.meta.env.VITE_API_BASE_URL || (isNativeAndroid() ? ANDROID_DEFAULT_API_BASE : 'http://localhost:8000/api'))).replace(/\/$/, '');
+const DEFAULT_API_BASE = (
+  DESKTOP_SINGLE ? `${DESKTOP?.backendOrigin}/api`
+    : (import.meta.env.VITE_API_BASE_URL || (isNativeAndroid() ? ANDROID_DEFAULT_API_BASE : 'http://localhost:8000/api'))
+).replace(/\/$/, '');
 const API_BASE_KEY = 'gm_api_base';
 /** Server address can be changed on the login screen, so the APK need not be rebuilt when the server is ready. */
 function normalizeApiBase(value: string): string {
@@ -13,7 +20,7 @@ function normalizeApiBase(value: string): string {
   if (!/\/api$/i.test(v)) v += '/api';
   return v;
 }
-let API_BASE = (DESKTOP_ORIGIN ? '' : normalizeApiBase(localStorage.getItem(API_BASE_KEY) || '')) || DEFAULT_API_BASE;
+let API_BASE = (DESKTOP_SINGLE ? '' : normalizeApiBase(localStorage.getItem(API_BASE_KEY) || '')) || DEFAULT_API_BASE;
 export function getApiBase() { return API_BASE; }
 export function setApiBase(value: string) {
   const v = normalizeApiBase(value);
@@ -57,11 +64,11 @@ export async function signInWithRefreshToken(refresh: string) {
 /** Result of the last real probe. navigator.onLine is unreliable in the Android WebView: it stays true
  *  with no network at all, so the online event never fires and the queue was never sent by itself. */
 let serverUp = true;
-/** The Windows app talks to its own built-in service, so it can reach the server even without internet. */
-export function serverReachable() { return serverUp || Boolean(DESKTOP_ORIGIN); }
+/** The single-user Windows edition talks to its own built-in service, so it can reach the server even without internet. */
+export function serverReachable() { return serverUp || DESKTOP_SINGLE; }
 /** Asks the server itself (with a timeout) instead of trusting the browser's network flag. */
 export async function probeServer(timeoutMs = 4000): Promise<boolean> {
-  if (DESKTOP_ORIGIN) { serverUp = true; return true; }
+  if (DESKTOP_SINGLE) { serverUp = true; return true; }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {

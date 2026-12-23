@@ -1,4 +1,5 @@
 ## 0.6.20
+- The Windows desktop app now runs the multi-user layout by default, like the phone app: users and sessions, sync queue, daily transfer and phone imports are available. It connects to the central server (`http://localhost:8000/api` by default, the address can be changed and is remembered on the login screen) and has no local service or database, so it shares data and users with the phone. `GOMROK_EDITION=single` still starts the single-user edition with its own built-in service and database.
 - Document file names in the printed case summary and in the case documents list keep their direction, so the file extension stays at the end of the name.
 - Long unbroken values in the printed case fields wrap inside their column.
 - Version 0.6.20.

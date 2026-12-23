@@ -37,7 +37,6 @@ echo [STAGE] Verify bundled API
 node scripts\verify_windows_backend.cjs backend\dist\gomrok-backend
 if errorlevel 1 exit /b 1
 cd /d "%~dp0..\frontend"
-set VITE_API_BASE_URL=http://127.0.0.1:8765/api
 
 echo [STAGE] Frontend dependencies
 call npm install

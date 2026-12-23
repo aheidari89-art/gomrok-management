@@ -15,7 +15,8 @@ $env:UPLOAD_DIR = './var/documents'
 $env:JWT_SECRET_KEY = 'DEV_ONLY_SECRET_KEY_CHANGE_BEFORE_DEPLOYMENT_123456'
 $env:BOOTSTRAP_ADMIN_USERNAME = 'admin'
 $env:BOOTSTRAP_ADMIN_PASSWORD = 'admin'
-$env:CORS_ORIGINS = 'https://localhost,http://localhost,capacitor://localhost,http://localhost:5173'
+# null = origin of the Windows desktop app (file://) when it talks to this server.
+$env:CORS_ORIGINS = 'https://localhost,http://localhost,capacitor://localhost,http://localhost:5173,null'
 
 while ($true) {
     # Keep the log from growing without limit.
