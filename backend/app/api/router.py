@@ -778,8 +778,11 @@ def update_case(case_id: str, data: CaseUpdate, db: Session = Depends(get_db), u
 
 
 @router.post("/cases/{case_id}/status")
-def change_case_status(case_id: str, data: StatusIn, db: Session = Depends(get_db), user: User = Depends(require_roles(*MANAGER_ROLES))):
+def change_case_status(case_id: str, data: StatusIn, db: Session = Depends(get_db), user: User = Depends(require_roles("ADMIN", "OPERATIONS_MANAGER", "RECORDER"))):
     obj = get_case(db, case_id)
+    require_case_access(user, obj)
+    if user.role == "RECORDER" and not (obj.status == "OPEN" and data.target == "IN_PROGRESS"):
+        raise HTTPException(403, "ثبت‌کننده فقط می‌تواند عملیات را شروع کند")
     if data.version != obj.version: raise HTTPException(409, detail={"message": "تعارض نسخه پرونده", "server_version": obj.version})
     allowed = {"OPEN": {"IN_PROGRESS"}, "IN_PROGRESS": {"OPEN", "READY_FOR_ACCOUNTING"},
                "READY_FOR_ACCOUNTING": {"IN_PROGRESS"}, "EXPORTED": {"CLOSED"}, "CLOSED": set()}
