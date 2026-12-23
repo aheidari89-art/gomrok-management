@@ -1,6 +1,9 @@
-import { getLocalDeviceId } from '../platform/device';
+import { getLocalDeviceId, isNativeAndroid } from '../platform/device';
 const DESKTOP_ORIGIN = (window as unknown as { gomrokDesktop?: { backendOrigin?: string } }).gomrokDesktop?.backendOrigin;
-const DEFAULT_API_BASE = (DESKTOP_ORIGIN ? `${DESKTOP_ORIGIN}/api` : (import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000/api')).replace(/\/$/, '');
+// The Android app talks to the server PC over Wi-Fi, so localhost cannot work there.
+// VITE_API_BASE_URL (or the address saved on the login screen) overrides this default.
+const ANDROID_DEFAULT_API_BASE = 'http://10.66.50.145:8000/api';
+const DEFAULT_API_BASE = (DESKTOP_ORIGIN ? `${DESKTOP_ORIGIN}/api` : (import.meta.env.VITE_API_BASE_URL || (isNativeAndroid() ? ANDROID_DEFAULT_API_BASE : 'http://localhost:8000/api'))).replace(/\/$/, '');
 const API_BASE_KEY = 'gm_api_base';
 /** Server address can be changed on the login screen, so the APK need not be rebuilt when the server is ready. */
 function normalizeApiBase(value: string): string {

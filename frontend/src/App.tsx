@@ -18,6 +18,7 @@ import AccountingInbox from './AccountingInbox';
 import DiagnosticsPage, { ConnectionDiagnostics, desktopBridge } from './DiagnosticsPage';
 import { createDevicePackage, downloadDevicePackage, encryptDevicePackage } from './transfer/device-package';
 import { isNativeAndroid } from './platform/device';
+import { downloadUpdateApk, installDownloadedUpdate } from './services/appUpdate';
 import pkg from '../package.json';
 import { formatMoney, formatNumber, parseAmount, formatAmountInput } from './services/number';
 import { AmountInput, Field } from './components/Fields';
@@ -36,10 +37,12 @@ const dateText = (value?: string) => formatJalaliDateTime(value);
 const roles: Record<string,string> = { ADMIN: 'مدیر سیستم', OPERATIONS_MANAGER: 'مدیر عملیات', RECORDER: 'ثبت‌کننده', ACCOUNTING: 'حسابداری' };
 const statusNames: Record<string,string> = { OPEN: 'باز', IN_PROGRESS: 'در حال ترخیص', READY_FOR_ACCOUNTING: 'آماده حسابداری', EXPORTED: 'ارسال‌شده', CLOSED: 'بسته‌شده' };
 const STALLED_AFTER_DAYS = 7;
+type UpdateFlow = { stage: 'downloading' | 'guide' | 'error'; path?: string; sameSignature?: boolean; error?: string; needsPermission?: boolean };
 
 export default function App() {
   const [user, setUser] = useState<User | null>(null); // always start signed out: the login screen is shown every time the app opens
   const [updateInfo, setUpdateInfo] = useState<{ version: string; url: string } | null>(null);
+  const [updateFlow, setUpdateFlow] = useState<UpdateFlow | null>(null);
   useEffect(() => { onSessionExpired(() => { setUser(null); setNotice(''); }); return () => onSessionExpired(null); }, []);
   useEffect(() => {
     if (!isNativeAndroid()) return;
@@ -145,17 +148,26 @@ export default function App() {
       await loadLocal();
       if (syncError) { setNotice(`همگام‌سازی انجام نشد: ${syncError.message}`); return; }
       const parts: string[] = [];
-      if (result?.done) parts.push(`${result.done} عملیات همگام شد`);
-      if (result?.failed) {
-        const first = (await allQueue()).find(item => item.status === 'FAILED' || item.status === 'CONFLICT')?.error;
-        parts.push(`${result.failed} مورد نیازمند بررسی است${first ? `: ${first}` : ''}`);
-      }
+      if (result?.done) parts.push(`${formatNumber(result.done)} عملیات همگام شد`);
+      const queueNow = await allQueue();
+      const own = queueNow.filter(item => item.owner_user_id === syncOwnerId);
+      const conflicts = own.filter(item => item.status === 'CONFLICT');
+      const failed = own.filter(item => item.status === 'FAILED');
+      const held = own.filter(item => item.status !== 'CONFLICT' && item.status !== 'FAILED' && Boolean(item.blocked_by));
+      const waiting = own.filter(item => item.status !== 'CONFLICT' && item.status !== 'FAILED' && !item.blocked_by);
+      const unowned = queueNow.filter(item => !item.owner_user_id);
+      if (failed.length) parts.push(`${formatNumber(failed.length)} مورد ناموفق ماند: ${failed[0].error || 'خطای همگام‌سازی'}`);
+      if (conflicts.length) parts.push(`${formatNumber(conflicts.length)} مورد تعارض دارد؛ در «صف همگام‌سازی» «بررسی با سرور» یا «کنار گذاشتن» را بزنید`);
+      if (held.length) parts.push(`${formatNumber(held.length)} مورد پشت تعارض مانده است`);
+      if (waiting.length) parts.push(`${formatNumber(waiting.length)} مورد هنوز در صف است؛ دوباره «همگام‌سازی» را بزنید`);
+      if (unowned.length) parts.push(`${formatNumber(unowned.length)} مورد قدیمی بدون کاربر در صف مانده است؛ در «صف همگام‌سازی» آن را بررسی کنید`);
       if (readError) {
         const hint = result?.done ? ' عملیات همگام‌شده روی سرور ثبت شده است.' : '';
         setNotice(`${parts.join('، ')}${parts.length ? '. ' : ''}خواندن اطلاعات تازه از سرور انجام نشد: ${readError.message}.${hint}`);
         return;
       }
       if (parts.length) setNotice(`${parts.join('، ')}.`);
+      else setNotice('موردی در صف نیست؛ همه عملیات همگام شده است.');
     } finally { setBusy(false); }
   }, [loadLocal, user?.id, singleUser]);
 
@@ -509,6 +521,28 @@ export default function App() {
     const result = await api<any>('/categories', { method: 'POST', body: JSON.stringify(body) }); if (!singleUser) await putLocal('categories', result); await loadLocal(); setNotice('دسته هزینه ثبت شد.');
   }
 
+  async function startUpdateDownload() {
+    if (!updateInfo || updateFlow?.stage === 'downloading') return;
+    setUpdateFlow({ stage: 'downloading' });
+    try {
+      const result = await downloadUpdateApk(updateInfo.url);
+      setUpdateFlow({ stage: 'guide', path: result.path, sameSignature: result.sameSignature });
+    } catch (error: any) {
+      setUpdateFlow({ stage: 'error', error: error?.message || 'دانلود بروزرسانی انجام نشد.' });
+    }
+  }
+  async function openUpdateInstaller() {
+    if (!updateInfo || !updateFlow?.path) return;
+    try {
+      const result = await installDownloadedUpdate(updateFlow.path);
+      if (result.needsPermission) setUpdateFlow({ ...updateFlow, needsPermission: true });
+      else setNotice('پنجرهٔ نصب اندروید باز شد؛ «نصب» را بزنید.');
+    } catch (error: any) {
+      setNotice(error?.message || 'باز کردن پنجرهٔ نصب انجام نشد.');
+    }
+  }
+  function closeUpdate() { setUpdateInfo(null); setUpdateFlow(null); }
+
   if (!user) {
     // The single-user edition opens its own database; every other build waits for the server's answer, so the phone must not talk about a local database.
     if (modeLoading || (singleUser && mode?.auto_login && !autoError)) return <div className="login-screen"><div className="login-card"><div className="brand-mark big">گ</div><h1>سامانه جامع مدیریت عملیات گمرکی</h1><p>{singleUser ? 'در حال آماده‌سازی پایگاه داده اختصاصی…' : 'در حال بررسی اتصال به سرور…'}</p></div></div>;
@@ -539,11 +573,43 @@ export default function App() {
       <div className="sidebar-bottom"><div className="user-card"><div className="avatar">{user.full_name?.slice(0,1) || 'ک'}</div><div className="user-info"><b>{user.full_name}</b><small>{singleUser ? 'مالک · همه بخش‌ها' : `${roles[user.role] || user.role}${user.user_code ? ` · ${user.user_code}` : ''}`}</small></div></div>{(!singleUser || mode?.lock_enabled) && <button className="logout" onClick={signOut}>{singleUser ? 'قفل برنامه' : 'خروج از حساب'}</button>}</div>
     </aside>
     <main className="main-area">
-      {updateInfo && (
+      {updateInfo && !updateFlow && (
         <div className="notice" role="status">
           <span>نسخهٔ تازه {updateInfo.version} برای Android موجود است.</span>
-          <button className="primary" onClick={() => window.open(updateInfo.url, '_system')}>دانلود</button>
-          <button onClick={() => setUpdateInfo(null)}>×</button>
+          <button className="primary" onClick={startUpdateDownload}>دانلود</button>
+          <button onClick={closeUpdate}>×</button>
+        </div>
+      )}
+      {updateInfo && updateFlow && (
+        <div className="panel" style={{ margin: '14px 24px 0' }}>
+          {updateFlow.stage === 'downloading' && <p style={{ margin: 0 }}>در حال دانلود بروزرسانی نسخه {updateInfo.version}…</p>}
+          {updateFlow.stage === 'error' && (<>
+            <p style={{ margin: 0 }}>دانلود بروزرسانی انجام نشد: {updateFlow.error}</p>
+            <div style={{ display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
+              <button className="primary" onClick={startUpdateDownload}>تلاش دوباره</button>
+              <button className="secondary" onClick={() => window.open(updateInfo.url, '_system')}>دانلود در مرورگر</button>
+              <button className="secondary" onClick={closeUpdate}>بستن</button>
+            </div>
+          </>)}
+          {updateFlow.stage === 'guide' && (<>
+            <h2>راهنمای نصب نسخه {updateInfo.version}</h2>
+            <p className="muted">فایل بروزرسانی دانلود شد. برای نصب:</p>
+            <ol style={{ margin: '8px 0', paddingInlineStart: 20, fontSize: 12, lineHeight: 2 }}>
+              <li>دکمهٔ «نصب» را بزنید.</li>
+              <li>اگر اندروید اجازهٔ نصب از این برنامه را خواست، آن را روشن کنید.</li>
+              <li>در پنجرهٔ اندروید، «نصب» را بزنید.</li>
+            </ol>
+            {updateFlow.sameSignature === false && (
+              <div className="warning">امضای این نسخه با نسخهٔ نصب‌شده روی گوشی یکی نیست، بنابراین نسخهٔ جدید روی اپ فعلی نصب نمی‌شود. ابتدا اپ قدیمی را حذف کنید (اطلاعات ذخیره‌شده روی سرور از بین نمی‌رود؛ اگر مورد ارسال‌نشده دارید، اول صف همگام‌سازی را خالی کنید) و سپس دکمهٔ «نصب» را بزنید. بعد از نصب، یک بار با نام کاربری و رمز وارد شوید و نشانی سرور را وارد کنید.</div>
+            )}
+            {updateFlow.needsPermission && (
+              <div className="warning">صفحهٔ «نصب برنامه‌های ناشناس» باز شد. گزینهٔ «اجازه دادن از این منبع» را روشن کنید، به برنامه برگردید و دوباره دکمهٔ «نصب» را بزنید.</div>
+            )}
+            <div style={{ display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
+              <button className="primary" onClick={openUpdateInstaller}>نصب</button>
+              <button className="secondary" onClick={closeUpdate}>بستن</button>
+            </div>
+          </>)}
         </div>
       )}
       <header className="topbar"><div className="mobile-brand">سامانه مدیریت عملیات گمرکی</div><div className="top-status">{singleUser ? <span className="network on"><i />نسخه تک‌کاربره · پایگاه داده اختصاصی</span> : <span className={`network ${online?'on':'off'}`}><i />{online?'متصل به اینترنت':'حالت آفلاین'}</span>}{!singleUser && <span className="queue-badge">صف همگام‌سازی: {pending}</span>}{!singleUser && <button className="sync-btn" onClick={() => syncNow()} disabled={busy || !online || !hasToken()}>{busy?'در حال همگام‌سازی…':'همگام‌سازی ↻'}</button>}</div></header>
@@ -580,7 +646,7 @@ function LoginScreen({ onSubmit, error, online, mode, autoError, onRetry, biomet
     <label>نام کاربری<input name="username" autoComplete="username" required readOnly={single} defaultValue={single ? (mode?.owner_username || '') : ''} /></label>
     <label>رمز عبور<input name="password" type="password" autoComplete="current-password" required autoFocus={single} /></label>
     <details><summary>عیب‌یابی اتصال</summary><ConnectionDiagnostics /></details>
-    {!single && <details><summary>نشانی سرور</summary><label>نشانی سرور (برای اولین ورود)<input name="server_url" dir="ltr" placeholder="192.168.1.10:8000" defaultValue={getApiBase()} /></label></details>}
+    {!single && <label>نشانی سرور<input name="server_url" dir="ltr" placeholder="192.168.1.10:8000" defaultValue={getApiBase()} /><small>اگر نشانی رایانهٔ سرور عوض شده است، اینجا وارد کنید.</small></label>}
     {error && <div className="error">{error}</div>}
     <button className="primary full" disabled={!online && !desktopBridge() && !isNativeAndroid()}>ورود به سامانه</button>
     {biometricReady && <button type="button" className="secondary full" onClick={onBiometric} disabled={biometricBusy}>{biometricBusy ? 'در انتظار اثر انگشت…' : 'ورود با اثر انگشت'}</button>}
