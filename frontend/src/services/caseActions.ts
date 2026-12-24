@@ -24,6 +24,7 @@ const NEXT_STEP: Record<string, string> = {
 
 export function caseActions(role: string | undefined, status: string): CaseAction[] {
   if (role === 'RECORDER') return status === 'OPEN' ? BY_STATUS.OPEN : [];
+  if (role === 'ACCOUNTING') return status === 'READY_FOR_ACCOUNTING' || status === 'EXPORTED' ? (BY_STATUS[status] || []) : [];
   if (!role || !MANAGERS.includes(role)) return [];
   return BY_STATUS[status] || [];
 }

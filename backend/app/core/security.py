@@ -97,7 +97,7 @@ def can_view_case(user: User, case) -> bool:
     if user.role in {"ADMIN", "OPERATIONS_MANAGER"}:
         return True
     if user.role == "ACCOUNTING":
-        return case.status in {"READY_FOR_ACCOUNTING", "EXPORTED", "CLOSED"}
+        return case.status in {"READY_FOR_ACCOUNTING", "EXPORTED", "CLOSED"} or case.created_by == user.id
     return case.created_by == user.id
 
 

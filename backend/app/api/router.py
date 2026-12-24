@@ -49,6 +49,8 @@ router = APIRouter()
 log = logging.getLogger("gomrok")
 ADMIN_ROLES = ("ADMIN",)
 MANAGER_ROLES = ("ADMIN", "OPERATIONS_MANAGER")
+ENTRY_ROLES = ("ADMIN", "OPERATIONS_MANAGER", "RECORDER", "ACCOUNTING")
+BANK_ROLES = ("ADMIN", "OPERATIONS_MANAGER", "ACCOUNTING")
 CASE_READ_ROLES = ("ADMIN", "OPERATIONS_MANAGER", "ACCOUNTING", "RECORDER")
 
 
@@ -234,10 +236,8 @@ def get_case(db: Session, case_id: str) -> TruckCase:
 
 
 def can_edit_case(user: User, case: TruckCase):
-    if user.role == "ACCOUNTING":
-        raise HTTPException(403, "نقش حسابداری فقط مجوز مشاهده و دریافت اطلاعات را دارد")
     require_case_access(user, case)
-    if case.status in {"READY_FOR_ACCOUNTING", "EXPORTED", "CLOSED"} and user.role not in MANAGER_ROLES:
+    if case.status in {"READY_FOR_ACCOUNTING", "EXPORTED", "CLOSED"} and user.role not in (*MANAGER_ROLES, "ACCOUNTING"):
         raise HTTPException(409, "پرونده تأیید یا ارسال شده است؛ اصلاح فقط با مجوز مدیر عملیات مجاز است")
 
 
@@ -597,7 +597,7 @@ def list_drivers(q: str = Query(default="", max_length=100), db: Session = Depen
 
 
 @router.post("/drivers", status_code=201)
-def create_driver(data: DriverIn, db: Session = Depends(get_db), user: User = Depends(require_roles("ADMIN", "OPERATIONS_MANAGER", "RECORDER"))):
+def create_driver(data: DriverIn, db: Session = Depends(get_db), user: User = Depends(require_roles(*ENTRY_ROLES))):
     payload = data.model_dump(); obj_id = payload.pop("id", None)
     obj = db.get(Driver, obj_id) if obj_id else None
     if obj:
@@ -610,7 +610,7 @@ def create_driver(data: DriverIn, db: Session = Depends(get_db), user: User = De
 
 
 @router.patch("/drivers/{driver_id}")
-def update_driver(driver_id: str, data: DriverUpdate, db: Session = Depends(get_db), user: User = Depends(require_roles("ADMIN", "OPERATIONS_MANAGER", "RECORDER"))):
+def update_driver(driver_id: str, data: DriverUpdate, db: Session = Depends(get_db), user: User = Depends(require_roles(*ENTRY_ROLES))):
     obj = db.get(Driver, driver_id)
     if not obj: raise HTTPException(404, "راننده یافت نشد")
     old = driver_dict(obj)
@@ -627,7 +627,7 @@ def list_owners(q: str = Query(default="", max_length=100), db: Session = Depend
 
 
 @router.post("/owners", status_code=201)
-def create_owner(data: OwnerIn, db: Session = Depends(get_db), user: User = Depends(require_roles("ADMIN", "OPERATIONS_MANAGER", "RECORDER"))):
+def create_owner(data: OwnerIn, db: Session = Depends(get_db), user: User = Depends(require_roles(*ENTRY_ROLES))):
     payload = data.model_dump(); obj_id = payload.pop("id", None)
     obj = db.get(CargoOwner, obj_id) if obj_id else None
     if obj:
@@ -640,7 +640,7 @@ def create_owner(data: OwnerIn, db: Session = Depends(get_db), user: User = Depe
 
 
 @router.patch("/owners/{owner_id}")
-def update_owner(owner_id: str, data: OwnerUpdate, db: Session = Depends(get_db), user: User = Depends(require_roles("ADMIN", "OPERATIONS_MANAGER", "RECORDER"))):
+def update_owner(owner_id: str, data: OwnerUpdate, db: Session = Depends(get_db), user: User = Depends(require_roles(*ENTRY_ROLES))):
     obj = db.get(CargoOwner, owner_id)
     if not obj: raise HTTPException(404, "صاحب بار یافت نشد")
     old = owner_dict(obj)
@@ -683,7 +683,7 @@ def update_category(category_id: str, data: CategoryIn, db: Session = Depends(ge
 
 
 @router.post("/cases", status_code=201)
-def create_case(data: CaseIn, db: Session = Depends(get_db), user: User = Depends(require_roles("ADMIN", "OPERATIONS_MANAGER", "RECORDER"))):
+def create_case(data: CaseIn, db: Session = Depends(get_db), user: User = Depends(require_roles(*ENTRY_ROLES))):
     if data.driver_id and not db.get(Driver, data.driver_id): raise HTTPException(422, "راننده انتخاب‌شده وجود ندارد")
     if data.cargo_owner_id and not db.get(CargoOwner, data.cargo_owner_id): raise HTTPException(422, "صاحب بار انتخاب‌شده وجود ندارد")
     # Case number collision is guarded by its unique DB index; retry a few times under concurrent requests.
@@ -740,7 +740,7 @@ def list_cases(q: str = Query(default="", max_length=100), status_filter: str | 
     stmt = select(TruckCase).options(joinedload(TruckCase.driver), joinedload(TruckCase.cargo_owner),
                                      joinedload(TruckCase.expenses), joinedload(TruckCase.attachments))
     if user.role == "RECORDER": stmt = stmt.where(TruckCase.created_by == user.id)
-    if user.role == "ACCOUNTING": stmt = stmt.where(TruckCase.status.in_(["READY_FOR_ACCOUNTING", "EXPORTED", "CLOSED"]))
+    if user.role == "ACCOUNTING": stmt = stmt.where(or_(TruckCase.status.in_(["READY_FOR_ACCOUNTING", "EXPORTED", "CLOSED"]), TruckCase.created_by == user.id))
     if q:
         stmt = stmt.outerjoin(Driver, TruckCase.driver_id == Driver.id).outerjoin(CargoOwner, TruckCase.cargo_owner_id == CargoOwner.id).where(
             or_(TruckCase.case_number.ilike(f"%{q}%"), TruckCase.tractor_plate.ilike(f"%{q}%"),
@@ -778,11 +778,13 @@ def update_case(case_id: str, data: CaseUpdate, db: Session = Depends(get_db), u
 
 
 @router.post("/cases/{case_id}/status")
-def change_case_status(case_id: str, data: StatusIn, db: Session = Depends(get_db), user: User = Depends(require_roles("ADMIN", "OPERATIONS_MANAGER", "RECORDER"))):
+def change_case_status(case_id: str, data: StatusIn, db: Session = Depends(get_db), user: User = Depends(require_roles(*ENTRY_ROLES))):
     obj = get_case(db, case_id)
     require_case_access(user, obj)
     if user.role == "RECORDER" and not (obj.status == "OPEN" and data.target == "IN_PROGRESS"):
         raise HTTPException(403, "ثبت‌کننده فقط می‌تواند عملیات را شروع کند")
+    if user.role == "ACCOUNTING" and not (obj.status in {"READY_FOR_ACCOUNTING", "EXPORTED"} and data.target in {"IN_PROGRESS", "CLOSED"}):
+        raise HTTPException(403, "نقش حسابداری فقط می‌تواند وضعیت پرونده‌های آماده و صادرشده را تغییر دهد")
     if data.version != obj.version: raise HTTPException(409, detail={"message": "تعارض نسخه پرونده", "server_version": obj.version})
     allowed = {"OPEN": {"IN_PROGRESS"}, "IN_PROGRESS": {"OPEN", "READY_FOR_ACCOUNTING"},
                "READY_FOR_ACCOUNTING": {"IN_PROGRESS"}, "EXPORTED": {"CLOSED"}, "CLOSED": set()}
@@ -801,7 +803,7 @@ def change_case_status(case_id: str, data: StatusIn, db: Session = Depends(get_d
 
 
 @router.post("/expenses", status_code=201)
-def create_expense(data: ExpenseIn, db: Session = Depends(get_db), user: User = Depends(require_roles("ADMIN", "OPERATIONS_MANAGER", "RECORDER"))):
+def create_expense(data: ExpenseIn, db: Session = Depends(get_db), user: User = Depends(require_roles(*ENTRY_ROLES))):
     request_hash = request_payload_hash(data)
     existing = db.scalar(select(Expense).where(Expense.client_uuid == data.client_uuid))
     if existing:
@@ -868,7 +870,7 @@ def delete_expense(expense_id: str, db: Session = Depends(get_db), user: User = 
 
 
 @router.post("/receipts", status_code=201)
-def create_receipt(data: ReceiptIn, db: Session = Depends(get_db), user: User = Depends(require_roles("ADMIN", "OPERATIONS_MANAGER", "RECORDER"))):
+def create_receipt(data: ReceiptIn, db: Session = Depends(get_db), user: User = Depends(require_roles(*ENTRY_ROLES))):
     require_receipt_amount(data.amount_rial, data.amount_usd)
     request_hash = request_payload_hash(data)
     existing = db.scalar(select(Receipt).where(Receipt.client_uuid == data.client_uuid))
@@ -942,7 +944,7 @@ def list_banks(active_only: bool = False, db: Session = Depends(get_db), user: U
 
 
 @router.post("/banks", status_code=201)
-def create_bank(data: BankIn, db: Session = Depends(get_db), user: User = Depends(require_roles(*MANAGER_ROLES))):
+def create_bank(data: BankIn, db: Session = Depends(get_db), user: User = Depends(require_roles(*BANK_ROLES))):
     if db.scalar(select(BankAccount).where(BankAccount.account_title == data.account_title.strip())):
         raise HTTPException(409, "عنوان حساب تکراری است")
     fields = data.model_dump()
@@ -954,7 +956,7 @@ def create_bank(data: BankIn, db: Session = Depends(get_db), user: User = Depend
 
 
 @router.patch("/banks/{bank_id}")
-def update_bank(bank_id: str, data: BankUpdate, db: Session = Depends(get_db), user: User = Depends(require_roles(*MANAGER_ROLES))):
+def update_bank(bank_id: str, data: BankUpdate, db: Session = Depends(get_db), user: User = Depends(require_roles(*BANK_ROLES))):
     obj = db.get(BankAccount, bank_id)
     if not obj: raise HTTPException(404, "حساب بانکی یافت نشد")
     if data.version != obj.version: raise HTTPException(409, detail={"message": "تعارض نسخه حساب", "server_version": obj.version})
@@ -982,7 +984,7 @@ def list_bank_lines(bank_account: str | None = None, limit: int = Query(default=
 
 
 @router.post("/bank-lines", status_code=201)
-def create_bank_line(data: BankLineIn, db: Session = Depends(get_db), user: User = Depends(require_roles(*MANAGER_ROLES))):
+def create_bank_line(data: BankLineIn, db: Session = Depends(get_db), user: User = Depends(require_roles(*BANK_ROLES))):
     if data.debit_rial <= 0 and data.credit_rial <= 0:
         raise HTTPException(422, "مبلغ برداشت یا واریز را وارد کنید")
     require_bank_account(db, data.bank_account)
@@ -996,7 +998,7 @@ def create_bank_line(data: BankLineIn, db: Session = Depends(get_db), user: User
 
 
 @router.patch("/bank-lines/{line_id}")
-def update_bank_line(line_id: str, data: BankLineUpdate, db: Session = Depends(get_db), user: User = Depends(require_roles(*MANAGER_ROLES))):
+def update_bank_line(line_id: str, data: BankLineUpdate, db: Session = Depends(get_db), user: User = Depends(require_roles(*BANK_ROLES))):
     obj = db.get(BankLine, line_id)
     if not obj or obj.is_deleted: raise HTTPException(404, "ردیف صورتحساب یافت نشد")
     if data.version != obj.version: raise HTTPException(409, detail={"message": "تعارض نسخه ردیف", "server_version": obj.version})
@@ -1013,7 +1015,7 @@ def update_bank_line(line_id: str, data: BankLineUpdate, db: Session = Depends(g
 
 
 @router.delete("/bank-lines/{line_id}")
-def delete_bank_line(line_id: str, db: Session = Depends(get_db), user: User = Depends(require_roles(*MANAGER_ROLES))):
+def delete_bank_line(line_id: str, db: Session = Depends(get_db), user: User = Depends(require_roles(*BANK_ROLES))):
     obj = db.get(BankLine, line_id)
     if not obj or obj.is_deleted: raise HTTPException(404, "ردیف صورتحساب یافت نشد")
     old = bank_line_dict(obj)
@@ -1031,7 +1033,7 @@ def list_expenses(case_id: str, db: Session = Depends(get_db), user: User = Depe
 
 @router.post("/cases/{case_id}/attachments", status_code=201)
 async def upload_attachment(case_id: str, file: UploadFile = File(...), expense_id: str | None = Form(default=None),
-                           db: Session = Depends(get_db), user: User = Depends(require_roles("ADMIN", "OPERATIONS_MANAGER", "RECORDER"))):
+                           db: Session = Depends(get_db), user: User = Depends(require_roles(*ENTRY_ROLES))):
     case = get_case(db, case_id); can_edit_case(user, case)
     expense_id = expense_id or None
     if expense_id:
