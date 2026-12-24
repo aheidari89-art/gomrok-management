@@ -781,8 +781,9 @@ def update_case(case_id: str, data: CaseUpdate, db: Session = Depends(get_db), u
 def change_case_status(case_id: str, data: StatusIn, db: Session = Depends(get_db), user: User = Depends(require_roles(*ENTRY_ROLES))):
     obj = get_case(db, case_id)
     require_case_access(user, obj)
-    if user.role == "RECORDER" and not (obj.status == "OPEN" and data.target == "IN_PROGRESS"):
-        raise HTTPException(403, "ثبت‌کننده فقط می‌تواند عملیات را شروع کند")
+    if user.role == "RECORDER" and not ((obj.status == "OPEN" and data.target == "IN_PROGRESS") or
+                                         (obj.status == "IN_PROGRESS" and data.target == "READY_FOR_ACCOUNTING")):
+        raise HTTPException(403, "ثبت‌کننده فقط می‌تواند عملیات را شروع کند یا پرونده را آماده حسابداری کند")
     if user.role == "ACCOUNTING" and not (obj.status in {"READY_FOR_ACCOUNTING", "EXPORTED"} and data.target in {"IN_PROGRESS", "CLOSED"}):
         raise HTTPException(403, "نقش حسابداری فقط می‌تواند وضعیت پرونده‌های آماده و صادرشده را تغییر دهد")
     if data.version != obj.version: raise HTTPException(409, detail={"message": "تعارض نسخه پرونده", "server_version": obj.version})

@@ -1,4 +1,4 @@
-"""A RECORDER may start only their own OPEN case (OPEN -> IN_PROGRESS)."""
+"""A RECORDER may start their own OPEN case (OPEN -> IN_PROGRESS) and mark it ready for accounting (IN_PROGRESS -> READY_FOR_ACCOUNTING)."""
 from conftest import make_case
 
 RECORDER_PASSWORD = 'Recorder-Password-123!'
@@ -56,4 +56,39 @@ def test_recorder_cannot_use_other_target_on_own_open_case(client, admin_headers
     case = make_case(client, recorder)
     r = client.post(f'/api/cases/{case["id"]}/status', headers=recorder,
                     json={'version': case['version'], 'target': 'READY_FOR_ACCOUNTING'})
+    assert r.status_code == 403, r.text
+
+
+def test_recorder_marks_own_case_ready_for_accounting(client, admin_headers):
+    recorder = make_recorder(client, admin_headers)
+    case = make_case(client, recorder)
+    started = start(client, recorder, case['id'], case['version'])
+    assert started.status_code == 200, started.text
+    r = client.post(f'/api/cases/{case["id"]}/status', headers=recorder,
+                    json={'version': started.json()['version'], 'target': 'READY_FOR_ACCOUNTING',
+                          'no_pending_local_operations': True})
+    assert r.status_code == 200, r.text
+    assert r.json()['status'] == 'READY_FOR_ACCOUNTING'
+
+
+def test_recorder_needs_sync_confirmation_to_mark_ready(client, admin_headers):
+    recorder = make_recorder(client, admin_headers)
+    case = make_case(client, recorder)
+    started = start(client, recorder, case['id'], case['version'])
+    r = client.post(f'/api/cases/{case["id"]}/status', headers=recorder,
+                    json={'version': started.json()['version'], 'target': 'READY_FOR_ACCOUNTING',
+                          'no_pending_local_operations': False})
+    assert r.status_code == 409, r.text
+
+
+def test_recorder_cannot_return_ready_case(client, admin_headers):
+    recorder = make_recorder(client, admin_headers)
+    case = make_case(client, recorder)
+    started = start(client, recorder, case['id'], case['version'])
+    ready = client.post(f'/api/cases/{case["id"]}/status', headers=recorder,
+                        json={'version': started.json()['version'], 'target': 'READY_FOR_ACCOUNTING',
+                              'no_pending_local_operations': True})
+    assert ready.status_code == 200, ready.text
+    r = client.post(f'/api/cases/{case["id"]}/status', headers=recorder,
+                    json={'version': ready.json()['version'], 'target': 'IN_PROGRESS'})
     assert r.status_code == 403, r.text
