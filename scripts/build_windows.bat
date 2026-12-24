@@ -48,7 +48,9 @@ if errorlevel 1 exit /b 1
 
 echo [STAGE] Electron installer packaging
 set CSC_IDENTITY_AUTO_DISCOVERY=false
-if exist "%LOCALAPPDATA%\electron-builder\Cache\winCodeSign" rmdir /s /q "%LOCALAPPDATA%\electron-builder\Cache\winCodeSign"
+rem Keep the extracted winCodeSign cache: extracting it again needs admin rights (the archive has macOS symlinks).
+rem Remove only old archive files if any are left.
+if exist "%LOCALAPPDATA%\electron-builder\Cache\winCodeSign" del /q "%LOCALAPPDATA%\electron-builder\Cache\winCodeSign\*.7z" >nul 2>nul
 if exist release rmdir /s /q release
 if exist release (echo [ERROR] Could not remove old Windows output. Close the app and retry.& exit /b 1)
 rem A real signing certificate comes from the Azure settings in the environment.
