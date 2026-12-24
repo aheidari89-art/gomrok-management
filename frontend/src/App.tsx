@@ -41,6 +41,9 @@ type UpdateFlow = { stage: 'downloading' | 'guide' | 'error'; path?: string; sam
 
 export default function App() {
   const [user, setUser] = useState<User | null>(null); // always start signed out: the login screen is shown every time the app opens
+  // A load that started before login finished must filter with the user signed in now, not the old empty value.
+  const currentUserRef = useRef<User | null>(user);
+  currentUserRef.current = user;
   const [updateInfo, setUpdateInfo] = useState<{ version: string; url: string } | null>(null);
   const [updateFlow, setUpdateFlow] = useState<UpdateFlow | null>(null);
   useEffect(() => { onSessionExpired(() => { setUser(null); setNotice(''); }); return () => onSessionExpired(null); }, []);
@@ -102,11 +105,12 @@ export default function App() {
 
   const [attachments, setAttachments] = useState<any[]>([]);
   const loadLocal = useCallback(async () => {
+    const viewer = currentUserRef.current;
     let cs: any[], ds: any[], os: any[], cats: any[], exps: any[], q: QueueItem[] = [], p = 0;
     if (singleUser) {
       // Single-user edition: the dedicated database is the only copy of the data. It is read directly, so there
       // is no device cache to go stale and nothing waiting to be synchronised.
-      if (!user || !hasToken()) return;
+      if (!viewer || !hasToken()) return;
       try {
         const data = await api<any>('/sync/bootstrap');
         cs = (data.cases || []).map((c: any) => ({ ...c, sync_status: 'SYNCED' }));
@@ -119,7 +123,7 @@ export default function App() {
         getAllLocal('cases'), getAllLocal('drivers'), getAllLocal('owners'), getAllLocal('categories'), getAllLocal('expenses'), allQueue(), countPending(user?.id)
       ]);
     }
-    const visibleCases = cs.filter((c: any) => user?.role === 'RECORDER' ? c.created_by === user.id : user?.role === 'ACCOUNTING' ? (['READY_FOR_ACCOUNTING','EXPORTED','CLOSED'].includes(c.status) || c.created_by === user.id) : Boolean(user));
+    const visibleCases = cs.filter((c: any) => viewer?.role === 'RECORDER' ? c.created_by === viewer.id : viewer?.role === 'ACCOUNTING' ? (['READY_FOR_ACCOUNTING','EXPORTED','CLOSED'].includes(c.status) || c.created_by === viewer.id) : Boolean(viewer));
     setCases(visibleCases.map((c: any) => {
       const caseExpenses = exps.filter((e: any) => e.truck_case_id === c.id && !e.is_deleted);
       const fixedTotal = caseExpenses.filter((e: any) => e.expense_type === 'FIXED').reduce((sum: number, e: any) => sum + e.amount_rial, 0);
@@ -130,7 +134,7 @@ export default function App() {
         variable_total_rial: variableTotal, total_expenses_rial: totalExpenses,
         total_receipts_rial: totalReceipts, balance_rial: totalExpenses - totalReceipts };
     }).sort((a: any,b: any) => b.entry_at.localeCompare(a.entry_at)));
-    setDrivers(ds); setOwners(os); setCategories(cats); setQueue(q.filter((item: QueueItem) => item.owner_user_id === user?.id || !item.owner_user_id)); setPending(p);
+    setDrivers(ds); setOwners(os); setCategories(cats); setQueue(q.filter((item: QueueItem) => item.owner_user_id === viewer?.id || !item.owner_user_id)); setPending(p);
   }, [user?.id, user?.role, singleUser]);
 
   const syncNow = useCallback(async (ownerUserId?: string) => {
