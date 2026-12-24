@@ -104,8 +104,8 @@ export default function App() {
   const can = (key: string) => canSeeModule(user, moduleRules, key);
 
   const [attachments, setAttachments] = useState<any[]>([]);
-  const loadLocal = useCallback(async () => {
-    const viewer = currentUserRef.current;
+  const loadLocal = useCallback(async (viewerOverride?: User | null) => {
+    const viewer = viewerOverride ?? currentUserRef.current;
     let cs: any[], ds: any[], os: any[], cats: any[], exps: any[], q: QueueItem[] = [], p = 0;
     if (singleUser) {
       // Single-user edition: the dedicated database is the only copy of the data. It is read directly, so there
@@ -120,7 +120,7 @@ export default function App() {
       } catch (err: any) { setNotice(`خواندن اطلاعات از پایگاه داده انجام نشد: ${err.message}`); return; }
     } else {
       [cs, ds, os, cats, exps, q, p] = await Promise.all([
-        getAllLocal('cases'), getAllLocal('drivers'), getAllLocal('owners'), getAllLocal('categories'), getAllLocal('expenses'), allQueue(), countPending(user?.id)
+        getAllLocal('cases'), getAllLocal('drivers'), getAllLocal('owners'), getAllLocal('categories'), getAllLocal('expenses'), allQueue(), countPending(viewer?.id)
       ]);
     }
     const visibleCases = cs.filter((c: any) => viewer?.role === 'RECORDER' ? c.created_by === viewer.id : viewer?.role === 'ACCOUNTING' ? (['READY_FOR_ACCOUNTING','EXPORTED','CLOSED'].includes(c.status) || c.created_by === viewer.id) : Boolean(viewer));
@@ -195,7 +195,7 @@ export default function App() {
     void check();
     return () => { stopped = true; window.clearInterval(timer); document.removeEventListener('visibilitychange', onVisible); };
   }, [syncNow]);
-  useEffect(() => { if (user && !singleUser && hasToken() && serverReachable()) { refreshLocalCache().then(loadLocal).catch(() => loadLocal()); } }, [user, loadLocal]);
+  useEffect(() => { if (user && !singleUser && hasToken() && serverReachable()) { refreshLocalCache().then(() => loadLocal()).catch(() => loadLocal()); } }, [user, loadLocal]);
 
   useEffect(() => {
     if (user || modeLoading || !mode?.single_user || !mode.auto_login || autoError || autoRunning.current) return;
@@ -222,7 +222,10 @@ export default function App() {
     e.preventDefault(); setLoginError(''); const form = new FormData(e.currentTarget);
     const username = String(form.get('username') || ''); const password = String(form.get('password') || '');
     try { setApiBase(String(form.get('server_url') || '')); const u = await login(username, password); setUser(u); setNotice('ورود با موفقیت انجام شد.');
-      if (isNativeAndroid()) { await saveOfflineCredential(username, password, u); try { await refreshLocalCache(); await loadLocal(); } catch { setNotice('ورود انجام شد؛ اطلاعات محلی دستگاه بارگذاری شد.'); } }
+      if (isNativeAndroid()) await saveOfflineCredential(username, password, u);
+      // Fetch fresh data and show it right now with the user who just signed in, before any other effect runs.
+      try { await refreshLocalCache(); } catch { /* keep the local copy */ }
+      await loadLocal(u);
       await syncNow(u.id); }
     catch (err: any) {
       // Offline fallback (Android only) when the server could not be reached at all. It still requires the correct password.
