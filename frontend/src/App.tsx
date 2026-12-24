@@ -137,10 +137,21 @@ export default function App() {
     setDrivers(ds); setOwners(os); setCategories(cats); setQueue(q.filter((item: QueueItem) => item.owner_user_id === viewer?.id || !item.owner_user_id)); setPending(p);
   }, [user?.id, user?.role, singleUser]);
 
+  const busyRef = useRef(false);
+  const silentRefreshing = useRef(false);
+  // Pull fresh data from the server without a notice and without sending the queue. Unsent local records are kept.
+  const refreshSilently = useCallback(async () => {
+    if (singleUser || busyRef.current || silentRefreshing.current || !hasToken() || !serverReachable()) return;
+    silentRefreshing.current = true;
+    try { await refreshLocalCache(); await loadLocal(); } catch { /* keep the local copy when the server is busy or offline */ }
+    finally { silentRefreshing.current = false; }
+  }, [loadLocal, singleUser]);
+
   const syncNow = useCallback(async (ownerUserId?: string) => {
     if (singleUser) { await loadLocal(); return; }
     const syncOwnerId = ownerUserId || user?.id;
     if (!syncOwnerId || !serverReachable() || !hasToken()) { await loadLocal(); return; }
+    busyRef.current = true;
     setBusy(true);
     // Sending the queue and reading fresh data back are separate steps: a failed read must not look like a failed upload.
     let result: Awaited<ReturnType<typeof syncPending>> | null = null;
@@ -172,7 +183,7 @@ export default function App() {
       }
       if (parts.length) setNotice(`${parts.join('، ')}.`);
       else setNotice('موردی در صف نیست؛ همه عملیات همگام شده است.');
-    } finally { setBusy(false); }
+    } finally { busyRef.current = false; setBusy(false); }
   }, [loadLocal, user?.id, singleUser]);
 
   useEffect(() => { loadLocal(); }, [loadLocal]);
@@ -187,14 +198,20 @@ export default function App() {
       setOnline(ok);
       const cameBack = ok && !wasOnline.current;
       wasOnline.current = ok;
-      if (cameBack && hasToken()) await syncNow();
+      if (!hasToken()) return;
+      if (cameBack) { await syncNow(); return; }
+      // Changes made on other devices show up without pressing the sync button. Unsent local work is kept.
+      if (ok) await refreshSilently();
     };
     const onVisible = () => { if (document.visibilityState === 'visible') void check(); };
+    // Coming back to the window (click, alt-tab, un-minimize) refreshes at once.
+    const onFocus = () => { void check(); };
     document.addEventListener('visibilitychange', onVisible);
-    const timer = window.setInterval(onVisible, 20000);
+    window.addEventListener('focus', onFocus);
+    const timer = window.setInterval(onVisible, 15000);
     void check();
-    return () => { stopped = true; window.clearInterval(timer); document.removeEventListener('visibilitychange', onVisible); };
-  }, [syncNow]);
+    return () => { stopped = true; window.clearInterval(timer); document.removeEventListener('visibilitychange', onVisible); window.removeEventListener('focus', onFocus); };
+  }, [syncNow, refreshSilently]);
   useEffect(() => { if (user && !singleUser && hasToken() && serverReachable()) { refreshLocalCache().then(() => loadLocal()).catch(() => loadLocal()); } }, [user, loadLocal]);
 
   useEffect(() => {

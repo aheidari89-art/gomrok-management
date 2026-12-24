@@ -231,3 +231,53 @@ describe('conflict resolution', () => {
     expect(remaining[0].type).toBe('CREATE_DRIVER');
   });
 });
+
+describe('automatic server refresh', () => {
+  it('takes server changes but keeps an unsent local case and its pending update', async () => {
+    await db.putLocal('cases', { id: 'local1', case_number: 'آفلاین-1', status: 'OPEN', version: 1, sync_status: 'PENDING', entry_at: '2026-12-20T09:00:00+03:30' });
+    await db.addQueue('CREATE_CASE', { id: 'local1', tractor_plate: '11-222ب33' }, 'u1');
+    await db.putLocal('cases', { id: 'remote1', case_number: 'TR-1', status: 'OPEN', version: 1, sync_status: 'SYNCED', entry_at: '2026-12-18T09:00:00+03:30' });
+    await db.addQueue('UPDATE_CASE', { id: 'remote1', payload: { notes: 'محلی' } }, 'u1');
+    serve(() => ({
+      cases: [
+        { id: 'local1', case_number: 'TR-LOCAL', status: 'IN_PROGRESS', version: 5 },
+        { id: 'remote1', case_number: 'TR-1', status: 'IN_PROGRESS', version: 2 },
+        { id: 'remote2', case_number: 'TR-2', status: 'OPEN', version: 1 },
+      ],
+      drivers: [], owners: [], categories: [], expenses: [], attachments: [], deleted_case_ids: [],
+    }));
+
+    await sync.refreshLocalCache();
+
+    const cases = await db.getAllLocal('cases');
+    expect(cases.find(c => c.id === 'local1')).toMatchObject({ case_number: 'آفلاین-1', status: 'OPEN', version: 1, sync_status: 'PENDING' });
+    expect(cases.find(c => c.id === 'remote1')).toMatchObject({ status: 'OPEN', version: 1, sync_status: 'SYNCED' });
+    expect(cases.find(c => c.id === 'remote2')).toMatchObject({ status: 'OPEN', version: 1, sync_status: 'SYNCED' });
+    expect(await db.allQueue()).toHaveLength(2);
+  });
+
+  it('keeps a driver with a pending update and a pending expense while other server rows come in', async () => {
+    await db.putLocal('drivers', { id: 'd1', full_name: 'نام محلی' });
+    await db.addQueue('UPDATE_DRIVER', { id: 'd1', payload: { full_name: 'نام محلی' } }, 'u1');
+    await db.putLocal('expenses', { id: 'loc-exp', truck_case_id: 'c1', amount_rial: 500, sync_status: 'PENDING' });
+    await db.addQueue('CREATE_EXPENSE', { local_expense_id: 'loc-exp', truck_case_id: 'c1', client_uuid: 'cu1', amount_rial: 500 }, 'u1');
+    serve(() => ({
+      cases: [], deleted_case_ids: [],
+      drivers: [{ id: 'd1', full_name: 'نام سرور' }, { id: 'd2', full_name: 'راننده تازه' }],
+      owners: [{ id: 'o1', full_name: 'مالک تازه' }],
+      categories: [], attachments: [],
+      expenses: [{ id: 'exp1', truck_case_id: 'c1', amount_rial: 900 }, { id: 'loc-exp', truck_case_id: 'c1', amount_rial: 1 }],
+    }));
+
+    await sync.refreshLocalCache();
+
+    const drivers = await db.getAllLocal('drivers');
+    expect(drivers.find((d: any) => d.id === 'd1')?.full_name).toBe('نام محلی');
+    expect(drivers.find((d: any) => d.id === 'd2')?.full_name).toBe('راننده تازه');
+    expect((await db.getAllLocal('owners')).some((o: any) => o.id === 'o1')).toBe(true);
+    const expenses = await db.getAllLocal('expenses');
+    expect(expenses.find((e: any) => e.id === 'loc-exp')).toMatchObject({ amount_rial: 500, sync_status: 'PENDING' });
+    expect(expenses.find((e: any) => e.id === 'exp1')).toMatchObject({ amount_rial: 900, sync_status: 'SYNCED' });
+    expect(await db.allQueue()).toHaveLength(2);
+  });
+});
