@@ -23,9 +23,7 @@ const NEXT_STEP: Record<string, string> = {
 };
 
 export function caseActions(role: string | undefined, status: string): CaseAction[] {
-  if (role === 'RECORDER') {
-    return status === 'OPEN' ? (BY_STATUS.OPEN || []) : [];
-  }
+  if (role === 'RECORDER') return status === 'OPEN' ? BY_STATUS.OPEN : [];
   if (!role || !MANAGERS.includes(role)) return [];
   return BY_STATUS[status] || [];
 }
