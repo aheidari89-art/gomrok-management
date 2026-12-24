@@ -18,6 +18,10 @@ $settings = New-ScheduledTaskSettingsSet `
   -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) `
   -StartWhenAvailable
 
+# Stop the old running task first, so the new script is loaded.
+Stop-ScheduledTask -TaskName 'Gomrok API Server' -ErrorAction SilentlyContinue
+Start-Sleep -Seconds 2
+
 Register-ScheduledTask -TaskName 'Gomrok API Server' -Action $action -Trigger $trigger `
   -Principal $principal -Settings $settings -Force | Out-Null
 
