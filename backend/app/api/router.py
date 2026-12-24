@@ -1277,11 +1277,10 @@ def _case_expenses(db: Session, case_ids: list[str]) -> dict[str, list[Expense]]
 
 def _report_case_item(case: TruckCase, expenses: list[Expense]) -> dict:
     items = [{"id": e.id, "category_name": e.category_name_snapshot or "", "expense_type": e.expense_type_snapshot,
-              "amount_rial": e.amount_rial, "occurred_at": e.occurred_at,
-              "date_jalali": jalali_date(e.occurred_at), "time": local_time(e.occurred_at),
-              "description": e.description or ""} for e in expenses]
+              "amount_rial": e.amount_rial, "date_jalali": jalali_date(e.occurred_at),
+              "time": local_time(e.occurred_at), "description": e.description or ""} for e in expenses]
     return {"id": case.id, "case_number": case.case_number, "tractor_plate": case.tractor_plate,
-            "entry_at": case.entry_at, "date_jalali": jalali_date(case.entry_at), "time": local_time(case.entry_at),
+            "date_jalali": jalali_date(case.entry_at), "time": local_time(case.entry_at),
             "status": case.status, "driver_name": case.driver.full_name if case.driver else None,
             "owner_name": case.cargo_owner.name if case.cargo_owner else None,
             "declaration_number": case.declaration_number, "cargo_description": case.cargo_description,
@@ -1333,9 +1332,9 @@ def export_report_xlsx(report_type: str = Query(default="expenses", pattern="^(c
                        from_date: datetime | None = None, to_date: datetime | None = None,
                        case_ids: str | None = Query(default=None),
                        db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    selected_ids = _parse_report_case_ids(case_ids)
     wb = Workbook(); ws = wb.active
     if report_type == "cases":
+        selected_ids = _parse_report_case_ids(case_ids)
         ws.title = "Trucks"
         ws.append(["case_id", "case_number", "tractor_plate", "entry_date_jalali", "entry_time", "declaration_number", "status", "created_by",
                    "driver_name", "cargo_owner", "expense_count", "total_expenses_rial"])

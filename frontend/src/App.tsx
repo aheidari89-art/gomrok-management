@@ -1273,13 +1273,12 @@ function ReportsPage() {
           </tr></thead>
           <tbody>{caseRows.map((c:any) => <tr key={c.id}>
             <td><input type="checkbox" aria-label={`انتخاب پرونده ${c.case_number}`} checked={!!selectedCases[c.id]} onChange={e => setSelectedCases(old => ({ ...old, [c.id]: e.target.checked }))} /></td>
-            <td className="mono">{c.case_number}</td><td><PlateView value={c.tractor_plate} /></td><td>{c.date_jalali || dateText(c.entry_at)}</td>
+            <td className="mono">{c.case_number}</td><td><PlateView value={c.tractor_plate} /></td><td>{c.date_jalali || '—'}</td>
             <td>{c.driver_name || '—'}</td><td>{c.owner_name || '—'}</td><td><Status status={c.status} /></td>
             <td>{formatNumber(c.expense_count)}</td><td>{money(c.total_expenses_rial || 0)}</td>
           </tr>)}</tbody>
         </table></div>
         <div className="inline-actions" style={{ marginTop: 12, flexWrap: 'wrap' }}>
-          <button className="secondary" type="button" onClick={() => toggleAll(!allSelected)}>{allSelected ? 'لغو انتخاب همه' : 'انتخاب همه'}</button>
           <button className="secondary" type="button" disabled={!chosenIds.length || !!downloading} onClick={() => downloadSelected('xlsx')}>{downloading === 'xlsx' ? 'در حال ساخت Excel…' : 'خروجی Excel پرونده‌های انتخاب‌شده'}</button>
           <button className="secondary" type="button" disabled={!chosenIds.length || !!downloading} onClick={() => downloadSelected('pdf')}>{downloading === 'pdf' ? 'در حال ساخت PDF…' : 'خروجی PDF پرونده‌های انتخاب‌شده'}</button>
         </div>
