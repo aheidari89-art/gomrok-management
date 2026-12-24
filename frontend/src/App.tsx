@@ -1203,29 +1203,89 @@ function ReportsPage() {
   const [profitRows,setProfitRows] = useState<any[]>([]);
   const [incomplete,setIncomplete] = useState<any[]>([]);
   const [loading,setLoading] = useState(false);
+  const [caseRows,setCaseRows] = useState<any[]>([]);
+  const [selectedCases,setSelectedCases] = useState<Record<string, boolean>>({});
+  const [downloading,setDownloading] = useState('');
+  function rangeParams() {
+    const params = new URLSearchParams();
+    if (fromDate) params.set('from_date', jalaliDateToIsoRange(fromDate, false));
+    if (toDate) params.set('to_date', jalaliDateToIsoRange(toDate, true));
+    return params;
+  }
   async function runReport() {
     if (!hasToken()) { alert('برای دریافت گزارش از سرور وارد حساب کاربری شوید.'); return; }
     setLoading(true);
     try {
       const params = new URLSearchParams({ group_by: groupBy });
-      const range = new URLSearchParams();
-      if (fromDate) { params.set('from_date', jalaliDateToIsoRange(fromDate, false)); range.set('from_date', jalaliDateToIsoRange(fromDate, false)); }
-      if (toDate) { params.set('to_date', jalaliDateToIsoRange(toDate, true)); range.set('to_date', jalaliDateToIsoRange(toDate, true)); }
-      const [data, profit, docs] = await Promise.all([api<any[]>(`/reports/expense-summary?${params}`), api<any[]>(`/reports/owner-profit?${range}`), api<any[]>('/reports/incomplete-documents')]);
+      const range = rangeParams();
+      const from = range.get('from_date'); const to = range.get('to_date');
+      if (from) params.set('from_date', from);
+      if (to) params.set('to_date', to);
+      const [data, profit, docs, caseData] = await Promise.all([
+        api<any[]>(`/reports/expense-summary?${params}`),
+        api<any[]>(`/reports/owner-profit?${range}`),
+        api<any[]>('/reports/incomplete-documents'),
+        api<any[]>(`/reports/cases?${range}`),
+      ]);
       setRows(data); setProfitRows(profit); setIncomplete(docs);
+      setCaseRows(caseData); setSelectedCases({});
     } catch(e:any) { alert(e.message); } finally { setLoading(false); }
   }
-  async function download(type: 'cases'|'expenses') {
+  async function downloadExpenses() {
     if (!hasToken()) return;
-    const params = new URLSearchParams({ report_type: type });
-    if (fromDate) params.set('from_date', jalaliDateToIsoRange(fromDate, false));
-    if (toDate) params.set('to_date', jalaliDateToIsoRange(toDate, true));
-    try { const blob = await api<Blob>(`/reports/export.xlsx?${params}`); const url = URL.createObjectURL(blob); const a=document.createElement('a'); a.href=url; a.download=`Gomrok-${type}-report.xlsx`; a.click(); URL.revokeObjectURL(url); } catch(e:any) { alert(e.message); }
+    const params = new URLSearchParams({ report_type: 'expenses' });
+    for (const [key, value] of rangeParams()) params.set(key, value);
+    try {
+      const blob = await api<Blob>(`/reports/export.xlsx?${params}`);
+      const url = URL.createObjectURL(blob); const a=document.createElement('a'); a.href=url; a.download='Gomrok-expenses-report.xlsx'; a.click(); URL.revokeObjectURL(url);
+    } catch(e:any) { alert(e.message); }
+  }
+  const chosenIds = caseRows.filter(c => selectedCases[c.id]).map(c => c.id);
+  const allSelected = caseRows.length > 0 && chosenIds.length === caseRows.length;
+  function toggleAll(checked: boolean) {
+    setSelectedCases(checked ? Object.fromEntries(caseRows.map(c => [c.id, true])) : {});
+  }
+  async function downloadSelected(format: 'xlsx'|'pdf') {
+    if (!hasToken()) { alert('برای دریافت گزارش از سرور وارد حساب کاربری شوید.'); return; }
+    if (!chosenIds.length) { alert('حداقل یک پرونده انتخاب کنید.'); return; }
+    const params = new URLSearchParams();
+    if (format === 'xlsx') params.set('report_type', 'cases');
+    for (const [key, value] of rangeParams()) params.set(key, value);
+    params.set('case_ids', chosenIds.join(','));
+    setDownloading(format);
+    try {
+      const blob = await api<Blob>(`/reports/export.${format}?${params}`);
+      const url = URL.createObjectURL(blob); const a=document.createElement('a'); a.href=url; a.download=`Gomrok-cases-report.${format}`;
+      document.body.appendChild(a); a.click(); a.remove(); window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch(e:any) { alert(e.message); } finally { setDownloading(''); }
   }
   useEffect(()=>{ if(hasToken()) runReport(); },[]);
   const totalProfit = profitRows.reduce((sum,x)=>sum+x.profit_rial,0);
-  return <section className="content"><PageTitle title="گزارش‌ها" subtitle="گزارش هزینه بر اساس دسته، نوع، صاحب بار یا کاربر؛ سود صاحب بار؛ همراه با خروجی Excel." />
-    <div className="panel report-filter"><Field label="گروه‌بندی"><select value={groupBy} onChange={e=>setGroupBy(e.target.value)}><option value="category">نوع هزینه</option><option value="type">ثابت / متغیر</option><option value="owner">صاحب بار</option><option value="user">کاربر ثبت‌کننده</option></select></Field><Field label="از تاریخ شمسی"><JalaliDateInput placeholder="۱۴۰۵/۰۸/۰۱" value={fromDate} onChange={setFromDate} /></Field><Field label="تا تاریخ شمسی"><JalaliDateInput placeholder="۱۴۰۵/۰۸/۳۰" value={toDate} onChange={setToDate} /></Field><button className="primary" onClick={runReport} disabled={loading}>{loading?'در حال دریافت…':'اجرای گزارش'}</button><div className="export-actions"><button className="secondary" onClick={()=>download('expenses')}>خروجی هزینه‌ها Excel</button><button className="secondary" onClick={()=>download('cases')}>خروجی پرونده‌ها Excel</button></div></div>
+  return <section className="content"><PageTitle title="گزارش‌ها" subtitle="گزارش هزینه بر اساس دسته، نوع، صاحب بار یا کاربر؛ گزارش پرونده‌ها با بازه زمانی و خروجی Excel و PDF؛ سود صاحب بار." />
+    <div className="panel report-filter"><Field label="گروه‌بندی"><select value={groupBy} onChange={e=>setGroupBy(e.target.value)}><option value="category">نوع هزینه</option><option value="type">ثابت / متغیر</option><option value="owner">صاحب بار</option><option value="user">کاربر ثبت‌کننده</option></select></Field><Field label="از تاریخ شمسی"><JalaliDateInput placeholder="۱۴۰۵/۰۸/۰۱" value={fromDate} onChange={setFromDate} /></Field><Field label="تا تاریخ شمسی"><JalaliDateInput placeholder="۱۴۰۵/۰۸/۳۰" value={toDate} onChange={setToDate} /></Field><button className="primary" onClick={runReport} disabled={loading}>{loading?'در حال دریافت…':'اجرای گزارش'}</button><div className="export-actions"><button className="secondary" onClick={downloadExpenses}>خروجی هزینه‌ها Excel</button></div></div>
+    <div className="panel">
+      <div className="panel-head"><div><h2>گزارش پرونده‌ها و هزینه‌ها</h2><p>بازه زمانی را در بالای صفحه وارد کنید و «اجرای گزارش» را بزنید. پرونده‌ها را یک‌به‌یک یا با «انتخاب همه» انتخاب کنید.</p></div><b>{formatNumber(chosenIds.length)} از {formatNumber(caseRows.length)} انتخاب شده</b></div>
+      {caseRows.length ? <>
+        <div className="table-wrap"><table>
+          <thead><tr>
+            <th><label className="check" style={{ whiteSpace: 'nowrap' }}><input type="checkbox" aria-label="انتخاب همه" checked={allSelected} ref={el => { if (el) el.indeterminate = chosenIds.length > 0 && !allSelected; }} onChange={e => toggleAll(e.target.checked)} /> انتخاب همه</label></th>
+            <th>شماره پرونده</th><th>پلاک کشنده</th><th>تاریخ ورود</th><th>راننده</th><th>صاحب بار</th><th>وضعیت</th><th>تعداد هزینه</th><th>جمع هزینه‌ها</th>
+          </tr></thead>
+          <tbody>{caseRows.map((c:any) => <tr key={c.id}>
+            <td><input type="checkbox" aria-label={`انتخاب پرونده ${c.case_number}`} checked={!!selectedCases[c.id]} onChange={e => setSelectedCases(old => ({ ...old, [c.id]: e.target.checked }))} /></td>
+            <td className="mono">{c.case_number}</td><td><PlateView value={c.tractor_plate} /></td><td>{c.date_jalali || dateText(c.entry_at)}</td>
+            <td>{c.driver_name || '—'}</td><td>{c.owner_name || '—'}</td><td><Status status={c.status} /></td>
+            <td>{formatNumber(c.expense_count)}</td><td>{money(c.total_expenses_rial || 0)}</td>
+          </tr>)}</tbody>
+        </table></div>
+        <div className="inline-actions" style={{ marginTop: 12, flexWrap: 'wrap' }}>
+          <button className="secondary" type="button" onClick={() => toggleAll(!allSelected)}>{allSelected ? 'لغو انتخاب همه' : 'انتخاب همه'}</button>
+          <button className="secondary" type="button" disabled={!chosenIds.length || !!downloading} onClick={() => downloadSelected('xlsx')}>{downloading === 'xlsx' ? 'در حال ساخت Excel…' : 'خروجی Excel پرونده‌های انتخاب‌شده'}</button>
+          <button className="secondary" type="button" disabled={!chosenIds.length || !!downloading} onClick={() => downloadSelected('pdf')}>{downloading === 'pdf' ? 'در حال ساخت PDF…' : 'خروجی PDF پرونده‌های انتخاب‌شده'}</button>
+        </div>
+        <p className="muted" style={{ marginTop: 8 }}>خروجی شامل اطلاعات پرونده‌ها و تمام هزینه‌های هر پرونده است.</p>
+      </> : <p className="muted">در این بازه زمانی پرونده‌ای وجود ندارد.</p>}
+    </div>
     <div className="panel"><div className="panel-head"><div><h2>خلاصه هزینه‌ها</h2><p>{formatNumber(rows.length)} گروه</p></div><b>{money(rows.reduce((sum,x)=>sum+x.amount_rial,0))}</b></div>{rows.length?<div className="table-wrap"><table><thead><tr><th>گروه</th><th>مبلغ (ریال)</th></tr></thead><tbody>{rows.map(x=><tr key={x.group}><td>{x.group}</td><td>{money(x.amount_rial)}</td></tr>)}</tbody></table></div>:<EmptyState title="داده‌ای برای گزارش وجود ندارد" text="پس از ثبت هزینه‌ها، گزارش در این بخش نمایش داده می‌شود."/>}</div>
     <div className="panel"><div className="panel-head"><div><h2>سود صاحب بار</h2><p>جمع واریزی‌ها منهای جمع هزینه‌ها برای هر صاحب بار</p></div><b className={totalProfit < 0 ? 'amount-due' : undefined}><span className="muted">جمع سود: </span>{signedMoney(totalProfit)}</b></div>{profitRows.length?<div className="table-wrap"><table className="profit-table"><thead><tr><th>صاحب بار</th><th>تعداد پرونده</th><th>جمع هزینه‌ها</th><th>جمع واریزی</th><th>سود</th></tr></thead><tbody>{profitRows.map(x=><tr key={x.owner}><td>{x.owner}</td><td>{formatNumber(x.case_count)}</td><td>{money(x.expenses_rial)}</td><td>{money(x.receipts_rial)}</td><td className={x.profit_rial < 0 ? 'amount-due' : undefined}>{signedMoney(x.profit_rial)}</td></tr>)}</tbody></table></div>:<EmptyState title="داده‌ای برای گزارش وجود ندارد" text="پس از ثبت پرونده، هزینه و واریزی، سود هر صاحب بار اینجا نمایش داده می‌شود."/>}</div>
     <div className="panel"><div className="panel-head"><div><h2>هزینه‌های فاقد سند اجباری</h2><p>مواردی که پیش از آماده‌سازی حسابداری باید تکمیل شوند.</p></div><b>{formatNumber(incomplete.length)} مورد</b></div>{incomplete.length?<div className="table-wrap"><table><thead><tr><th>پرونده</th><th>هزینه</th><th>مبلغ</th></tr></thead><tbody>{incomplete.map(x=><tr key={x.expense_id}><td>{x.case_number}</td><td>{x.category}</td><td>{money(x.amount_rial)}</td></tr>)}</tbody></table></div>:<p className="muted">مورد ناقصی در محدوده قابل مشاهده وجود ندارد.</p>}</div>

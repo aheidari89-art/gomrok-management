@@ -18,6 +18,7 @@ HEAVY_ROUTES: dict[tuple[str, str], str] = {
     ("POST", "/api/admin/backups/run"): "backup",
     ("POST", "/api/accounting/export"): "accounting_export",
     ("GET", "/api/reports/export.xlsx"): "report_export",
+    ("GET", "/api/reports/export.pdf"): "report_export",
     ("GET", "/api/audit-logs/export"): "audit_export",
     ("POST", "/api/admin/ai-diagnose"): "ai_diagnose",
 }

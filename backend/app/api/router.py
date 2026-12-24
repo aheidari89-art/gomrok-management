@@ -43,12 +43,15 @@ from app.services.backup import (build_backup, get_backup_settings, save_backup_
 from app.services.errors import record_error, recent_errors
 from app.services.audit_retention import get_retention, retention_status, save_retention
 from app.services.serials import next_case_number
+from app.services.reports_pdf import build_cases_report_pdf
 from app.services import single_user
 
 router = APIRouter()
 log = logging.getLogger("gomrok")
 ADMIN_ROLES = ("ADMIN",)
 MANAGER_ROLES = ("ADMIN", "OPERATIONS_MANAGER")
+ACCOUNTING_SEND_ROLES = (*MANAGER_ROLES, "RECORDER")
+ACCOUNTING_INBOX_ROLES = (*ACCOUNTING_SEND_ROLES, "ACCOUNTING")
 BANK_ROLES = (*MANAGER_ROLES, "ACCOUNTING")
 ENTRY_ROLES = (*BANK_ROLES, "RECORDER")
 CASE_READ_ROLES = ("ADMIN", "OPERATIONS_MANAGER", "ACCOUNTING", "RECORDER")
@@ -1237,21 +1240,124 @@ def incomplete_documents(db: Session = Depends(get_db), user: User = Depends(get
     return result
 
 
+def _parse_report_case_ids(raw: str | None) -> list[str]:
+    if not raw:
+        return []
+    ids: list[str] = []
+    for value in raw.split(","):
+        item = value.strip()
+        if item and item not in ids:
+            ids.append(item)
+    if len(ids) > 500:
+        raise HTTPException(422, "در هر گزارش حداکثر ۵۰۰ پرونده قابل انتخاب است")
+    return ids
+
+
+def _report_cases(db: Session, user: User, from_date: datetime | None, to_date: datetime | None, case_ids: list[str]):
+    """Cases visible to this role in the date range; the recorder sees only their own cases."""
+    stmt = select(TruckCase).options(joinedload(TruckCase.driver), joinedload(TruckCase.cargo_owner))
+    if user.role == "RECORDER": stmt = stmt.where(TruckCase.created_by == user.id)
+    if user.role == "ACCOUNTING": stmt = stmt.where(TruckCase.status.in_(["READY_FOR_ACCOUNTING", "EXPORTED", "CLOSED"]))
+    if from_date: stmt = stmt.where(TruckCase.entry_at >= from_date)
+    if to_date: stmt = stmt.where(TruckCase.entry_at <= to_date)
+    if case_ids: stmt = stmt.where(TruckCase.id.in_(case_ids))
+    return db.scalars(stmt.order_by(TruckCase.entry_at.desc())).unique().all()
+
+
+def _case_expenses(db: Session, case_ids: list[str]) -> dict[str, list[Expense]]:
+    grouped: dict[str, list[Expense]] = {case_id: [] for case_id in case_ids}
+    if not case_ids:
+        return grouped
+    rows = db.scalars(select(Expense).where(Expense.truck_case_id.in_(case_ids), Expense.is_deleted.is_(False))
+                      .order_by(Expense.occurred_at.asc())).all()
+    for expense in rows:
+        grouped.setdefault(expense.truck_case_id, []).append(expense)
+    return grouped
+
+
+def _report_case_item(case: TruckCase, expenses: list[Expense]) -> dict:
+    items = [{"id": e.id, "category_name": e.category_name_snapshot or "", "expense_type": e.expense_type_snapshot,
+              "amount_rial": e.amount_rial, "occurred_at": e.occurred_at,
+              "date_jalali": jalali_date(e.occurred_at), "time": local_time(e.occurred_at),
+              "description": e.description or ""} for e in expenses]
+    return {"id": case.id, "case_number": case.case_number, "tractor_plate": case.tractor_plate,
+            "entry_at": case.entry_at, "date_jalali": jalali_date(case.entry_at), "time": local_time(case.entry_at),
+            "status": case.status, "driver_name": case.driver.full_name if case.driver else None,
+            "owner_name": case.cargo_owner.name if case.cargo_owner else None,
+            "declaration_number": case.declaration_number, "cargo_description": case.cargo_description,
+            "notes": case.notes, "expense_count": len(items),
+            "total_expenses_rial": sum(int(e.amount_rial or 0) for e in expenses), "expenses": items}
+
+
+@router.get("/reports/cases")
+def report_cases(from_date: datetime | None = None, to_date: datetime | None = None,
+                 case_ids: str | None = Query(default=None), db: Session = Depends(get_db),
+                 user: User = Depends(get_current_user)):
+    cases = _report_cases(db, user, from_date, to_date, _parse_report_case_ids(case_ids))
+    expenses = _case_expenses(db, [c.id for c in cases])
+    return [_report_case_item(c, expenses.get(c.id, [])) for c in cases]
+
+
+@router.get("/reports/export.pdf")
+def export_report_pdf(from_date: datetime | None = None, to_date: datetime | None = None,
+                      case_ids: str | None = Query(default=None), db: Session = Depends(get_db),
+                      user: User = Depends(get_current_user)):
+    cases = _report_cases(db, user, from_date, to_date, _parse_report_case_ids(case_ids))
+    if not cases:
+        raise HTTPException(404, "پرونده‌ای برای گزارش یافت نشد")
+    expenses = _case_expenses(db, [c.id for c in cases])
+    items = [_report_case_item(c, expenses.get(c.id, [])) for c in cases]
+    start = jalali_date(from_date) if from_date else None
+    end = jalali_date(to_date) if to_date else None
+    if start and end: range_label = f"از {start} تا {end}"
+    elif start: range_label = f"از {start}"
+    elif end: range_label = f"تا {end}"
+    else: range_label = "همه تاریخ‌ها"
+    now = utcnow()
+    prepared_at = f"{jalali_date(now)} {local_time(now)}"
+    pdf = build_cases_report_pdf(items, range_label, prepared_at)
+    filename = f"Gomrok-cases-{file_stamp()}.pdf"
+    return StreamingResponse(io.BytesIO(pdf), media_type="application/pdf",
+                             headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+def _format_report_sheet(ws) -> None:
+    for cell in ws[1]: cell.font = Font(bold=True, color="FFFFFF"); cell.fill = PatternFill("solid", fgColor="1E3A8A")
+    apply_thousands_format(ws)
+    for col in ws.columns:
+        ws.column_dimensions[col[0].column_letter].width = min(max(max(len(str(c.value or "")) for c in col) + 2, 14), 48)
+
+
 @router.get("/reports/export.xlsx")
 def export_report_xlsx(report_type: str = Query(default="expenses", pattern="^(cases|expenses)$"),
                        from_date: datetime | None = None, to_date: datetime | None = None,
+                       case_ids: str | None = Query(default=None),
                        db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    selected_ids = _parse_report_case_ids(case_ids)
     wb = Workbook(); ws = wb.active
     if report_type == "cases":
         ws.title = "Trucks"
-        ws.append(["case_id", "case_number", "tractor_plate", "entry_date_jalali", "entry_time", "declaration_number", "status", "created_by"])
-        stmt = select(TruckCase)
-        if user.role == "RECORDER": stmt = stmt.where(TruckCase.created_by == user.id)
-        if user.role == "ACCOUNTING": stmt = stmt.where(TruckCase.status.in_(["READY_FOR_ACCOUNTING", "EXPORTED", "CLOSED"]))
-        if from_date: stmt = stmt.where(TruckCase.entry_at >= from_date)
-        if to_date: stmt = stmt.where(TruckCase.entry_at <= to_date)
-        for c in db.scalars(stmt.order_by(TruckCase.entry_at.desc())).all():
-            ws.append([c.id, safe_excel_text(c.case_number), safe_excel_text(c.tractor_plate), jalali_date(c.entry_at), local_time(c.entry_at), safe_excel_text(c.declaration_number), c.status, c.created_by])
+        ws.append(["case_id", "case_number", "tractor_plate", "entry_date_jalali", "entry_time", "declaration_number", "status", "created_by",
+                   "driver_name", "cargo_owner", "expense_count", "total_expenses_rial"])
+        cases = _report_cases(db, user, from_date, to_date, selected_ids)
+        expenses_by_case = _case_expenses(db, [c.id for c in cases])
+        for c in cases:
+            c_expenses = expenses_by_case.get(c.id, [])
+            ws.append([c.id, safe_excel_text(c.case_number), safe_excel_text(c.tractor_plate), jalali_date(c.entry_at), local_time(c.entry_at),
+                       safe_excel_text(c.declaration_number), c.status, c.created_by,
+                       safe_excel_text(c.driver.full_name if c.driver else None),
+                       safe_excel_text(c.cargo_owner.name if c.cargo_owner else None),
+                       len(c_expenses), sum(int(e.amount_rial or 0) for e in c_expenses)])
+        expense_ws = wb.create_sheet("Expenses")
+        expense_ws.append(["expense_id", "client_uuid", "case_id", "case_number", "tractor_plate", "expense_category", "expense_type",
+                           "amount_rial", "date_jalali", "time", "description", "created_by"])
+        for c in cases:
+            for e in expenses_by_case.get(c.id, []):
+                expense_ws.append([e.id, e.client_uuid, c.id, safe_excel_text(c.case_number), safe_excel_text(c.tractor_plate),
+                                   safe_excel_text(e.category_name_snapshot), e.expense_type_snapshot, e.amount_rial,
+                                   jalali_date(e.occurred_at), local_time(e.occurred_at), safe_excel_text(e.description), e.created_by])
+        _format_report_sheet(ws)
+        _format_report_sheet(expense_ws)
     else:
         ws.title = "Expenses"
         ws.append(["expense_id", "client_uuid", "case_id", "case_number", "tractor_plate", "expense_category", "expense_type", "amount_rial", "date_jalali", "time", "description", "created_by"])
@@ -1264,10 +1370,7 @@ def export_report_xlsx(report_type: str = Query(default="expenses", pattern="^(c
             c = db.get(TruckCase, e.truck_case_id)
             ws.append([e.id, e.client_uuid, c.id, safe_excel_text(c.case_number), safe_excel_text(c.tractor_plate), safe_excel_text(e.category_name_snapshot),
                        e.expense_type_snapshot, e.amount_rial, jalali_date(e.occurred_at), local_time(e.occurred_at), safe_excel_text(e.description), e.created_by])
-    for cell in ws[1]: cell.font = Font(bold=True, color="FFFFFF"); cell.fill = PatternFill("solid", fgColor="1E3A8A")
-    apply_thousands_format(ws)
-    for col in ws.columns:
-        ws.column_dimensions[col[0].column_letter].width = min(max(max(len(str(c.value or "")) for c in col) + 2, 14), 48)
+        _format_report_sheet(ws)
     output = io.BytesIO(); wb.save(output); output.seek(0)
     filename = f"Gomrok-{report_type}-{file_stamp()}.xlsx"
     return StreamingResponse(output, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -1276,13 +1379,15 @@ def export_report_xlsx(report_type: str = Query(default="expenses", pattern="^(c
 
 @router.get("/accounting/batches")
 def list_batches(tag: str | None = Query(default=None, max_length=40), recipient_id: str | None = None,
-                 db: Session = Depends(get_db), user: User = Depends(require_roles("ADMIN", "OPERATIONS_MANAGER", "ACCOUNTING"))):
+                 db: Session = Depends(get_db), user: User = Depends(require_roles(*ACCOUNTING_INBOX_ROLES))):
     stmt = select(ExportBatch)
     if user.role == "ACCOUNTING":
         # Each accountant sees only their own inbox.
         stmt = stmt.where(ExportBatch.recipient_id == user.id)
-    elif recipient_id:
-        stmt = stmt.where(ExportBatch.recipient_id == recipient_id)
+    else:
+        # A recorder sees only the batches they sent, like the accountant's own-inbox rule.
+        if user.role == "RECORDER": stmt = stmt.where(ExportBatch.created_by == user.id)
+        if recipient_id: stmt = stmt.where(ExportBatch.recipient_id == recipient_id)
     batches = db.scalars(stmt.order_by(ExportBatch.created_at.desc()).limit(200)).all()
     names = {u.id: u.full_name for u in db.scalars(select(User)).all()}
     counts = dict(db.execute(select(ExportBatchItem.export_batch_id, func.count()).group_by(ExportBatchItem.export_batch_id)).all())
@@ -1321,13 +1426,14 @@ def batch_summary(b: ExportBatch, names: dict, case_count: int) -> dict:
 
 def get_batch_for(db: Session, user: User, batch_id: str) -> ExportBatch:
     batch = db.get(ExportBatch, batch_id)
-    if not batch or (user.role == "ACCOUNTING" and batch.recipient_id != user.id):
+    if (not batch or (user.role == "ACCOUNTING" and batch.recipient_id != user.id)
+            or (user.role == "RECORDER" and batch.created_by != user.id)):
         raise HTTPException(404, "بسته ارسال یافت نشد")
     return batch
 
 
 @router.get("/accounting/recipients")
-def accounting_recipients(db: Session = Depends(get_db), user: User = Depends(require_roles(*MANAGER_ROLES))):
+def accounting_recipients(db: Session = Depends(get_db), user: User = Depends(require_roles(*ACCOUNTING_SEND_ROLES))):
     if settings.single_user_mode:
         return [{"id": user.id, "full_name": user.full_name, "username": user.username, "user_code": user.user_code}]
     users = db.scalars(select(User).where(User.role == "ACCOUNTING", User.is_active.is_(True)).order_by(User.full_name)).all()
@@ -1473,7 +1579,7 @@ def create_export(
     data: ExportIn,
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     db: Session = Depends(get_db),
-    user: User = Depends(require_roles("ADMIN", "OPERATIONS_MANAGER")),
+    user: User = Depends(require_roles(*ACCOUNTING_SEND_ROLES)),
 ):
     case_ids = data.case_ids
     recipient = db.get(User, data.recipient_id)
@@ -1498,6 +1604,8 @@ def create_export(
             db.execute(select(func.pg_advisory_xact_lock(func.hashtext(idempotency_key))))
         existing_batch = db.scalar(select(ExportBatch).where(ExportBatch.idempotency_key == idempotency_key))
         if existing_batch:
+            if user.role == "RECORDER" and existing_batch.created_by != user.id:
+                raise HTTPException(404, "بسته ارسال یافت نشد")
             previous_items = db.scalars(select(ExportBatchItem).where(ExportBatchItem.export_batch_id == existing_batch.id)).all()
             if set(x.truck_case_id for x in previous_items) != set(case_ids) or existing_batch.recipient_id != recipient.id:
                 raise HTTPException(409, "این کلید Idempotency قبلاً برای مجموعه پرونده دیگری استفاده شده است")
@@ -1510,7 +1618,7 @@ def create_export(
 
     # Lock cases before checking status to make parallel export requests serialize on PostgreSQL.
     cases = db.scalars(select(TruckCase).where(TruckCase.id.in_(case_ids)).with_for_update()).all()
-    if len(cases) != len(case_ids):
+    if len(cases) != len(case_ids) or (user.role == "RECORDER" and any(c.created_by != user.id for c in cases)):
         raise HTTPException(404, "یک یا چند پرونده یافت نشد")
     invalid = [c.case_number for c in cases if c.status != "READY_FOR_ACCOUNTING"]
     if invalid:
@@ -1577,7 +1685,7 @@ def create_export(
 
 
 @router.get("/accounting/batches/{batch_id}")
-def accounting_batch(batch_id: str, db: Session = Depends(get_db), user: User = Depends(require_roles("ADMIN", "OPERATIONS_MANAGER", "ACCOUNTING"))):
+def accounting_batch(batch_id: str, db: Session = Depends(get_db), user: User = Depends(require_roles(*ACCOUNTING_INBOX_ROLES))):
     batch = get_batch_for(db, user, batch_id)
     items = db.scalars(select(ExportBatchItem).where(ExportBatchItem.export_batch_id == batch_id)).all()
     names = {u.id: u.full_name for u in db.scalars(select(User)).all()}
@@ -1591,7 +1699,7 @@ def accounting_batch(batch_id: str, db: Session = Depends(get_db), user: User = 
 
 
 @router.get("/accounting/batches/{batch_id}/download")
-def download_accounting_batch(batch_id: str, db: Session = Depends(get_db), user: User = Depends(require_roles("ADMIN", "OPERATIONS_MANAGER", "ACCOUNTING"))):
+def download_accounting_batch(batch_id: str, db: Session = Depends(get_db), user: User = Depends(require_roles(*ACCOUNTING_INBOX_ROLES))):
     batch = get_batch_for(db, user, batch_id)
     if not batch.archive_path or not Path(batch.archive_path).is_file():
         raise HTTPException(404, "فایل بسته در مخزن موجود نیست؛ بازیابی پشتیبان لازم است")

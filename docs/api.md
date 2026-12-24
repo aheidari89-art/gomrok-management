@@ -58,7 +58,9 @@ OpenAPI هنگام اجرا در `/openapi.json` و Swagger در `/docs` در د
 - `GET /api/reports/expense-summary?group_by=category|owner|type|user`
 - `GET /api/reports/owner-profit`: سود هر صاحب بار (جمع واریزی منهای جمع هزینه‌ها) با فیلتر اختیاری `from_date` و `to_date` روی تاریخ ورود پرونده
 - `GET /api/reports/incomplete-documents`
-- `GET /api/reports/export.xlsx?report_type=cases|expenses`
+- `GET /api/reports/cases?from_date=&to_date=&case_ids=`: فهرست پرونده‌های در دسترس نقش با ریز هزینه‌های هر پرونده. ثبت‌کننده فقط پرونده‌های خودش را می‌بیند.
+- `GET /api/reports/export.pdf?from_date=&to_date=&case_ids=`: خروجی PDF استاندارد A4 شامل هر پرونده و تمام هزینه‌های آن.
+- `GET /api/reports/export.xlsx?report_type=cases|expenses&from_date=&to_date=&case_ids=`: خروجی Excel. برای `cases` برگه‌های `Trucks` و `Expenses` ساخته می‌شود. `case_ids` فهرست شناسه‌های جداشده با ویرگول است و برای `cases` پرونده‌های انتخابی را محدود می‌کند (حداکثر ۵۰۰ پرونده)؛ بدون آن همه پرونده‌های بازه زمانی گرفته می‌شوند.
 
 تاریخ‌های ورودی API ISO-8601 با timezone هستند. UI تاریخ شمسی را به تاریخ استاندارد تبدیل می‌کند.
 
@@ -66,11 +68,14 @@ OpenAPI هنگام اجرا در `/openapi.json` و Swagger در `/docs` در د
 
 | روش | مسیر | دسترسی |
 |---|---|---|
-| POST | `/api/accounting/export` | مدیر/مدیر عملیات |
-| GET | `/api/accounting/batches` | مدیر/مدیر عملیات/حسابداری |
-| GET | `/api/accounting/batches/{id}` | مدیر/مدیر عملیات/حسابداری |
-| GET | `/api/accounting/batches/{id}/download` | مدیر/مدیر عملیات/حسابداری |
+| POST | `/api/accounting/export` | مدیر/مدیر عملیات/ثبت‌کننده |
+| GET | `/api/accounting/recipients` | مدیر/مدیر عملیات/ثبت‌کننده |
+| GET | `/api/accounting/batches` | مدیر/مدیر عملیات/حسابداری/ثبت‌کننده |
+| GET | `/api/accounting/batches/{id}` | مدیر/مدیر عملیات/حسابداری/ثبت‌کننده |
+| GET | `/api/accounting/batches/{id}/download` | مدیر/مدیر عملیات/حسابداری/ثبت‌کننده |
 | POST | `/api/accounting/batches/{id}/acknowledge` | مدیر/حسابداری |
+
+ثبت‌کننده فقط پرونده‌های آماده خودش را می‌تواند بفرستد و فقط بسته‌های ارسالی خودش را می‌بیند و دریافت می‌کند.
 
 برای ایجاد بسته، body آرایه شناسه پرونده‌ها و هدر `Idempotency-Key` اختیاری است. مقدار کلید باید ۸ تا ۱۰۰ نویسه از مجموعه حروف/عدد/نقطه/خط تیره/underscore/colon باشد. در مرورگر، هدر مذکور در CORS مجاز شده است. روی PostgreSQL، درخواست‌های هم‌زمان دارای یک کلید با advisory lock سریال می‌شوند تا درخواست دوم بسته اول را replay کند. اگر کلید تکراری برای همان مجموعه پرونده‌ها ارسال شود، همان آرشیو ذخیره‌شده برگردانده می‌شود؛ استفاده از همان کلید برای پرونده‌های دیگر پاسخ 409 دارد. هر بسته حداکثر ۲۰۰ پرونده می‌پذیرد.
 

@@ -24,7 +24,7 @@ export default function AccountingInbox({ cases, onExport, onChanged, user, sing
   onExport: (ids: string[], recipientId: string, tags: string[], notes: string) => Promise<void>; onChanged: () => Promise<void> }) {
   const isAdmin = user.role === 'ADMIN';
   const isAccountant = user.role === 'ACCOUNTING';
-  const canSend = isAdmin || user.role === 'OPERATIONS_MANAGER';
+  const canSend = ['ADMIN', 'OPERATIONS_MANAGER', 'RECORDER'].includes(user.role);
   const online = hasToken() && serverReachable();
   const ready = useMemo(() => cases.filter(c => c.status === 'READY_FOR_ACCOUNTING'), [cases]);
   const [selected, setSelected] = useState<Record<string, boolean>>({});
@@ -137,7 +137,7 @@ export default function AccountingInbox({ cases, onExport, onChanged, user, sing
           <label className="field wide"><span>توضیح برای حسابدار</span><input value={notes} onChange={e => setNotes(e.target.value)} maxLength={1000} /></label>
         </div>
         <button className="primary" disabled={!online || !chosen.length || !recipientId || busy === 'send'} onClick={send}>{singleUser ? 'ساخت و دریافت بسته' : 'ارسال به صندوق حسابدار'} ({formatNumber(chosen.length)})</button>
-      </> : <div className="empty"><div>▧</div><b>تریلی آماده ارسال وجود ندارد</b><p>پس از تأیید پرونده توسط مدیر عملیات، اینجا نمایش داده می‌شود.</p></div>}
+      </> : <div className="empty"><div>▧</div><b>تریلی آماده ارسال وجود ندارد</b><p>پس از آماده‌شدن پرونده برای حسابداری، اینجا نمایش داده می‌شود.</p></div>}
     </div>}
 
     <div className="panel"><div className="panel-head"><div><h2>{isAccountant ? 'بسته‌های دریافتی' : 'بسته‌های ارسال‌شده'}</h2><p>برای محدود کردن فهرست روی یک برچسب بزنید.</p></div>
