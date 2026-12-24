@@ -49,8 +49,8 @@ router = APIRouter()
 log = logging.getLogger("gomrok")
 ADMIN_ROLES = ("ADMIN",)
 MANAGER_ROLES = ("ADMIN", "OPERATIONS_MANAGER")
-ENTRY_ROLES = ("ADMIN", "OPERATIONS_MANAGER", "RECORDER", "ACCOUNTING")
-BANK_ROLES = ("ADMIN", "OPERATIONS_MANAGER", "ACCOUNTING")
+BANK_ROLES = (*MANAGER_ROLES, "ACCOUNTING")
+ENTRY_ROLES = (*BANK_ROLES, "RECORDER")
 CASE_READ_ROLES = ("ADMIN", "OPERATIONS_MANAGER", "ACCOUNTING", "RECORDER")
 
 
@@ -237,7 +237,7 @@ def get_case(db: Session, case_id: str) -> TruckCase:
 
 def can_edit_case(user: User, case: TruckCase):
     require_case_access(user, case)
-    if case.status in {"READY_FOR_ACCOUNTING", "EXPORTED", "CLOSED"} and user.role not in (*MANAGER_ROLES, "ACCOUNTING"):
+    if case.status in {"READY_FOR_ACCOUNTING", "EXPORTED", "CLOSED"} and user.role not in MANAGER_ROLES and not (user.role == "ACCOUNTING" and case.status == "READY_FOR_ACCOUNTING"):
         raise HTTPException(409, "پرونده تأیید یا ارسال شده است؛ اصلاح فقط با مجوز مدیر عملیات مجاز است")
 
 

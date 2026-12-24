@@ -119,7 +119,7 @@ export default function App() {
         getAllLocal('cases'), getAllLocal('drivers'), getAllLocal('owners'), getAllLocal('categories'), getAllLocal('expenses'), allQueue(), countPending(user?.id)
       ]);
     }
-    const visibleCases = cs.filter((c: any) => user?.role === 'RECORDER' ? c.created_by === user.id : user?.role === 'ACCOUNTING' ? ['READY_FOR_ACCOUNTING','EXPORTED','CLOSED'].includes(c.status) : Boolean(user));
+    const visibleCases = cs.filter((c: any) => user?.role === 'RECORDER' ? c.created_by === user.id : user?.role === 'ACCOUNTING' ? (['READY_FOR_ACCOUNTING','EXPORTED','CLOSED'].includes(c.status) || c.created_by === user.id) : Boolean(user));
     setCases(visibleCases.map((c: any) => {
       const caseExpenses = exps.filter((e: any) => e.truck_case_id === c.id && !e.is_deleted);
       const fixedTotal = caseExpenses.filter((e: any) => e.expense_type === 'FIXED').reduce((sum: number, e: any) => sum + e.amount_rial, 0);
