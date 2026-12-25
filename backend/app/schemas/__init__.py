@@ -316,8 +316,14 @@ class StatusIn(BaseModel):
     no_pending_local_operations: bool = False
 
 
+class AckPaymentIn(BaseModel):
+    case_id: str = Field(min_length=1, max_length=36)
+    bank_account: str = Field(min_length=1, max_length=120)
+
+
 class AckIn(BaseModel):
     notes: str | None = None
+    payments: list[AckPaymentIn] = Field(default_factory=list)
 
 
 class ExportIn(BaseModel):

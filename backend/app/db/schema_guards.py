@@ -84,6 +84,7 @@ def ensure_batch_columns(connection) -> None:
 
 CASE_COLUMNS = {"cargo_type": "VARCHAR(80)"}
 EXPENSE_COLUMNS = {"amount_usd": "NUMERIC(18, 2)", "exchange_rate": "NUMERIC(18, 2)", "bank_account": "VARCHAR(80)"}
+BATCH_ITEM_COLUMNS = {"bank_account": "VARCHAR(120)"}
 
 
 def _ensure_columns(connection, table: str, columns: dict[str, str]) -> None:
@@ -100,6 +101,11 @@ def ensure_accounting_columns(connection) -> None:
     """Add the 0.6.2 cargo, dollar and bank-account columns to an existing database."""
     _ensure_columns(connection, "truck_cases", CASE_COLUMNS)
     _ensure_columns(connection, "expenses", EXPENSE_COLUMNS)
+
+
+def ensure_batch_item_columns(connection) -> None:
+    """Add the chosen payment bank account column to existing export batch items."""
+    _ensure_columns(connection, "export_batch_items", BATCH_ITEM_COLUMNS)
 
 
 def backfill_user_codes(connection) -> None:
@@ -131,4 +137,5 @@ def apply_development_guards(engine) -> None:
         backfill_user_codes(connection)
     with engine.begin() as connection:
         ensure_batch_columns(connection)
+        ensure_batch_item_columns(connection)
         ensure_accounting_columns(connection)

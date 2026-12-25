@@ -180,3 +180,85 @@ def build_cases_report_pdf(cases: list[dict], range_label: str, prepared_at: str
 
     doc.build(story, onFirstPage=_footer, onLaterPages=_footer)
     return buffer.getvalue()
+
+
+def build_bank_report_pdf(report: dict, range_label: str, account_label: str, prepared_at: str) -> bytes:
+    """Create one PDF with account balances and the filtered bank statement lines."""
+    _register_fonts()
+    styles = _styles()
+    buffer = io.BytesIO()
+    doc = SimpleDocTemplate(
+        buffer, pagesize=A4, leftMargin=18 * mm, rightMargin=18 * mm, topMargin=15 * mm, bottomMargin=18 * mm,
+        title="گزارش حساب‌های بانکی", author="GOMROK SOFT", creator="GOMROK SOFT",
+    )
+    usable = A4[0] - 36 * mm
+    accounts = report.get("accounts") or []
+    lines = report.get("lines") or []
+    totals = report.get("totals") or {}
+    story = [
+        _para("گزارش حساب‌های بانکی", styles["title"]),
+        _para("سامانه جامع مدیریت عملیات گمرکی", styles["subtitle"]),
+        Spacer(1, 4),
+        _para(f"بازه زمانی: {range_label}", styles["body"]),
+        _para(f"حساب: {account_label}", styles["body"]),
+        _para(f"تاریخ تهیه گزارش: {prepared_at}", styles["body"]),
+        _para(f"تعداد حساب‌ها: {len(accounts):,} | تعداد تراکنش‌ها: {len(lines):,} | "
+              f"جمع واریز بازه: {_money(totals.get('period_credit_rial'))} | "
+              f"جمع برداشت بازه: {_money(totals.get('period_debit_rial'))} | "
+              f"جمع مانده فعلی: {_money(totals.get('balance_rial'))}", styles["totals"]),
+        Spacer(1, 8),
+        _para("خلاصه حساب‌ها", styles["h2"]),
+    ]
+    if accounts:
+        account_header = [
+            _para("حساب", styles["header"]), _para("بانک", styles["header"]),
+            _para("شماره حساب", styles["header"]), _para("موجودی اولیه", styles["header"]),
+            _para("واریز بازه", styles["header"]), _para("برداشت بازه", styles["header"]),
+            _para("مانده پایان بازه", styles["header"]), _para("مانده فعلی", styles["header"]),
+        ]
+        account_rows = [account_header]
+        for account in accounts:
+            account_rows.append([
+                _para(account.get("account_title") or "—", styles["cell_bold"]),
+                _para(account.get("bank_name") or "—", styles["cell"]),
+                _para(account.get("account_number") or "—", styles["cell"]),
+                _para(f"{int(account.get('opening_balance_rial') or 0):,}", styles["cell"]),
+                _para(f"{int(account.get('period_credit_rial') or 0):,}", styles["cell"]),
+                _para(f"{int(account.get('period_debit_rial') or 0):,}", styles["cell"]),
+                _para(f"{int(account.get('closing_balance_rial') or 0):,}", styles["cell"]),
+                _para(f"{int(account.get('balance_rial') or 0):,}", styles["cell_bold"]),
+            ])
+        story.append(_rtl_table(account_rows, [usable * w for w in (0.18, 0.12, 0.11, 0.11, 0.11, 0.11, 0.13, 0.13)],
+                                header_bg="#1E3A8A"))
+    else:
+        story.append(_para("حساب بانکی تعریف نشده است.", styles["body"]))
+    story.append(Spacer(1, 8))
+    story.append(_para(f"گردش حساب‌ها ({len(lines):,} تراکنش)", styles["h2"]))
+    if lines:
+        line_header = [
+            _para("ردیف", styles["header"]), _para("تاریخ", styles["header"]),
+            _para("ساعت", styles["header"]), _para("حساب", styles["header"]),
+            _para("شرح", styles["header"]), _para("مرجع", styles["header"]),
+            _para("برداشت", styles["header"]), _para("واریز", styles["header"]),
+            _para("مانده پس از تراکنش", styles["header"]),
+        ]
+        line_rows = [line_header]
+        for number, line in enumerate(lines, start=1):
+            description = " - ".join(x for x in (line.get("title"), line.get("description"), line.get("reason")) if x) or "—"
+            line_rows.append([
+                _para(str(number), styles["cell"]),
+                _para(line.get("date_jalali") or "—", styles["cell"]),
+                _para(line.get("time") or "—", styles["cell"]),
+                _para(line.get("bank_account") or "—", styles["cell"]),
+                _para(description, styles["cell"]),
+                _para(line.get("reference") or "—", styles["cell"]),
+                _para(f"{int(line.get('debit_rial') or 0):,}" if line.get("debit_rial") else "—", styles["cell"]),
+                _para(f"{int(line.get('credit_rial') or 0):,}" if line.get("credit_rial") else "—", styles["cell"]),
+                _para(f"{int(line.get('balance_after_rial') or 0):,}", styles["cell"]),
+            ])
+        story.append(_rtl_table(line_rows, [usable * w for w in (0.05, 0.09, 0.06, 0.14, 0.24, 0.09, 0.10, 0.10, 0.13)],
+                                header_bg="#1E3A8A"))
+    else:
+        story.append(_para("در این بازه تراکنشی ثبت نشده است.", styles["body"]))
+    doc.build(story, onFirstPage=_footer, onLaterPages=_footer)
+    return buffer.getvalue()

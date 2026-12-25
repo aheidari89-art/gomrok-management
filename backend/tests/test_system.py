@@ -126,7 +126,11 @@ def test_accounting_export_zip_and_acknowledgement(client, admin_headers):
     batch_id = exported.headers['x-export-batch-id']
     duplicate_export = client.post('/api/accounting/export', headers=admin_headers, json=__import__('conftest').export_body(client, admin_headers, [case['id']]))
     assert duplicate_export.status_code == 409
-    ack = client.post(f'/api/accounting/batches/{batch_id}/acknowledge', headers=admin_headers, json={'notes': 'دریافت شد'})
+    bank = client.post('/api/banks', headers=admin_headers, json={
+        'bank_name': 'ملت', 'account_title': 'حساب پرداخت آزمایشی', 'opening_balance_rial': 500000})
+    assert bank.status_code == 201, bank.text
+    ack = client.post(f'/api/accounting/batches/{batch_id}/acknowledge', headers=admin_headers, json={
+        'notes': 'دریافت شد', 'payments': [{'case_id': case['id'], 'bank_account': 'حساب پرداخت آزمایشی'}]})
     assert ack.status_code == 200 and ack.json()['status'] == 'ACKNOWLEDGED'
 
 
@@ -286,7 +290,7 @@ def test_login_username_is_case_normalized_and_any_password_is_accepted(client, 
     assert signed_in.status_code == 200
 
 
-def test_accounting_role_is_read_only_for_operations_and_can_acknowledge(client, admin_headers):
+def test_accounting_role_can_manage_entries_but_not_export_and_can_acknowledge(client, admin_headers):
     from conftest import make_case
     case = make_case(client, admin_headers)
     client.post(f"/api/cases/{case['id']}/status", headers=admin_headers, json={'version': 1, 'target': 'IN_PROGRESS'})
@@ -297,9 +301,9 @@ def test_accounting_role_is_read_only_for_operations_and_can_acknowledge(client,
     assert exported.status_code == 200
     batch_id = exported.headers['x-export-batch-id']
     _, headers = __import__('conftest').make_accountant(client, admin_headers)
-    assert client.post('/api/cases', headers=headers, json={'tractor_plate': '22-222ب22', 'entry_at': '2026-11-08T10:00:00+03:30'}).status_code == 403
-    assert client.post('/api/drivers', headers=headers, json={'full_name': 'راننده ممنوع'}).status_code == 403
-    assert client.post('/api/expenses', headers=headers, json={}).status_code == 403
+    assert client.post('/api/cases', headers=headers, json={'tractor_plate': '22-222ب22', 'entry_at': '2026-11-08T10:00:00+03:30'}).status_code == 201
+    assert client.post('/api/drivers', headers=headers, json={'full_name': 'راننده حسابداری'}).status_code == 201
+    assert client.post('/api/categories', headers=headers, json={'name': 'دسته ممنوع', 'expense_type': 'VARIABLE'}).status_code == 403
     assert client.post('/api/accounting/export', headers=headers, json=__import__('conftest').export_body(client, admin_headers, [case['id']])).status_code == 403
     download = client.get(f'/api/accounting/batches/{batch_id}/download', headers=headers)
     assert download.status_code == 200 and download.content == exported.content

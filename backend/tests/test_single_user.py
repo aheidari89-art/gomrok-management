@@ -150,7 +150,11 @@ def test_owner_does_every_step_alone_from_entry_to_accounting_and_deletion(singl
     inbox = single.get('/api/accounting/batches', headers=h).json()
     assert [b['id'] for b in inbox] == [batch_id] and inbox[0]['recipient_id'] == me['id']
     assert single.get(f'/api/accounting/batches/{batch_id}/download', headers=h).status_code == 200
-    assert single.post(f'/api/accounting/batches/{batch_id}/acknowledge', headers=h, json={'notes': 'دریافت'}).status_code == 200
+    assert single.post('/api/banks', headers=h, json={
+        'bank_name': 'ملت', 'account_title': 'حساب اصلی آزمایشی', 'opening_balance_rial': 200000}).status_code == 201
+    ack = single.post(f'/api/accounting/batches/{batch_id}/acknowledge', headers=h, json={
+        'notes': 'دریافت', 'payments': [{'case_id': case['id'], 'bank_account': 'حساب اصلی آزمایشی'}]})
+    assert ack.status_code == 200, ack.text
     closed = single.post(f"/api/cases/{case['id']}/status", headers=h, json={'version': 4, 'target': 'CLOSED'})
     assert closed.status_code == 200, closed.text
 

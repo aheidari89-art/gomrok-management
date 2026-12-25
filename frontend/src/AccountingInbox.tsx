@@ -3,7 +3,9 @@ import { api, hasToken, serverReachable } from './services/api';
 import { PlateView } from './Plate';
 import { plateText } from './services/plate';
 import { formatMoney, formatNumber } from './services/number';
-import type { TruckCase, User } from './types';
+import { formatJalaliDateTime } from './services/date';
+import { blank, esc, printHtmlDocument } from './services/print';
+import type { Bank, TruckCase, User } from './types';
 
 type Batch = { id: string; batch_number: string; status: string; recipient_id?: string; recipient_name?: string; sender_name?: string;
   tags: string[]; notes?: string; case_count: number; date_jalali: string; time: string; cases?: any[] };
@@ -13,6 +15,43 @@ type Recipient = { id: string; full_name: string; user_code?: string };
 
 const requestStatus: Record<string, string> = { PENDING: 'منتظر تأیید مدیر', APPROVED: 'تأیید و حذف شد', REJECTED: 'رد شد' };
 const batchStatus = (s: string) => s === 'ACKNOWLEDGED' ? 'دریافت تأیید شد' : s === 'DELIVERED' ? 'جدید' : s;
+function printBatchSummary(batch: Batch) {
+  const cases = batch.cases || [];
+  const total = cases.reduce((sum: number, c: any) => sum + (c.total_expenses_rial || 0), 0);
+  const rows = cases.map((c: any) => `<tr><td class="mono">${blank(c.case_number)}</td><td>${blank(plateText(c.tractor_plate))}</td><td>${blank(c.driver?.full_name)}</td><td>${formatNumber(c.expense_count || 0)}</td><td class="money">${esc(formatMoney(c.total_expenses_rial || 0))}</td><td>${blank(c.bank_account)}</td></tr>`).join('');
+  const html = `<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8"><title>خلاصه بسته ${esc(batch.batch_number)}</title><style>
+    @page{size:A4;margin:14mm}
+    *{box-sizing:border-box}
+    body{font-family:Tahoma,'Segoe UI',sans-serif;font-size:12px;color:#111;margin:0}
+    h1{font-size:18px;margin:0 0 2px} h2{font-size:13px;margin:16px 0 6px;border-bottom:1px solid #999;padding-bottom:3px;page-break-after:avoid}
+    .head{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:10px}
+    .head small{color:#555}
+    .grid{display:grid;grid-template-columns:1fr 1fr;gap:4px 18px;margin-top:8px}
+    .grid div{min-width:0} .grid div b{font-weight:700;overflow-wrap:anywhere} .grid div span{color:#555}
+    table{width:100%;border-collapse:collapse;margin-top:4px}
+    th,td{border:1px solid #999;padding:4px 6px;text-align:right;vertical-align:top;overflow-wrap:break-word}
+    th{background:#eee;font-weight:700}
+    thead{display:table-header-group} tr{page-break-inside:avoid}
+    th,td.money,td.mono{white-space:nowrap} td.mono{direction:ltr;text-align:right} td.money{direction:ltr;text-align:left}
+    .totals{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:8px;page-break-inside:avoid} .totals span{white-space:nowrap}
+    .sign{margin-top:28px;display:flex;justify-content:space-between;color:#555;page-break-inside:avoid}
+  </style></head><body>
+  <div class="head"><div><h1>خلاصه بسته حسابداری ${esc(batch.batch_number)}</h1><small>سامانه جامع مدیریت عملیات گمرکی</small></div><div><small>تاریخ چاپ: ${esc(formatJalaliDateTime(new Date().toISOString()))}</small><br><small>وضعیت: ${esc(batchStatus(batch.status))}</small></div></div>
+  <div class="grid">
+    <div><span>فرستنده: </span><b>${blank(batch.sender_name)}</b></div>
+    <div><span>گیرنده: </span><b>${blank(batch.recipient_name)}</b></div>
+    <div><span>تاریخ ارسال: </span><b>${blank(batch.date_jalali)}</b></div>
+    <div><span>ساعت ارسال: </span><b>${blank(batch.time)}</b></div>
+    <div><span>برچسب‌ها: </span><b>${blank((batch.tags || []).join('، '))}</b></div>
+    <div><span>توضیح: </span><b>${blank(batch.notes)}</b></div>
+  </div>
+  <h2>تریلی‌های بسته (${formatNumber(cases.length)} تریلی)</h2>
+  ${cases.length ? `<table><thead><tr><th>شماره</th><th>پلاک</th><th>راننده</th><th>تعداد هزینه</th><th>جمع هزینه</th><th>حساب بانکی پرداخت</th></tr></thead><tbody>${rows}</tbody></table>` : '<p>تریلی‌ای در این بسته نیست.</p>'}
+  <div class="totals"><span>جمع هزینه‌ها: <b>${esc(formatMoney(total))}</b></span><span>تعداد تریلی: <b>${formatNumber(cases.length)}</b></span></div>
+  <div class="sign"><span>امضای حسابدار: ............................</span></div>
+  </body></html>`;
+  printHtmlDocument(html, 'چاپ خلاصه بسته ممکن نشد.');
+}
 export const parseTags = (text: string) => [...new Set(text.split(/[,،\n]/).map(t => t.trim()).filter(Boolean))];
 
 function Tags({ tags, active, onPick }: { tags: string[]; active?: string; onPick?: (t: string) => void }) {
@@ -25,6 +64,8 @@ export default function AccountingInbox({ cases, onExport, onChanged, user, sing
   const isAdmin = user.role === 'ADMIN';
   const isAccountant = user.role === 'ACCOUNTING';
   const canSend = ['ADMIN', 'OPERATIONS_MANAGER', 'RECORDER'].includes(user.role);
+  const canAcknowledge = isAdmin || isAccountant;
+  const bankBalance = (bank: Bank) => bank.balance_rial ?? bank.opening_balance_rial;
   const online = hasToken() && serverReachable();
   const ready = useMemo(() => cases.filter(c => c.status === 'READY_FOR_ACCOUNTING'), [cases]);
   const [selected, setSelected] = useState<Record<string, boolean>>({});
@@ -33,9 +74,13 @@ export default function AccountingInbox({ cases, onExport, onChanged, user, sing
   const [tagText, setTagText] = useState('');
   const [notes, setNotes] = useState('');
   const [batches, setBatches] = useState<Batch[]>([]);
+  const [banks, setBanks] = useState<Bank[]>([]);
   const [filterTag, setFilterTag] = useState('');
   const [filterRecipient, setFilterRecipient] = useState('');
   const [open, setOpen] = useState<Batch | null>(null);
+  // Acknowledge panel: one bank account per truck with expenses, and the planned deduction per account.
+  const [ackBatch, setAckBatch] = useState<Batch | null>(null);
+  const [payments, setPayments] = useState<Record<string, string>>({});
   const [requests, setRequests] = useState<DeletionRequest[]>([]);
   const [busy, setBusy] = useState('');
   const [message, setMessage] = useState('');
@@ -48,18 +93,31 @@ export default function AccountingInbox({ cases, onExport, onChanged, user, sing
     try {
       setBatches(await api<Batch[]>('/accounting/batches'));
       if (canSend) setRecipients(await api<Recipient[]>('/accounting/recipients'));
-      if (isAdmin || isAccountant) setRequests(await api<DeletionRequest[]>('/deletion-requests'));
+      if (canAcknowledge) { setRequests(await api<DeletionRequest[]>('/deletion-requests')); setBanks(await api<Bank[]>('/banks?active_only=true')); }
     } catch (error: any) { setMessage(error.message); }
   }
   useEffect(() => { void reload(); }, []);
   // One person is sender and receiver: their own inbox is the only recipient, so it is picked for them.
   useEffect(() => { if (singleUser && recipients.length === 1) setRecipientId(recipients[0].id); }, [singleUser, recipients]);
   useEffect(() => { setSelected(Object.fromEntries(ready.map(c => [c.id, true]))); }, [ready.length]);
+  const ackTotals = useMemo(() => {
+    const totals: Record<string, number> = {};
+    for (const c of ackBatch?.cases || []) {
+      const amount = c.total_expenses_rial || 0;
+      const account = payments[c.id];
+      if (amount > 0 && account) totals[account] = (totals[account] || 0) + amount;
+    }
+    return totals;
+  }, [ackBatch, payments]);
 
   const chosen = ready.filter(c => selected[c.id]).map(c => c.id);
   const allTags = useMemo(() => [...new Set(batches.flatMap(b => b.tags))], [batches]);
   const shown = batches.filter(b => (!filterTag || b.tags.includes(filterTag)) && (!filterRecipient || b.recipient_id === filterRecipient));
   const pending = requests.filter(r => r.status === 'PENDING');
+  const ackCases = (ackBatch?.cases || []).filter((c: any) => (c.total_expenses_rial || 0) > 0);
+  const ackMissing = ackCases.filter((c: any) => !payments[c.id]);
+  const ackShortfalls = ackBatch ? banks.filter(b => (ackTotals[b.account_title] || 0) > bankBalance(b)) : [];
+  const showOpenBankAccount = open?.status === 'ACKNOWLEDGED';
 
   async function run(key: string, work: () => Promise<void>) {
     setBusy(key);
@@ -72,11 +130,23 @@ export default function AccountingInbox({ cases, onExport, onChanged, user, sing
     const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = `${b.batch_number}.zip`; a.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
   });
-  const acknowledge = (b: Batch) => run(b.id, async () => {
-    if (!confirm(`دریافت بسته ${b.batch_number} تأیید شود؟`)) return;
-    await api(`/accounting/batches/${b.id}/acknowledge`, { method: 'POST', body: JSON.stringify({ notes: 'دریافت از صندوق حسابداری' }) });
-    setMessage('دریافت بسته تأیید شد.'); await reload();
+  const closeAck = () => { setAckBatch(null); setPayments({}); };
+  const openAck = (b: Batch) => run(`ack-${b.id}`, async () => {
+    setMessage('');
+    setAckBatch(await api<Batch>(`/accounting/batches/${b.id}`));
+    setPayments({});
   });
+  const confirmAck = () => {
+    if (!ackBatch) return;
+    const batchId = ackBatch.id;
+    void run(`ack-${batchId}`, async () => {
+      const paymentList = ackCases.map((c: any) => ({ case_id: c.id, bank_account: payments[c.id] }));
+      await api(`/accounting/batches/${batchId}/acknowledge`, { method: 'POST', body: JSON.stringify({ notes: 'دریافت از صندوق حسابداری', payments: paymentList }) });
+      setMessage('دریافت بسته تأیید شد و هزینه تریلی‌ها از حساب‌های بانکی انتخاب‌شده برداشت شد.');
+      closeAck();
+      await reload();
+    });
+  };
   const requestDeletion = (c: any) => { setReasonText(''); setAsk({ kind: 'delete', id: c.id, plate: c.tractor_plate }); };
   const decide = (r: DeletionRequest, approve: boolean) => {
     if (!approve) { setReasonText(''); setAsk({ kind: 'reject', id: r.id, plate: r.tractor_plate }); return; }
@@ -146,13 +216,34 @@ export default function AccountingInbox({ cases, onExport, onChanged, user, sing
       {shown.length ? <div className="table-wrap"><table><thead><tr><th>شماره بسته</th>{!isAccountant && !singleUser && <th>گیرنده</th>}<th>فرستنده</th><th>برچسب‌ها</th><th>تعداد تریلی</th><th>تاریخ</th><th>ساعت</th><th>وضعیت</th><th>عملیات</th></tr></thead><tbody>
         {shown.map(b => <tr key={b.id} className={b.status === 'DELIVERED' ? 'unread' : ''}><td className="mono">{b.batch_number}</td>{!isAccountant && !singleUser && <td>{b.recipient_name || '—'}</td>}<td>{b.sender_name || '—'}</td><td><Tags tags={b.tags} active={filterTag} onPick={t => setFilterTag(filterTag === t ? '' : t)} /></td><td>{formatNumber(b.case_count)}</td><td>{b.date_jalali}</td><td>{b.time}</td><td>{batchStatus(b.status)}</td>
           <td><div className="inline-actions"><button className="small-button" disabled={!online || busy === b.id} onClick={() => view(b)}>مشاهده تریلی‌ها</button><button className="small-button" disabled={!online || busy === b.id} onClick={() => download(b)}>دریافت ZIP</button>
-            {(isAccountant || isAdmin) && b.status !== 'ACKNOWLEDGED' && <button className="small-button" disabled={!online || busy === b.id} onClick={() => acknowledge(b)}>تأیید دریافت</button>}</div></td></tr>)}
+            {canAcknowledge && b.status !== 'ACKNOWLEDGED' && <button className="small-button" disabled={!online || busy === b.id || busy === `ack-${b.id}`} onClick={() => openAck(b)}>تأیید دریافت</button>}</div></td></tr>)}
       </tbody></table></div> : <div className="empty"><div>▧</div><b>بسته‌ای برای نمایش وجود ندارد</b><p>{isAccountant ? 'هنوز چیزی برای شما ارسال نشده است.' : 'پس از ارسال، بسته‌ها اینجا دیده می‌شوند.'}</p></div>}
     </div>
 
-    {open && <div className="panel"><div className="panel-head"><div><h2>تریلی‌های بسته <span className="mono">{open.batch_number}</span></h2><p>{open.notes || 'بدون توضیح'}</p></div><button className="secondary" onClick={() => setOpen(null)}>بستن</button></div>
-      {open.cases?.length ? <div className="table-wrap"><table><thead><tr><th>شماره</th><th>پلاک</th><th>راننده</th><th>تعداد هزینه</th><th>جمع هزینه</th>{(isAccountant || (isAdmin && !singleUser)) && <th>حذف</th>}</tr></thead><tbody>
+    {ackBatch && <div className="panel"><div className="panel-head"><div><h2>تأیید دریافت بسته <span className="mono">{ackBatch.batch_number}</span></h2>
+      <p>برای هر تریلی حساب بانکی پرداخت هزینه را انتخاب کنید. مانده حساب پس از تأیید نباید منفی شود.</p></div><button className="secondary" type="button" disabled={busy === `ack-${ackBatch.id}`} onClick={closeAck}>بستن</button></div>
+      <div className="panel" style={{ marginBottom: 12 }}><b>مانده واقعی حساب‌ها</b>
+        <div className="tag-list" style={{ marginTop: 8 }}>
+          {banks.length ? banks.map(b => { const balance = bankBalance(b); const after = balance - (ackTotals[b.account_title] || 0); return <span key={b.id} className="tag-chip" style={after < 0 ? { borderColor: '#dc2626', color: '#dc2626' } : undefined}>{b.account_title}: {formatMoney(balance)}{ackTotals[b.account_title] ? ` · پس از تأیید: ${formatMoney(after)}` : ''}</span>; }) : <span className="muted">حساب بانکی فعالی تعریف نشده است.</span>}
+        </div>
+      </div>
+      {ackCases.length ? <div className="table-wrap"><table><thead><tr><th>شماره</th><th>پلاک</th><th>جمع هزینه</th><th>حساب بانکی پرداخت</th><th>مانده فعلی حساب</th></tr></thead><tbody>
+        {ackCases.map((c: any) => { const selectedBank = banks.find(b => b.account_title === payments[c.id]); return <tr key={c.id}><td>{c.case_number}</td><td><PlateView value={c.tractor_plate} /></td><td>{formatMoney(c.total_expenses_rial || 0)}</td>
+          <td><select aria-label={`حساب بانکی تریلی ${c.case_number}`} value={payments[c.id] || ''} onChange={e => setPayments(old => ({ ...old, [c.id]: e.target.value }))}><option value="">انتخاب حساب…</option>{banks.map(b => <option key={b.id} value={b.account_title}>{b.account_title} — {b.bank_name} (مانده: {formatMoney(bankBalance(b))})</option>)}</select></td>
+          <td>{selectedBank ? formatMoney(bankBalance(selectedBank)) : '—'}</td></tr>; })}
+      </tbody></table></div> : <p className="muted">هزینه‌ای در تریلی‌های این بسته ثبت نشده است؛ تأیید دریافت بدون برداشت بانکی انجام می‌شود.</p>}
+      {!banks.length && ackCases.length > 0 && <div className="warning">حساب بانکی فعالی تعریف نشده است. نخست در بخش «حساب‌های بانکی» حساب بسازید.</div>}
+      {ackMissing.length > 0 && <p className="muted">حساب بانکی پرداخت این تریلی‌ها هنوز انتخاب نشده است: {ackMissing.map((c: any) => c.case_number).join('، ')}</p>}
+      {ackShortfalls.length > 0 && <div className="warning" role="alert">با تأیید این بسته مانده بانک منفی می‌شود: {ackShortfalls.map(b => `${b.account_title} (کسری ${formatMoney((ackTotals[b.account_title] || 0) - bankBalance(b))})`).join('؛ ')}. حساب دیگری انتخاب کنید.</div>}
+      <div className="inline-actions" style={{ marginTop: 12 }}>
+        <button className="primary" disabled={!online || busy === `ack-${ackBatch.id}` || ackMissing.length > 0 || ackShortfalls.length > 0 || (ackCases.length > 0 && !banks.length)} onClick={confirmAck}>ثبت تأیید دریافت</button>
+      </div>
+    </div>}
+
+    {open && <div className="panel"><div className="panel-head"><div><h2>تریلی‌های بسته <span className="mono">{open.batch_number}</span></h2><p>{open.notes || 'بدون توضیح'}</p></div><div className="inline-actions">{showOpenBankAccount && open.cases?.length ? <button className="secondary" type="button" onClick={() => printBatchSummary(open)}>چاپ خلاصه بسته</button> : null}<button className="secondary" onClick={() => setOpen(null)}>بستن</button></div></div>
+      {open.cases?.length ? <div className="table-wrap"><table><thead><tr><th>شماره</th><th>پلاک</th><th>راننده</th><th>تعداد هزینه</th><th>جمع هزینه</th>{showOpenBankAccount && <th>حساب بانکی پرداخت</th>}{(isAccountant || (isAdmin && !singleUser)) && <th>حذف</th>}</tr></thead><tbody>
         {open.cases.map((c: any) => <tr key={c.id}><td>{c.case_number}</td><td><PlateView value={c.tractor_plate} /></td><td>{c.driver?.full_name || '—'}</td><td>{formatNumber(c.expense_count || 0)}</td><td>{formatMoney(c.total_expenses_rial || 0)}</td>
+          {showOpenBankAccount && <td>{c.bank_account || '—'}</td>}
           {(isAccountant || (isAdmin && !singleUser)) && <td>{c.deletion_pending ? <span className="muted">منتظر تأیید مدیر</span> : <button className="small-button danger" disabled={busy === c.id} onClick={() => requestDeletion(c)}>درخواست حذف</button>}</td>}</tr>)}
       </tbody></table></div> : <div className="empty"><div>▧</div><b>تریلی‌ای در این بسته باقی نمانده است</b><p>تریلی‌های این بسته حذف شده‌اند.</p></div>}
     </div>}

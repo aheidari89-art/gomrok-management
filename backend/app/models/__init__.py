@@ -234,6 +234,7 @@ class ExportBatchItem(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     export_batch_id: Mapped[str] = mapped_column(ForeignKey("export_batches.id"), index=True)
     truck_case_id: Mapped[str] = mapped_column(ForeignKey("truck_cases.id"), index=True)
+    bank_account: Mapped[str | None] = mapped_column(String(120), nullable=True)
     __table_args__ = (UniqueConstraint("export_batch_id", "truck_case_id", name="uq_batch_case"),)
 
 

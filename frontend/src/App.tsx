@@ -27,10 +27,15 @@ import { ReceiptForm } from './receipts/ReceiptForm';
 import { ReceiptEditForm } from './receipts/ReceiptEditForm';
 import { receiptTypeNames, type ReceiptPayload } from './receipts/receiptPayload';
 import { optionalNumber, optionalText } from './services/form';
+import { blank, esc, printHtmlDocument } from './services/print';
 
 const money = (value: number) => formatMoney(value);
 // The number is laid out left to right, so a negative sign stays next to the digits in the RTL page.
 const signedMoney = (value: number) => value < 0 ? <><bdi dir="ltr">{formatNumber(value)}</bdi> ریال</> : money(value);
+function saveReportBlob(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = filename;
+  document.body.appendChild(a); a.click(); a.remove(); window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
 const caseBalance = (c: TruckCase) => c.balance_rial ?? ((c.total_expenses_rial || (c.expenses || []).reduce((s, e) => s + e.amount_rial, 0)) - (c.total_receipts_rial || 0));
 const isAllowedDocument = (file: File) => { const ext = file.name.toLowerCase().split('.').pop(); return ['jpg','jpeg','png','pdf'].includes(ext || '') && ['image/jpeg','image/png','application/pdf',''].includes(file.type); };
 const dateText = (value?: string) => formatJalaliDateTime(value);
@@ -648,7 +653,7 @@ export default function App() {
       {view==='transfer' && <section className="content"><PageTitle title="ارسال اطلاعات روزانه" subtitle="پرونده‌های جدید و ارسال‌نشده همراه تصاویر و اسناد در یک بسته انتقال قرار می‌گیرند."/><div className="panel"><h2>ساخت بسته انتقال برای رایانه</h2><p className="muted">اطلاعات در یک فایل رمزگذاری‌شده با AES-GCM آماده می‌شود. فایل را با اینترنت یا به‌صورت آفلاین به رایانه منتقل کنید. رمز را جداگانه و از مسیر امن به کاربر رایانه بدهید.</p><label className="field"><span>رمز مشترک بسته (حداقل ۱۲ نویسه)</span><input type="password" value={transferPassphrase} onChange={e=>setTransferPassphrase(e.target.value)} autoComplete="new-password" /></label><button className="primary" disabled={busy} onClick={sendDevicePackage}>{busy?'در حال آماده‌سازی…':'ساخت فایل و ارسال اطلاعات'}</button><div className="warning">فقط پرونده‌های جدیدِ ارسال‌نشده به همراه راننده، صاحب بار، هزینه‌ها و اسناد وابسته بسته‌بندی می‌شوند. فایل اصلی روی گوشی حذف نمی‌شود.</div></div></section>}
       {view==='imports' && can('imports') && <ImportReviewPage user={user} online={online} onNotice={setNotice} />}
       {view==='sync' && <SyncPage items={queue} onRefresh={loadLocal} onSync={syncNow} onResolve={resolveQueueItem} online={online} />}
-      {view==='reports' && <ReportsPage />}
+      {view==='reports' && <ReportsPage user={user} />}
       {view==='settings' && <SettingsPage categories={categories} onSubmit={createCategory} onUpdate={updateCategory} user={user} />}
       {view==='users' && user.role === 'ADMIN' && <AdminUsersPage moduleRules={moduleRules} onModulesSaved={setModuleRules} />}
       {view==='diagnostics' && user.role === 'ADMIN' && <DiagnosticsPage />}
@@ -733,10 +738,8 @@ function CasesPage({ cases, query, setQuery, selected, onSelect, onTransition, u
     {selected && <CaseDetails key={selected.id} selected={selected} onTransition={onTransition} user={user} onUpload={onUpload} onEditCase={onEditCase} onEditExpense={onEditExpense} onDeleteExpense={onDeleteExpense} singleUser={singleUser} onDeleteCase={onDeleteCase} attachments={attachments}/>}
   </section>;
 }
-/** Opens the system print dialog with a one-page summary of the case, using a hidden frame so the app page stays as it is. */
+/** Opens the system print dialog with a one-page summary of the case. */
 function printCaseSummary(c: TruckCase, docs: any[]) {
-  const esc = (v: any) => String(v ?? '').replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch] as string));
-  const blank = (v: any) => esc(v === null || v === undefined || v === '' ? '—' : v);
   const expenses = (c.expenses || []).slice().sort((a, b) => (a.occurred_at || '').localeCompare(b.occurred_at || ''));
   const fixed = expenses.filter(e => e.expense_type === 'FIXED').reduce((s, e) => s + e.amount_rial, 0);
   const variable = expenses.filter(e => e.expense_type === 'VARIABLE').reduce((s, e) => s + e.amount_rial, 0);
@@ -789,18 +792,38 @@ function printCaseSummary(c: TruckCase, docs: any[]) {
   <h2>مدارک و تصاویر (${formatNumber(docs.length)} سند)</h2><ul>${docList}</ul>
   <div class="sign"><span>امضای ثبت‌کننده: ............................</span><span>امضای حسابداری: ............................</span></div>
   </body></html>`;
-  const frame = document.createElement('iframe');
-  frame.setAttribute('aria-hidden', 'true');
-  frame.style.cssText = 'position:fixed;width:0;height:0;border:0;right:0;bottom:0;';
-  document.body.appendChild(frame);
-  const win = frame.contentWindow;
-  if (!win) { frame.remove(); alert('چاپ خلاصه پرونده ممکن نشد.'); return; }
-  win.document.open(); win.document.write(html); win.document.close();
-  let removed = false;
-  const cleanup = () => { if (removed) return; removed = true; frame.remove(); };
-  win.addEventListener('afterprint', cleanup);
-  window.setTimeout(() => { win.focus(); win.print(); }, 200);
-  window.setTimeout(cleanup, 120000);
+  printHtmlDocument(html, 'چاپ خلاصه پرونده ممکن نشد.');
+}
+
+/** Opens the system print dialog with the bank account summary and statement lines. */
+function printBankReport(report: any, account: string, fromDate: string, toDate: string) {
+  const amount = (v: number) => v < 0 ? `<bdi dir="ltr">${esc(formatNumber(v))}</bdi> ریال` : esc(money(v));
+  const range = fromDate || toDate ? `${fromDate ? `از ${fromDate}` : ''}${fromDate && toDate ? ' ' : ''}${toDate ? `تا ${toDate}` : ''}` : 'همه تاریخ‌ها';
+  const accountRows = report.accounts.map((a: any) => `<tr><td>${blank(a.account_title)}${a.is_active ? '' : ' · غیرفعال'}</td><td>${blank(a.bank_name)}</td><td class="mono">${blank(a.account_number)}</td><td class="money">${esc(money(a.opening_balance_rial))}</td><td class="money">${esc(money(a.period_credit_rial))}</td><td class="money">${esc(money(a.period_debit_rial))}</td><td class="money">${esc(money(a.closing_balance_rial))}</td><td class="money${a.balance_rial < 0 ? ' due' : ''}">${amount(a.balance_rial)}</td></tr>`).join('');
+  const lineRows = report.lines.map((l: any) => `<tr><td class="nowrap">${blank(l.date_jalali)}</td><td class="nowrap">${blank(l.time)}</td><td>${blank(l.bank_account)}</td><td>${esc([l.title, l.description, l.reason].filter(Boolean).join(' — ') || '—')}</td><td class="mono">${blank(l.reference)}</td><td class="money">${l.debit_rial ? esc(money(l.debit_rial)) : '—'}</td><td class="money">${l.credit_rial ? esc(money(l.credit_rial)) : '—'}</td><td class="money${l.balance_after_rial < 0 ? ' due' : ''}">${amount(l.balance_after_rial)}</td><td>${blank(l.created_by_name)}</td></tr>`).join('');
+  const html = `<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8"><title>گزارش حساب‌های بانکی</title><style>
+    @page{size:A4 landscape;margin:10mm}
+    *{box-sizing:border-box}
+    body{font-family:Tahoma,'Segoe UI',sans-serif;font-size:11px;color:#111;margin:0}
+    h1{font-size:18px;margin:0 0 2px} h2{font-size:13px;margin:16px 0 6px;border-bottom:1px solid #999;padding-bottom:3px;page-break-after:avoid}
+    .head{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:10px}
+    .head small{color:#555}
+    table{width:100%;border-collapse:collapse;margin-top:4px}
+    th,td{border:1px solid #999;padding:4px 6px;text-align:right;vertical-align:top;overflow-wrap:break-word}
+    th{background:#eee;font-weight:700}
+    thead{display:table-header-group} tr{page-break-inside:avoid}
+    .nowrap,th{white-space:nowrap} td.money{white-space:nowrap} td.mono{direction:ltr;text-align:right;white-space:nowrap}
+    .totals{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:8px;page-break-inside:avoid}
+    .totals span{white-space:nowrap} .due{color:#b00020;font-weight:700}
+  </style></head><body>
+  <div class="head"><div><h1>گزارش حساب‌های بانکی</h1><small>سامانه جامع مدیریت عملیات گمرکی</small><br><small>حساب: ${esc(account || 'همه حساب‌ها')} · بازه: ${esc(range)}</small></div><div><small>تاریخ چاپ: ${esc(formatJalaliDateTime(new Date().toISOString()))}</small></div></div>
+  <h2>خلاصه حساب‌ها (${formatNumber(report.accounts.length)} حساب)</h2>
+  <table><thead><tr><th>حساب</th><th>بانک</th><th>شماره حساب</th><th>موجودی اولیه</th><th>واریز بازه</th><th>برداشت بازه</th><th>مانده پایان بازه</th><th>مانده فعلی</th></tr></thead><tbody>${accountRows}</tbody></table>
+  <div class="totals"><span>جمع مانده فعلی: <b>${amount(report.totals.balance_rial)}</b></span><span>جمع واریز بازه: <b>${esc(money(report.totals.period_credit_rial))}</b></span><span>جمع برداشت بازه: <b>${esc(money(report.totals.period_debit_rial))}</b></span><span>جمع مانده پایان بازه: <b>${esc(money(report.totals.closing_balance_rial))}</b></span></div>
+  <h2>گردش حساب‌ها (${formatNumber(report.lines.length)} تراکنش)</h2>
+  ${report.lines.length ? `<table><thead><tr><th>تاریخ</th><th>ساعت</th><th>حساب</th><th>شرح</th><th>مرجع</th><th>برداشت</th><th>واریز</th><th>مانده پس از تراکنش</th><th>ثبت‌کننده</th></tr></thead><tbody>${lineRows}</tbody></table>` : '<p>در این بازه تراکنشی ثبت نشده است.</p>'}
+  </body></html>`;
+  printHtmlDocument(html, 'چاپ گزارش بانکی ممکن نشد.');
 }
 function CaseDetails({ selected, onTransition, user, onUpload, onEditCase, onEditExpense, onDeleteExpense, singleUser, onDeleteCase, attachments }: any) {
   const [localDocs, setLocalDocs] = useState<any[]>([]);
@@ -1059,7 +1082,7 @@ function BanksPage({ onNotice }: any) {
       <div className="panel"><div className="panel-head"><div><h2>حساب‌ها</h2><p>{formatNumber(banks.length)} حساب</p></div></div>
         {banks.length ? <div className="category-list">{banks.map(bank=><div key={bank.id} className="category-item" style={{flexWrap:'wrap', opacity: bank.is_active ? 1 : 0.6}}>
           <div><b>{bank.account_title}</b><small>{bank.bank_name}{bank.account_number ? ` · ${bank.account_number}` : ''}{bank.is_active ? '' : ' · غیرفعال'}</small></div>
-          <b>{money(bank.opening_balance_rial)}</b>
+          <div style={{textAlign:'left'}}><b>{money(bank.balance_rial ?? bank.opening_balance_rial)}</b><small>مانده فعلی</small>{bank.balance_rial !== undefined && bank.balance_rial !== bank.opening_balance_rial && <small>موجودی اولیه: {money(bank.opening_balance_rial)}</small>}</div>
           <div className="inline-actions"><button className="small-button" type="button" onClick={()=>setEditing(editing===bank.id?'':bank.id)}>ویرایش</button><button className="small-button" type="button" onClick={()=>toggleBank(bank)}>{bank.is_active?'غیرفعال‌سازی':'فعال‌سازی'}</button></div>
           {editing===bank.id && <form className="form-panel" style={{width:'100%'}} onSubmit={e=>saveBank(bank,e)}><BankFields initial={bank}/><div className="inline-actions"><button className="primary" type="submit" disabled={saving}>ذخیره</button><button className="secondary" type="button" onClick={()=>setEditing('')}>انصراف</button></div></form>}
         </div>)}</div> : <EmptyState title="حسابی تعریف نشده است" text="نخست حساب بانکی را ثبت کنید تا در هزینه، واریزی و صورتحساب انتخاب شود."/>}
@@ -1195,7 +1218,8 @@ function AdminUsersPage({ moduleRules, onModulesSaved }: { moduleRules: ModuleRu
   </section>;
 }
 
-function ReportsPage() {
+function ReportsPage({ user }: { user: User }) {
+  const canViewBankReports = user.role === 'ADMIN' || user.role === 'ACCOUNTING';
   const [groupBy,setGroupBy] = useState('category');
   const [fromDate,setFromDate] = useState('');
   const [toDate,setToDate] = useState('');
@@ -1206,10 +1230,19 @@ function ReportsPage() {
   const [caseRows,setCaseRows] = useState<any[]>([]);
   const [selectedCases,setSelectedCases] = useState<Record<string, boolean>>({});
   const [downloading,setDownloading] = useState('');
+  const [bankAccount,setBankAccount] = useState('');
+  const [bankReport,setBankReport] = useState<any | null>(null);
+  const [bankDownloading,setBankDownloading] = useState('');
+  const [bankLoading,setBankLoading] = useState(false);
   function rangeParams() {
     const params = new URLSearchParams();
     if (fromDate) params.set('from_date', jalaliDateToIsoRange(fromDate, false));
     if (toDate) params.set('to_date', jalaliDateToIsoRange(toDate, true));
+    return params;
+  }
+  function bankReportParams(account = bankAccount) {
+    const params = rangeParams();
+    if (account) params.set('bank_account', account);
     return params;
   }
   async function runReport() {
@@ -1221,24 +1254,38 @@ function ReportsPage() {
       const from = range.get('from_date'); const to = range.get('to_date');
       if (from) params.set('from_date', from);
       if (to) params.set('to_date', to);
-      const [data, profit, docs, caseData] = await Promise.all([
+      const bankReq = canViewBankReports ? api<any>(`/reports/bank-accounts?${bankReportParams()}`) : Promise.resolve(null);
+      const [data, profit, docs, caseData, bankData] = await Promise.all([
         api<any[]>(`/reports/expense-summary?${params}`),
         api<any[]>(`/reports/owner-profit?${range}`),
         api<any[]>('/reports/incomplete-documents'),
         api<any[]>(`/reports/cases?${range}`),
+        bankReq,
       ]);
       setRows(data); setProfitRows(profit); setIncomplete(docs);
       setCaseRows(caseData); setSelectedCases({});
+      if (canViewBankReports) setBankReport(bankData);
     } catch(e:any) { alert(e.message); } finally { setLoading(false); }
+  }
+  async function changeBankAccount(account: string) {
+    setBankAccount(account);
+    if (!hasToken() || !canViewBankReports) return;
+    setBankLoading(true);
+    try { setBankReport(await api<any>(`/reports/bank-accounts?${bankReportParams(account)}`)); }
+    catch(e:any) { alert(e.message); } finally { setBankLoading(false); }
+  }
+  async function downloadBankReport(format: 'xlsx' | 'pdf') {
+    if (!hasToken()) { alert('برای دریافت گزارش از سرور وارد حساب کاربری شوید.'); return; }
+    setBankDownloading(format);
+    try { saveReportBlob(await api<Blob>(`/reports/bank-accounts/export.${format}?${bankReportParams()}`), `Gomrok-bank-accounts-report.${format}`); }
+    catch(e:any) { alert(e.message); } finally { setBankDownloading(''); }
   }
   async function downloadExpenses() {
     if (!hasToken()) return;
     const params = new URLSearchParams({ report_type: 'expenses' });
     for (const [key, value] of rangeParams()) params.set(key, value);
-    try {
-      const blob = await api<Blob>(`/reports/export.xlsx?${params}`);
-      const url = URL.createObjectURL(blob); const a=document.createElement('a'); a.href=url; a.download='Gomrok-expenses-report.xlsx'; a.click(); URL.revokeObjectURL(url);
-    } catch(e:any) { alert(e.message); }
+    try { saveReportBlob(await api<Blob>(`/reports/export.xlsx?${params}`), 'Gomrok-expenses-report.xlsx'); }
+    catch(e:any) { alert(e.message); }
   }
   const chosenIds = caseRows.filter(c => selectedCases[c.id]).map(c => c.id);
   const allSelected = caseRows.length > 0 && chosenIds.length === caseRows.length;
@@ -1253,16 +1300,34 @@ function ReportsPage() {
     for (const [key, value] of rangeParams()) params.set(key, value);
     params.set('case_ids', chosenIds.join(','));
     setDownloading(format);
-    try {
-      const blob = await api<Blob>(`/reports/export.${format}?${params}`);
-      const url = URL.createObjectURL(blob); const a=document.createElement('a'); a.href=url; a.download=`Gomrok-cases-report.${format}`;
-      document.body.appendChild(a); a.click(); a.remove(); window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
-    } catch(e:any) { alert(e.message); } finally { setDownloading(''); }
+    try { saveReportBlob(await api<Blob>(`/reports/export.${format}?${params}`), `Gomrok-cases-report.${format}`); }
+    catch(e:any) { alert(e.message); } finally { setDownloading(''); }
   }
   useEffect(()=>{ if(hasToken()) runReport(); },[]);
   const totalProfit = profitRows.reduce((sum,x)=>sum+x.profit_rial,0);
-  return <section className="content"><PageTitle title="گزارش‌ها" subtitle="گزارش هزینه بر اساس دسته، نوع، صاحب بار یا کاربر؛ گزارش پرونده‌ها با بازه زمانی و خروجی Excel و PDF؛ سود صاحب بار." />
+  return <section className="content"><PageTitle title="گزارش‌ها" subtitle="گزارش هزینه بر اساس دسته، نوع، صاحب بار یا کاربر؛ گزارش پرونده‌ها با بازه زمانی و خروجی Excel و PDF؛ سود صاحب بار؛ گزارش حساب‌های بانکی برای حسابدار." />
     <div className="panel report-filter"><Field label="گروه‌بندی"><select value={groupBy} onChange={e=>setGroupBy(e.target.value)}><option value="category">نوع هزینه</option><option value="type">ثابت / متغیر</option><option value="owner">صاحب بار</option><option value="user">کاربر ثبت‌کننده</option></select></Field><Field label="از تاریخ شمسی"><JalaliDateInput placeholder="۱۴۰۵/۰۸/۰۱" value={fromDate} onChange={setFromDate} /></Field><Field label="تا تاریخ شمسی"><JalaliDateInput placeholder="۱۴۰۵/۰۸/۳۰" value={toDate} onChange={setToDate} /></Field><button className="primary" onClick={runReport} disabled={loading}>{loading?'در حال دریافت…':'اجرای گزارش'}</button><div className="export-actions"><button className="secondary" onClick={downloadExpenses}>خروجی هزینه‌ها Excel</button></div></div>
+    {canViewBankReports && <div className="panel">
+      <div className="panel-head"><div><h2>گزارش حساب‌های بانکی</h2><p>مانده واقعی، واریز و برداشت هر حساب در بازه زمانی و گردش تراکنش‌ها با مانده هر تراکنش؛ همراه خروجی Excel و PDF و چاپ گزارش.</p></div><b>{bankReport ? money(bankReport.totals?.balance_rial || 0) : '—'}</b></div>
+      <div className="inline-actions" style={{ marginBottom: 12, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+        <Field label="حساب بانکی گزارش"><select value={bankAccount} disabled={bankLoading} onChange={e => void changeBankAccount(e.target.value)}><option value="">همه حساب‌ها</option>{(bankReport?.available_accounts || []).map((b:any) => <option key={b.id} value={b.account_title}>{b.account_title} — {b.bank_name}</option>)}</select></Field>
+        <button className="secondary" type="button" disabled={!bankReport?.accounts?.length || bankLoading || !!bankDownloading} onClick={() => downloadBankReport('xlsx')}>{bankDownloading === 'xlsx' ? 'در حال ساخت Excel…' : 'خروجی Excel گزارش بانکی'}</button>
+        <button className="secondary" type="button" disabled={!bankReport?.accounts?.length || bankLoading || !!bankDownloading} onClick={() => downloadBankReport('pdf')}>{bankDownloading === 'pdf' ? 'در حال ساخت PDF…' : 'خروجی PDF گزارش بانکی'}</button>
+        <button className="secondary" type="button" disabled={!bankReport?.accounts?.length || bankLoading} onClick={() => bankReport && printBankReport(bankReport, bankAccount, fromDate, toDate)}>چاپ گزارش بانکی</button>
+      </div>
+      {bankReport ? bankReport.accounts.length ? <>
+        <div className="table-wrap"><table>
+          <thead><tr><th>حساب</th><th>بانک</th><th>شماره حساب</th><th>موجودی اولیه</th><th>واریز بازه</th><th>برداشت بازه</th><th>مانده پایان بازه</th><th>مانده فعلی</th></tr></thead>
+          <tbody>{bankReport.accounts.map((a:any) => <tr key={a.id}><td>{a.account_title}{a.is_active ? '' : ' · غیرفعال'}</td><td>{a.bank_name}</td><td className="mono">{a.account_number || '—'}</td><td>{money(a.opening_balance_rial)}</td><td>{money(a.period_credit_rial)}</td><td>{money(a.period_debit_rial)}</td><td>{money(a.closing_balance_rial)}</td><td className={a.balance_rial < 0 ? 'amount-due' : undefined}><b>{signedMoney(a.balance_rial)}</b></td></tr>)}</tbody>
+        </table></div>
+        <p className="muted" style={{ marginTop: 8 }}>جمع مانده فعلی: {money(bankReport.totals.balance_rial)} · جمع واریز بازه: {money(bankReport.totals.period_credit_rial)} · جمع برداشت بازه: {money(bankReport.totals.period_debit_rial)} · جمع مانده پایان بازه: {money(bankReport.totals.closing_balance_rial)}</p>
+        <h3 style={{ marginTop: 16 }}>گردش حساب‌ها ({formatNumber(bankReport.lines.length)} تراکنش)</h3>
+        {bankReport.lines.length ? <div className="table-wrap"><table>
+          <thead><tr><th>تاریخ</th><th>ساعت</th><th>حساب</th><th>شرح</th><th>مرجع</th><th>برداشت</th><th>واریز</th><th>مانده پس از تراکنش</th><th>ثبت‌کننده</th></tr></thead>
+          <tbody>{bankReport.lines.map((l:any) => <tr key={l.id}><td>{l.date_jalali}</td><td>{l.time}</td><td>{l.bank_account}</td><td>{[l.title, l.description, l.reason].filter(Boolean).join(' — ') || '—'}</td><td className="mono">{l.reference || '—'}</td><td>{l.debit_rial ? money(l.debit_rial) : '—'}</td><td>{l.credit_rial ? money(l.credit_rial) : '—'}</td><td className={l.balance_after_rial < 0 ? 'amount-due' : undefined}>{signedMoney(l.balance_after_rial)}</td><td>{l.created_by_name || '—'}</td></tr>)}</tbody>
+        </table></div> : <p className="muted">در این بازه تراکنشی ثبت نشده است.</p>}
+      </> : <p className="muted">حساب بانکی تعریف نشده است.</p> : <p className="muted">در حال دریافت گزارش حساب‌های بانکی…</p>}
+    </div>}
     <div className="panel">
       <div className="panel-head"><div><h2>گزارش پرونده‌ها و هزینه‌ها</h2><p>بازه زمانی را در بالای صفحه وارد کنید و «اجرای گزارش» را بزنید. پرونده‌ها را یک‌به‌یک یا با «انتخاب همه» انتخاب کنید.</p></div><b>{formatNumber(chosenIds.length)} از {formatNumber(caseRows.length)} انتخاب شده</b></div>
       {caseRows.length ? <>

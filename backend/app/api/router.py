@@ -43,7 +43,7 @@ from app.services.backup import (build_backup, get_backup_settings, save_backup_
 from app.services.errors import record_error, recent_errors
 from app.services.audit_retention import get_retention, retention_status, save_retention
 from app.services.serials import next_case_number
-from app.services.reports_pdf import build_cases_report_pdf
+from app.services.reports_pdf import build_bank_report_pdf, build_cases_report_pdf
 from app.services import single_user
 
 router = APIRouter()
@@ -939,12 +939,23 @@ def list_receipts(case_id: str, db: Session = Depends(get_db), user: User = Depe
     return [receipt_dict(x) for x in db.scalars(select(Receipt).where(Receipt.truck_case_id == case_id, Receipt.is_deleted.is_(False)).order_by(Receipt.occurred_at)).all()]
 
 
+def bank_balances(db: Session) -> dict[str, int]:
+    """Real balance per account title: opening balance plus credits minus debits."""
+    movements = dict(db.execute(
+        select(BankLine.bank_account, func.coalesce(func.sum(BankLine.credit_rial - BankLine.debit_rial), 0))
+        .where(BankLine.is_deleted.is_(False)).group_by(BankLine.bank_account)).all())
+    return {b.account_title: (b.opening_balance_rial or 0) + int(movements.get(b.account_title, 0) or 0)
+            for b in db.scalars(select(BankAccount)).all()}
+
+
 @router.get("/banks")
 def list_banks(active_only: bool = False, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     stmt = select(BankAccount)
     if active_only:
         stmt = stmt.where(BankAccount.is_active.is_(True))
-    return [bank_dict(b) for b in db.scalars(stmt.order_by(BankAccount.bank_name, BankAccount.account_title)).all()]
+    balances = bank_balances(db)
+    return [{**bank_dict(b), "balance_rial": balances.get(b.account_title, b.opening_balance_rial)}
+            for b in db.scalars(stmt.order_by(BankAccount.bank_name, BankAccount.account_title)).all()]
 
 
 @router.post("/banks", status_code=201)
@@ -1297,6 +1308,129 @@ def report_cases(from_date: datetime | None = None, to_date: datetime | None = N
     return [_report_case_item(c, expenses.get(c.id, [])) for c in cases]
 
 
+def _report_range_label(from_date: datetime | None, to_date: datetime | None) -> str:
+    start = jalali_date(from_date) if from_date else None
+    end = jalali_date(to_date) if to_date else None
+    if start and end: return f"از {start} تا {end}"
+    if start: return f"از {start}"
+    if end: return f"تا {end}"
+    return "همه تاریخ‌ها"
+
+
+def _bank_report(db: Session, from_date: datetime | None, to_date: datetime | None, bank_account: str | None) -> dict:
+    """Bank accounts summary and statement lines for a date range and optional account title."""
+    all_accounts = db.scalars(select(BankAccount).order_by(BankAccount.bank_name, BankAccount.account_title)).all()
+    accounts = [b for b in all_accounts if not bank_account or b.account_title == bank_account]
+    available = [{"id": b.id, "account_title": b.account_title, "bank_name": b.bank_name} for b in all_accounts]
+    titles = [b.account_title for b in accounts]
+    if not accounts:
+        empty_totals = {key: 0 for key in ("opening_balance_rial", "period_credit_rial", "period_debit_rial",
+                                           "closing_balance_rial", "balance_rial")}
+        return {"available_accounts": available, "accounts": [], "lines": [], "totals": empty_totals}
+    balances = bank_balances(db)
+
+    # SQL filters the range; the Python pass computes the running balance from the full statement.
+    period_stmt = select(BankLine.id).where(BankLine.is_deleted.is_(False), BankLine.bank_account.in_(titles))
+    if from_date: period_stmt = period_stmt.where(BankLine.occurred_at >= from_date)
+    if to_date: period_stmt = period_stmt.where(BankLine.occurred_at <= to_date)
+    period_ids = set(db.scalars(period_stmt).all())
+    all_lines = db.scalars(select(BankLine).where(BankLine.is_deleted.is_(False), BankLine.bank_account.in_(titles))
+                           .order_by(BankLine.occurred_at, BankLine.created_at)).all()
+    names = {u.id: u.full_name for u in db.scalars(select(User)).all()}
+    opening = {b.account_title: int(b.opening_balance_rial or 0) for b in accounts}
+    running = dict(opening)
+    period_credit = {title: 0 for title in titles}
+    period_debit = {title: 0 for title in titles}
+    closing_movements: dict[str, int] = {}
+    for b in accounts:
+        stmt = select(func.coalesce(func.sum(BankLine.credit_rial - BankLine.debit_rial), 0)).where(
+            BankLine.is_deleted.is_(False), BankLine.bank_account == b.account_title)
+        if to_date: stmt = stmt.where(BankLine.occurred_at <= to_date)
+        closing_movements[b.account_title] = int(db.scalar(stmt) or 0)
+
+    lines = []
+    for line in all_lines:
+        debit = int(line.debit_rial or 0); credit = int(line.credit_rial or 0)
+        running[line.bank_account] = running.get(line.bank_account, opening.get(line.bank_account, 0)) + credit - debit
+        if line.id not in period_ids:
+            continue
+        period_credit[line.bank_account] += credit
+        period_debit[line.bank_account] += debit
+        lines.append({"id": line.id, "bank_account": line.bank_account,
+                      "date_jalali": jalali_date(line.occurred_at), "time": local_time(line.occurred_at),
+                      "description": line.description, "reference": line.reference,
+                      "debit_rial": debit, "credit_rial": credit, "title": line.title, "reason": line.reason,
+                      "created_by_name": names.get(line.created_by), "balance_after_rial": running[line.bank_account]})
+
+    account_items = []
+    for b in accounts:
+        opening_balance = opening[b.account_title]
+        account_items.append({
+            **bank_dict(b), "opening_balance_rial": opening_balance,
+            "period_credit_rial": period_credit[b.account_title],
+            "period_debit_rial": period_debit[b.account_title],
+            "closing_balance_rial": opening_balance + closing_movements[b.account_title],
+            "balance_rial": balances.get(b.account_title, opening_balance),
+        })
+    totals = {key: sum(int(a[key] or 0) for a in account_items) for key in
+              ("opening_balance_rial", "period_credit_rial", "period_debit_rial", "closing_balance_rial", "balance_rial")}
+    return {"available_accounts": available, "accounts": account_items, "lines": lines, "totals": totals}
+
+
+@router.get("/reports/bank-accounts")
+def report_bank_accounts(from_date: datetime | None = None, to_date: datetime | None = None,
+                         bank_account: str | None = Query(default=None, max_length=120),
+                         db: Session = Depends(get_db), user: User = Depends(require_roles("ADMIN", "ACCOUNTING"))):
+    return _bank_report(db, from_date, to_date, bank_account)
+
+
+@router.get("/reports/bank-accounts/export.xlsx")
+def export_bank_report_xlsx(from_date: datetime | None = None, to_date: datetime | None = None,
+                            bank_account: str | None = Query(default=None, max_length=120),
+                            db: Session = Depends(get_db), user: User = Depends(require_roles("ADMIN", "ACCOUNTING"))):
+    report = _bank_report(db, from_date, to_date, bank_account)
+    wb = Workbook(); ws = wb.active; ws.title = "Accounts"
+    ws.append(["account_id", "bank_name", "account_title", "account_number", "sheba", "card_number", "account_type",
+               "holder_name", "branch", "opened_date_jalali", "opening_balance_rial", "opening_balance_usd",
+               "period_credit_rial", "period_debit_rial", "closing_balance_rial", "balance_rial", "is_active", "note"])
+    for a in report["accounts"]:
+        ws.append([a["id"], safe_excel_text(a["bank_name"]), safe_excel_text(a["account_title"]),
+                   safe_excel_text(a["account_number"]), safe_excel_text(a["sheba"]), safe_excel_text(a["card_number"]),
+                   safe_excel_text(a["account_type"]), safe_excel_text(a["holder_name"]), safe_excel_text(a["branch"]),
+                   a["opened_date_jalali"], a["opening_balance_rial"], as_float(a["opening_balance_usd"]),
+                   a["period_credit_rial"], a["period_debit_rial"], a["closing_balance_rial"], a["balance_rial"],
+                   "TRUE" if a["is_active"] else "FALSE", safe_excel_text(a["note"])])
+    lines_ws = wb.create_sheet("BankLines")
+    lines_ws.append(["line_id", "bank_account", "date_jalali", "time", "title", "description", "reference",
+                     "debit_rial", "credit_rial", "balance_after_rial", "reason", "created_by"])
+    for line in report["lines"]:
+        lines_ws.append([line["id"], safe_excel_text(line["bank_account"]), line["date_jalali"], line["time"],
+                         safe_excel_text(line["title"]), safe_excel_text(line["description"]), safe_excel_text(line["reference"]),
+                         line["debit_rial"], line["credit_rial"], line["balance_after_rial"],
+                         safe_excel_text(line["reason"]), safe_excel_text(line["created_by_name"])])
+    _format_report_sheet(ws)
+    _format_report_sheet(lines_ws)
+    output = io.BytesIO(); wb.save(output); output.seek(0)
+    filename = f"Gomrok-bank-accounts-{file_stamp()}.xlsx"
+    return StreamingResponse(output, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                             headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+@router.get("/reports/bank-accounts/export.pdf")
+def export_bank_report_pdf(from_date: datetime | None = None, to_date: datetime | None = None,
+                           bank_account: str | None = Query(default=None, max_length=120),
+                           db: Session = Depends(get_db), user: User = Depends(require_roles("ADMIN", "ACCOUNTING"))):
+    report = _bank_report(db, from_date, to_date, bank_account)
+    if not report["accounts"]:
+        raise HTTPException(404, "حساب بانکی برای گزارش یافت نشد")
+    now = utcnow()
+    prepared_at = f"{jalali_date(now)} {local_time(now)}"
+    pdf = build_bank_report_pdf(report, _report_range_label(from_date, to_date), bank_account or "همه حساب‌ها", prepared_at)
+    filename = f"Gomrok-bank-accounts-{file_stamp()}.pdf"
+    return StreamingResponse(io.BytesIO(pdf), media_type="application/pdf",
+                             headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
 @router.get("/reports/export.pdf")
 def export_report_pdf(from_date: datetime | None = None, to_date: datetime | None = None,
                       case_ids: str | None = Query(default=None), db: Session = Depends(get_db),
@@ -1306,12 +1440,7 @@ def export_report_pdf(from_date: datetime | None = None, to_date: datetime | Non
         raise HTTPException(404, "پرونده‌ای برای گزارش یافت نشد")
     expenses = _case_expenses(db, [c.id for c in cases])
     items = [_report_case_item(c, expenses.get(c.id, [])) for c in cases]
-    start = jalali_date(from_date) if from_date else None
-    end = jalali_date(to_date) if to_date else None
-    if start and end: range_label = f"از {start} تا {end}"
-    elif start: range_label = f"از {start}"
-    elif end: range_label = f"تا {end}"
-    else: range_label = "همه تاریخ‌ها"
+    range_label = _report_range_label(from_date, to_date)
     now = utcnow()
     prepared_at = f"{jalali_date(now)} {local_time(now)}"
     pdf = build_cases_report_pdf(items, range_label, prepared_at)
@@ -1423,8 +1552,8 @@ def batch_summary(b: ExportBatch, names: dict, case_count: int) -> dict:
             "date_jalali": jalali_date(b.created_at), "time": local_time(b.created_at)}
 
 
-def get_batch_for(db: Session, user: User, batch_id: str) -> ExportBatch:
-    batch = db.get(ExportBatch, batch_id)
+def get_batch_for(db: Session, user: User, batch_id: str, lock: bool = False) -> ExportBatch:
+    batch = db.get(ExportBatch, batch_id, with_for_update=lock)
     if (not batch or (user.role == "ACCOUNTING" and batch.recipient_id != user.id)
             or (user.role == "RECORDER" and batch.created_by != user.id)):
         raise HTTPException(404, "بسته ارسال یافت نشد")
@@ -1439,7 +1568,7 @@ def accounting_recipients(db: Session = Depends(get_db), user: User = Depends(re
     return [{"id": u.id, "full_name": u.full_name, "username": u.username, "user_code": u.user_code} for u in users]
 
 
-AMOUNT_COLUMN_HINTS = ("amount", "total", "size_bytes")
+AMOUNT_COLUMN_HINTS = ("amount", "total", "size_bytes", "rial")
 
 
 def apply_thousands_format(ws):
@@ -1693,7 +1822,8 @@ def accounting_batch(batch_id: str, db: Session = Depends(get_db), user: User = 
     for x in items:
         c = db.get(TruckCase, x.truck_case_id)
         if c:
-            d = case_dict(get_case(db, c.id)); d["deletion_pending"] = c.id in pending; cases.append(d)
+            d = case_dict(get_case(db, c.id)); d["deletion_pending"] = c.id in pending
+            d["bank_account"] = x.bank_account; cases.append(d)
     return {**batch_summary(batch, names, len(items)), "cases": cases}
 
 
@@ -1709,11 +1839,77 @@ def download_accounting_batch(batch_id: str, db: Session = Depends(get_db), user
 
 @router.post("/accounting/batches/{batch_id}/acknowledge")
 def acknowledge_batch(batch_id: str, data: AckIn, db: Session = Depends(get_db), user: User = Depends(require_roles("ADMIN", "ACCOUNTING"))):
-    batch = get_batch_for(db, user, batch_id)
+    # Serialize acknowledgement of the same batch, and of batches that use the same bank accounts.
+    batch = get_batch_for(db, user, batch_id, lock=True)
     if batch.status == "ACKNOWLEDGED": return {"status": batch.status, "acknowledged_at": batch.acknowledged_at}
-    batch.status = "ACKNOWLEDGED"; batch.acknowledged_at = utcnow(); batch.notes = data.notes
-    log_action(db, user.id, "ACCOUNTING_ACK", "ExportBatch", batch.id, {"status": "DELIVERED"}, {"status": "ACKNOWLEDGED", "notes": data.notes})
-    db.commit(); return {"status": batch.status, "acknowledged_at": batch.acknowledged_at}
+
+    items_by_case = {x.truck_case_id: x for x in db.scalars(
+        select(ExportBatchItem).where(ExportBatchItem.export_batch_id == batch.id)).all()}
+    item_case_ids = list(items_by_case)
+    cases = {c.id: c for c in db.scalars(select(TruckCase).where(TruckCase.id.in_(item_case_ids))).all()} if item_case_ids else {}
+    expenses_by_case: dict[str, list[Expense]] = {}
+    if item_case_ids:
+        for exp in db.scalars(select(Expense).where(Expense.truck_case_id.in_(item_case_ids), Expense.is_deleted.is_(False))).all():
+            expenses_by_case.setdefault(exp.truck_case_id, []).append(exp)
+    totals = {cid: sum(e.amount_rial for e in expenses_by_case.get(cid, [])) for cid in cases}
+    payable = {cid: total for cid, total in totals.items() if total > 0}
+
+    payment_by_case: dict[str, str] = {}
+    for payment in data.payments:
+        title = payment.bank_account.strip()
+        if not title:
+            raise HTTPException(422, "حساب بانکی پرداخت را انتخاب کنید")
+        if payment.case_id in payment_by_case:
+            raise HTTPException(422, "برای هر تریلی فقط یک حساب بانکی انتخاب کنید")
+        if payment.case_id not in cases:
+            raise HTTPException(422, "پرونده انتخاب‌شده در این بسته نیست")
+        payment_by_case[payment.case_id] = title
+    missing = [cases[cid].case_number for cid in payable if cid not in payment_by_case]
+    if missing:
+        raise HTTPException(422, f"حساب بانکی پرداخت تریلی‌های زیر را انتخاب کنید: {'، '.join(missing)}")
+    chosen = {cid: payment_by_case[cid] for cid in payable}
+
+    titles = set(chosen.values())
+    accounts = {b.account_title: b for b in db.scalars(
+        select(BankAccount).where(BankAccount.account_title.in_(titles)).with_for_update()).all()} if titles else {}
+    for title in titles:
+        bank = accounts.get(title)
+        if not bank:
+            raise HTTPException(422, f"حساب بانکی «{title}» تعریف نشده است")
+        if not bank.is_active:
+            raise HTTPException(422, f"حساب بانکی «{title}» غیرفعال است")
+
+    totals_by_bank: dict[str, int] = {}
+    for cid, title in chosen.items():
+        totals_by_bank[title] = totals_by_bank.get(title, 0) + payable[cid]
+    balances = bank_balances(db)
+    shortfalls = [(title, amount, balances.get(title, 0)) for title, amount in totals_by_bank.items()
+                  if balances.get(title, 0) < amount]
+    if shortfalls:
+        details = "؛ ".join(f"حساب «{title}»: مانده {balance:,} ریال، مبلغ پرداخت {amount:,} ریال"
+                            for title, amount, balance in shortfalls)
+        raise HTTPException(409, f"با تأیید این بسته مانده بانک منفی می‌شود. {details}")
+
+    now = utcnow()
+    payments_out = []
+    for cid, title in chosen.items():
+        case = cases[cid]; amount = payable[cid]
+        db.add(BankLine(id=str(uuid4()), bank_account=title, occurred_at=now,
+                        description=f"پرداخت هزینه تریلی {case.case_number} - بسته {batch.batch_number}",
+                        reference=batch.batch_number, debit_rial=amount, credit_rial=0,
+                        title="پرداخت هزینه تریلی", created_by=user.id, version=1))
+        items_by_case[cid].bank_account = title
+        for exp in expenses_by_case.get(cid, []):
+            if exp.bank_account != title:
+                exp.bank_account = title
+                exp.version += 1
+        payments_out.append({"case_id": cid, "case_number": case.case_number, "bank_account": title, "amount_rial": amount})
+    old_status = batch.status
+    batch.status = "ACKNOWLEDGED"; batch.acknowledged_at = now; batch.notes = data.notes
+    log_action(db, user.id, "ACCOUNTING_ACK", "ExportBatch", batch.id, {"status": old_status},
+               {"status": "ACKNOWLEDGED", "notes": data.notes, "payments": payments_out})
+    db.commit()
+    return {"status": batch.status, "acknowledged_at": batch.acknowledged_at, "payments": payments_out}
 
 
 def deletion_dict(r: CaseDeletionRequest, names: dict) -> dict:
