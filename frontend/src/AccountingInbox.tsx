@@ -46,7 +46,7 @@ function printBatchSummary(batch: Batch) {
     <div><span>توضیح: </span><b>${blank(batch.notes)}</b></div>
   </div>
   <h2>تریلی‌های بسته (${formatNumber(cases.length)} تریلی)</h2>
-  ${cases.length ? `<table><thead><tr><th>شماره</th><th>پلاک</th><th>راننده</th><th>تعداد هزینه</th><th>جمع هزینه</th><th>حساب بانکی پرداخت</th></tr></thead><tbody>${rows}</tbody></table>` : '<p>تریلی‌ای در این بسته نیست.</p>'}
+  <table><thead><tr><th>شماره</th><th>پلاک</th><th>راننده</th><th>تعداد هزینه</th><th>جمع هزینه</th><th>حساب بانکی پرداخت</th></tr></thead><tbody>${rows}</tbody></table>
   <div class="totals"><span>جمع هزینه‌ها: <b>${esc(formatMoney(total))}</b></span><span>تعداد تریلی: <b>${formatNumber(cases.length)}</b></span></div>
   <div class="sign"><span>امضای حسابدار: ............................</span></div>
   </body></html>`;
