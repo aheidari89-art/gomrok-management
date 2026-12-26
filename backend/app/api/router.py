@@ -686,6 +686,8 @@ def create_user(data: UserCreate, request: Request, db: Session = Depends(get_db
         raise HTTPException(422, "نقش کاربر نامعتبر است")
     if db.scalar(select(User).where(User.username == data.username)):
         raise HTTPException(409, "این نام کاربری قبلاً ثبت شده است")
+    if tenancy.username_used_by_other_system(data.username, getattr(request.state, "system_id", DEFAULT_SYSTEM_ID)):
+        raise HTTPException(409, "این نام کاربری در سیستم دیگری ثبت شده است؛ هر کاربر فقط به یک سیستم تعلق دارد")
     obj = User(id=str(uuid4()), username=data.username, password_hash=hash_password(data.password),
                full_name=data.full_name, mobile=data.mobile, role=data.role, is_active=True,
                user_code=next_user_code(db), allowed_modules=encode_modules(data.allowed_modules))

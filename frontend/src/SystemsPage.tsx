@@ -9,7 +9,6 @@ type MemberRow = {
   id: string; system_id: string; user_id: string; username: string; full_name: string;
   role: string; is_active: boolean;
 };
-type UserRow = { id: string; username: string; full_name: string; role: string; is_active: boolean };
 
 const ROLE_NAMES: Record<string, string> = {
   ADMIN: 'مدیر سیستم', OPERATIONS_MANAGER: 'مدیر عملیات', RECORDER: 'ثبت‌کننده', ACCOUNTING: 'حسابداری',
@@ -17,7 +16,6 @@ const ROLE_NAMES: Record<string, string> = {
 
 export default function SystemsPage() {
   const [systems, setSystems] = useState<SystemRow[]>([]);
-  const [users, setUsers] = useState<UserRow[]>([]);
   const [selectedId, setSelectedId] = useState('');
   const [members, setMembers] = useState<MemberRow[]>([]);
   const [loading, setLoading] = useState(false);
@@ -27,11 +25,8 @@ export default function SystemsPage() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [systemList, userList] = await Promise.all([
-        api<SystemRow[]>('/systems'), api<UserRow[]>('/users'),
-      ]);
+      const systemList = await api<SystemRow[]>('/systems');
       setSystems(systemList);
-      setUsers(userList);
       setSelectedId((previous) => previous || systemList.find((item) => item.is_default)?.id || systemList[0]?.id || '');
     } catch (error: any) {
       setMessage(error?.message || 'دریافت فهرست سیستم‌ها انجام نشد.');
@@ -41,7 +36,7 @@ export default function SystemsPage() {
   const loadMembers = useCallback(async (systemId: string) => {
     if (!systemId) { setMembers([]); return; }
     try { setMembers(await api<MemberRow[]>(`/systems/${systemId}/members`)); }
-    catch (error: any) { setMessage(error?.message || 'دریافت اعضای سیستم انجام نشد.'); }
+    catch (error: any) { setMessage(error?.message || 'دریافت کاربران سیستم انجام نشد.'); }
   }, []);
 
   useEffect(() => { void load(); }, [load]);
@@ -51,19 +46,20 @@ export default function SystemsPage() {
     event.preventDefault();
     const form = event.currentTarget;
     const formData = new FormData(form);
-    const body: any = {
+    const body = {
       name: String(formData.get('name') || '').trim(),
       slug: String(formData.get('slug') || '').trim() || undefined,
+      admin_full_name: String(formData.get('admin_full_name') || '').trim(),
+      admin_username: String(formData.get('admin_username') || '').trim().toLowerCase(),
+      admin_password: String(formData.get('admin_password') || ''),
     };
-    const adminUserId = String(formData.get('admin_user_id') || '');
-    if (adminUserId) body.admin_user_id = adminUserId;
     setBusy('create'); setMessage('');
     try {
       const created = await api<SystemRow>('/systems', { method: 'POST', body: JSON.stringify(body) });
       form.reset();
       await load();
       setSelectedId(created.id);
-      setMessage(`سیستم «${created.name}» با دیتابیس مستقل ساخته شد. برای ورود به آن از حساب خارج شوید و در صفحه ورود همین سیستم را انتخاب کنید.`);
+      setMessage(`سیستم «${created.name}» با دیتابیس و حساب مدیر مستقل ساخته شد. برای مدیریت آن از حساب خارج شوید و در صفحه ورود همین سیستم را با حساب مدیر جدید انتخاب کنید.`);
     } catch (error: any) { setMessage(error?.message || 'ساخت سیستم انجام نشد.'); }
     finally { setBusy(''); }
   }
@@ -78,23 +74,29 @@ export default function SystemsPage() {
     finally { setBusy(''); }
   }
 
-  async function assignMember(event: React.FormEvent<HTMLFormElement>) {
+  async function saveMember(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!selectedId) return;
     const form = event.currentTarget;
     const formData = new FormData(form);
-    const userId = String(formData.get('user_id') || '');
+    const username = String(formData.get('username') || '').trim().toLowerCase();
     const role = String(formData.get('role') || '');
-    if (!userId) { setMessage('یک کاربر را برای تخصیص انتخاب کنید.'); return; }
-    setBusy('assign'); setMessage('');
+    const password = String(formData.get('password') || '');
+    const fullName = String(formData.get('full_name') || '').trim();
+    if (!username) { setMessage('نام کاربری را وارد کنید.'); return; }
+    setBusy('member'); setMessage('');
     try {
       await api(`/systems/${selectedId}/members`, {
-        method: 'POST', body: JSON.stringify({ user_id: userId, ...(role ? { role } : {}) }),
+        method: 'POST',
+        body: JSON.stringify({
+          username, full_name: fullName || undefined, role: role || undefined,
+          password: password || undefined,
+        }),
       });
       form.reset();
       await Promise.all([load(), loadMembers(selectedId)]);
-      setMessage('کاربر به این سیستم تخصیص یافت و می‌تواند با همان نام کاربری و رمز وارد شود.');
-    } catch (error: any) { setMessage(error?.message || 'تخصیص کاربر انجام نشد.'); }
+      setMessage('حساب کاربری در این سیستم ذخیره شد. این کاربر فقط به همین سیستم دسترسی دارد.');
+    } catch (error: any) { setMessage(error?.message || 'ذخیره کاربر انجام نشد.'); }
     finally { setBusy(''); }
   }
 
@@ -110,14 +112,13 @@ export default function SystemsPage() {
   }
 
   const selected = systems.find((item) => item.id === selectedId) || null;
-  const assignable = users.filter((user) => !members.some((member) => member.user_id === user.id));
 
   return (
     <section className="content">
       <div className="page-title">
         <div>
           <h1>سیستم‌ها و سازمان‌ها</h1>
-          <p>هر سیستم داده‌های مستقل خود را در دیتابیس جداگانه نگه می‌دارد؛ کاربران را از این بخش به سیستم‌ها تخصیص دهید.</p>
+          <p>هر سیستم دیتابیس و کاربران مستقل خود را دارد؛ هر کاربر فقط به یک سیستم تعلق دارد و بین سیستم‌ها مشترک نیست.</p>
         </div>
         <button className="secondary" onClick={() => void load()} disabled={loading}>بازخوانی</button>
       </div>
@@ -128,20 +129,21 @@ export default function SystemsPage() {
           <h2>ساخت سیستم جدید</h2>
           <div className="form-grid one-col">
             <label>نام سیستم / سازمان *
-              <input name="name" required minLength={2} maxLength={160} placeholder="مثلاً شرکت حمل‌ونقل آقای حیدری" />
+              <input name="name" required minLength={2} maxLength={160} placeholder="مثلاً شرکت ساختمانی آقای حیدری" />
             </label>
             <label>شناسه انگلیسی (اختیاری)
-              <input name="slug" dir="ltr" maxLength={40} placeholder="مثلاً heydari" pattern="[a-z0-9][a-z0-9_-]{0,39}" />
-              <small>در صورت خالی گذاشتن، شناسه خودکار ساخته می‌شود. برای ورود، همین شناسه در صفحه ورود نمایش داده می‌شود.</small>
+              <input name="slug" dir="ltr" maxLength={40} placeholder="مثلاً building" pattern="[a-z0-9][a-z0-9_-]{0,39}" />
+              <small>در صورت خالی گذاشتن، شناسه خودکار ساخته می‌شود. برای ورود، همین سیستم در صفحه ورود انتخاب می‌شود.</small>
             </label>
-            <label>مدیر سیستم جدید
-              <select name="admin_user_id" defaultValue="">
-                <option value="">خودم (مدیر فعلی)</option>
-                {users.filter((user) => user.is_active).map((user) => (
-                  <option key={user.id} value={user.id}>{user.full_name} ({user.username})</option>
-                ))}
-              </select>
-              <small>حساب انتخاب‌شده با همان نام کاربری و رمز فعلی به‌عنوان مدیر سیستم جدید ساخته می‌شود.</small>
+            <label>نام کامل مدیر این سیستم *
+              <input name="admin_full_name" required minLength={2} maxLength={160} placeholder="مثلاً آقای حیدری" />
+            </label>
+            <label>نام کاربری مدیر این سیستم *
+              <input name="admin_username" dir="ltr" required minLength={3} maxLength={80} placeholder="heydari-admin" pattern="[a-z0-9_-]{3,80}" />
+              <small>این نام کاربری فقط در همین سیستم ثبت می‌شود و در سیستم دیگری قابل استفاده نیست.</small>
+            </label>
+            <label>رمز عبور مدیر این سیستم *
+              <input name="admin_password" type="password" required autoComplete="new-password" />
             </label>
           </div>
           <button className="primary" type="submit" disabled={busy === 'create'}>
@@ -156,7 +158,7 @@ export default function SystemsPage() {
           {systems.length ? (
             <div className="table-wrap">
               <table>
-                <thead><tr><th>نام سیستم</th><th>شناسه</th><th>دیتابیس</th><th>اعضا</th><th>وضعیت</th><th></th></tr></thead>
+                <thead><tr><th>نام سیستم</th><th>شناسه</th><th>دیتابیس</th><th>کاربران</th><th>وضعیت</th><th></th></tr></thead>
                 <tbody>
                   {systems.map((system) => (
                     <tr key={system.id}>
@@ -166,7 +168,7 @@ export default function SystemsPage() {
                       <td>{system.member_count}</td>
                       <td>{system.is_active ? 'فعال' : 'غیرفعال'}</td>
                       <td>
-                        <button type="button" className="small-button" onClick={() => setSelectedId(system.id)}>اعضا</button>
+                        <button type="button" className="small-button" onClick={() => setSelectedId(system.id)}>کاربران</button>
                         {!system.is_default && (
                           <button type="button" className="small-button" disabled={busy === system.id}
                             onClick={() => void toggleSystem(system)}>
@@ -186,24 +188,30 @@ export default function SystemsPage() {
       {selected && (
         <div className="panel" style={{ marginTop: 16 }}>
           <div className="panel-head">
-            <div><h2>اعضای «{selected.name}»</h2><p>کاربران این سیستم و نقش آن‌ها در همین دیتابیس مستقل ذخیره می‌شود.</p></div>
+            <div><h2>کاربران «{selected.name}»</h2><p>حساب‌های کاربری این سیستم فقط در دیتابیس همین سیستم ساخته می‌شوند و با سیستم‌های دیگر مشترک نیستند.</p></div>
           </div>
-          <form className="inline-actions" onSubmit={assignMember} style={{ marginBottom: 14, flexWrap: 'wrap' }}>
-            <select name="user_id" defaultValue="" aria-label="کاربر">
-              <option value="">انتخاب کاربر برای تخصیص</option>
-              {assignable.map((user) => (
-                <option key={user.id} value={user.id}>{user.full_name} ({user.username}) — {ROLE_NAMES[user.role] || user.role}</option>
-              ))}
-            </select>
-            <select name="role" defaultValue="" aria-label="نقش">
-              <option value="">نقش فعلی کاربر</option>
-              {Object.entries(ROLE_NAMES).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-            </select>
-            <button className="primary" type="submit" disabled={busy === 'assign' || !assignable.length}>
-              {busy === 'assign' ? 'در حال تخصیص…' : 'تخصیص به سیستم'}
-            </button>
-            {!assignable.length && <small className="muted">کاربر تازه‌ای برای تخصیص نیست؛ ابتدا در بخش «کاربران و نشست‌ها» کاربر بسازید.</small>}
+          <form className="form-grid" onSubmit={saveMember} style={{ marginBottom: 14 }}>
+            <label>نام کامل {selected.is_default ? '' : 'کاربر جدید'}
+              <input name="full_name" maxLength={160} placeholder="نام و نام خانوادگی" />
+            </label>
+            <label>نام کاربری *
+              <input name="username" dir="ltr" required minLength={3} maxLength={80} placeholder="username" pattern="[a-z0-9_-]{3,80}" />
+            </label>
+            <label>رمز عبور
+              <input name="password" type="password" autoComplete="new-password" placeholder="برای کاربر جدید الزامی است" />
+            </label>
+            <label>نقش
+              <select name="role" defaultValue="RECORDER">
+                {Object.entries(ROLE_NAMES).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+              </select>
+            </label>
+            <div style={{ alignSelf: 'end' }}>
+              <button className="primary" type="submit" disabled={busy === 'member'}>
+                {busy === 'member' ? 'در حال ذخیره…' : 'ساخت / ویرایش کاربر'}
+              </button>
+            </div>
           </form>
+          <p className="muted">برای ویرایش نقش یا تغییر رمز یک کاربر همین سیستم، نام کاربری او را دوباره وارد کنید. نام کاربری تکراری در سیستم دیگر پذیرفته نمی‌شود.</p>
           {members.length ? (
             <div className="table-wrap">
               <table>
@@ -224,7 +232,7 @@ export default function SystemsPage() {
                 </tbody>
               </table>
             </div>
-          ) : <p className="muted">عضوی برای این سیستم ثبت نشده است.</p>}
+          ) : <p className="muted">کاربری برای این سیستم ثبت نشده است.</p>}
         </div>
       )}
     </section>

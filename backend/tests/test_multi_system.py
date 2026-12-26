@@ -5,6 +5,7 @@ from conftest import make_case
 from app.core.config import settings
 
 ADMIN = {"username": "testadmin", "password": "TestAdmin-Password-123!"}
+SYSTEM_ADMIN_PASSWORD = "System-Admin-123!"
 
 
 def _login(client, username, password, system=None, header_only=False):
@@ -17,22 +18,33 @@ def _login(client, username, password, system=None, header_only=False):
 
 def _new_system(client, headers, **extra):
     slug = f"org-{uuid4().hex[:8]}"
-    response = client.post("/api/systems", headers=headers, json={"name": "شرکت آزمایشی", "slug": slug, **extra})
+    admin_username = f"admin-{slug}"
+    payload = {
+        "name": "شرکت آزمایشی", "slug": slug,
+        "admin_full_name": "مدیر سیستم آزمایشی", "admin_username": admin_username,
+        "admin_password": SYSTEM_ADMIN_PASSWORD, **extra,
+    }
+    response = client.post("/api/systems", headers=headers, json=payload)
     assert response.status_code == 201, response.text
-    return response.json()
+    return response.json(), admin_username
 
 
-def test_system_has_its_own_database_and_data_is_separated(client, admin_headers):
-    system = _new_system(client, admin_headers)
+def _tenant_headers(client, system, admin_username):
+    response = _login(client, admin_username, SYSTEM_ADMIN_PASSWORD, system=system["slug"])
+    assert response.status_code == 200, response.text
+    return {"Authorization": f"Bearer {response.json()['access_token']}"}
+
+
+def test_system_has_its_own_database_and_users(client, admin_headers):
+    system, admin_username = _new_system(client, admin_headers)
     assert system["slug"].startswith("org-") and system["is_default"] is False
     public = client.get("/api/auth/systems").json()
     assert {item["slug"] for item in public} >= {"default", system["slug"]}
 
-    created = _login(client, ADMIN["username"], ADMIN["password"], system=system["slug"])
+    created = _login(client, admin_username, SYSTEM_ADMIN_PASSWORD, system=system["slug"])
     assert created.status_code == 200, created.text
     assert created.json()["system"]["slug"] == system["slug"]
     tenant_headers = {"Authorization": f"Bearer {created.json()['access_token']}"}
-
     make_case(client, tenant_headers, tractor_plate="77-777ب77", declaration_number="TENANT-1")
     tenant_cases = client.get("/api/cases", headers=tenant_headers).json()
     default_cases = client.get("/api/cases", headers=admin_headers).json()
@@ -41,8 +53,12 @@ def test_system_has_its_own_database_and_data_is_separated(client, admin_headers
     assert client.get("/api/sync/bootstrap", headers=tenant_headers).json()["cases"][0]["declaration_number"] == "TENANT-1"
     assert client.get("/api/sync/bootstrap", headers=admin_headers).json()["cases"] == []
 
+    # The main admin is not a member of the new system and the new admin does not belong to the main system.
+    assert _login(client, ADMIN["username"], ADMIN["password"], system=system["slug"]).status_code == 401
+    assert _login(client, admin_username, SYSTEM_ADMIN_PASSWORD).status_code == 401
+
     # Login with the X-System header instead of the body field also selects the same database.
-    by_header = _login(client, ADMIN["username"], ADMIN["password"], system=system["slug"], header_only=True)
+    by_header = _login(client, admin_username, SYSTEM_ADMIN_PASSWORD, system=system["slug"], header_only=True)
     assert by_header.status_code == 200, by_header.text
     header_auth = {"Authorization": f"Bearer {by_header.json()['access_token']}"}
     assert len(client.get("/api/cases", headers=header_auth).json()) == 1
@@ -52,30 +68,60 @@ def test_system_has_its_own_database_and_data_is_separated(client, admin_headers
     assert cross.status_code == 200 and cross.json()[0]["declaration_number"] == "TENANT-1"
 
 
-def test_assign_and_remove_member_and_tenant_error_isolation(client, admin_headers):
-    system = _new_system(client, admin_headers)
-    user_response = client.post("/api/users", headers=admin_headers, json={
-        "username": "multi-accountant", "password": "Multi-Pass-123!", "full_name": "حسابدار چندسیستمی",
+def test_users_belong_to_one_system_only(client, admin_headers):
+    system, admin_username = _new_system(client, admin_headers)
+    tenant_headers = _tenant_headers(client, system, admin_username)
+
+    # A user of the main system cannot be copied/assigned into another system.
+    copied = client.post(f"/api/systems/{system['id']}/members", headers=admin_headers,
+                         json={"username": "testadmin", "password": "Another-Pass-123!", "full_name": "کپی مدیر"})
+    assert copied.status_code == 409
+    duplicated_in_tenant = client.post("/api/users", headers=tenant_headers, json={
+        "username": "testadmin", "password": "Another-Pass-123!", "full_name": "کپی مدیر", "role": "RECORDER"})
+    assert duplicated_in_tenant.status_code == 409
+
+    # A brand-new account is created inside the tenant database only.
+    created = client.post(f"/api/systems/{system['id']}/members", headers=admin_headers, json={
+        "username": "building-accountant", "password": "Building-Pass-123!", "full_name": "حسابدار ساختمان",
         "role": "ACCOUNTING"})
-    assert user_response.status_code == 201, user_response.text
-    user_id = user_response.json()["id"]
+    assert created.status_code == 201, created.text
+    assert created.json()["role"] == "ACCOUNTING" and created.json()["username"] == "building-accountant"
+    assert _login(client, "building-accountant", "Building-Pass-123!", system=system["slug"]).status_code == 200
+    assert _login(client, "building-accountant", "Building-Pass-123!").status_code == 401
+    default_usernames = {u["username"] for u in client.get("/api/users", headers=admin_headers).json()}
+    tenant_usernames = {u["username"] for u in client.get("/api/users", headers=tenant_headers).json()}
+    assert "building-accountant" not in default_usernames and "testadmin" not in tenant_usernames
 
-    assigned = client.post(f"/api/systems/{system['id']}/members", headers=admin_headers,
-                           json={"user_id": user_id, "role": "OPERATIONS_MANAGER"})
-    assert assigned.status_code == 201, assigned.text
-    assert assigned.json()["role"] == "OPERATIONS_MANAGER"
+    # The same username cannot be created in a second system.
+    other, _ = _new_system(client, admin_headers)
+    duplicate_other = client.post(f"/api/systems/{other['id']}/members", headers=admin_headers, json={
+        "username": "building-accountant", "password": "Other-Pass-123!", "full_name": "کاربر تکراری", "role": "RECORDER"})
+    assert duplicate_other.status_code == 409
+    duplicate_default = client.post("/api/users", headers=admin_headers, json={
+        "username": "building-accountant", "password": "Other-Pass-123!", "full_name": "کاربر تکراری", "role": "RECORDER"})
+    assert duplicate_default.status_code == 409
+
+    # Users created inside a tenant through the normal users API also appear in its membership list.
+    local = client.post("/api/users", headers=tenant_headers, json={
+        "username": "trailer-recorder", "password": "Trailer-Pass-123!", "full_name": "ثبت‌کننده تریلی", "role": "RECORDER"})
+    assert local.status_code == 201, local.text
     members = client.get(f"/api/systems/{system['id']}/members", headers=admin_headers).json()
-    assert {m["username"] for m in members} >= {"testadmin", "multi-accountant"}
+    assert {m["username"] for m in members} >= {admin_username, "building-accountant", "trailer-recorder"}
+    assert "trailer-recorder" not in {u["username"] for u in client.get("/api/users", headers=admin_headers).json()}
 
-    tenant_login = _login(client, "multi-accountant", "Multi-Pass-123!", system=system["slug"])
-    assert tenant_login.status_code == 200, tenant_login.text
-    tenant_headers = {"Authorization": f"Bearer {tenant_login.json()['access_token']}"}
-    assert client.get("/api/cases", headers=tenant_headers).status_code == 200
 
-    # Tenant admin sees the tenant's errors; the default admin does not.
-    admin_tenant = _login(client, ADMIN["username"], ADMIN["password"], system=system["slug"])
-    tenant_admin_headers = {"Authorization": f"Bearer {admin_tenant.json()['access_token']}"}
-    reported = client.post("/api/errors/client", headers=tenant_headers,
+def test_remove_member_and_tenant_error_isolation(client, admin_headers):
+    system, admin_username = _new_system(client, admin_headers)
+    tenant_admin_headers = _tenant_headers(client, system, admin_username)
+    created = client.post(f"/api/systems/{system['id']}/members", headers=admin_headers, json={
+        "username": "multi-accountant", "password": "Multi-Pass-123!", "full_name": "حسابدار سیستم",
+        "role": "ACCOUNTING"}).json()
+    user_id = created["user_id"]
+    member_login = _login(client, "multi-accountant", "Multi-Pass-123!", system=system["slug"])
+    assert member_login.status_code == 200, member_login.text
+    member_headers = {"Authorization": f"Bearer {member_login.json()['access_token']}"}
+
+    reported = client.post("/api/errors/client", headers=member_headers,
                            json={"message": "tenant-only-error", "source": "app"})
     assert reported.status_code == 200, reported.text
     tenant_errors = client.get("/api/admin/errors?status=all", headers=tenant_admin_headers).json()
@@ -85,28 +131,27 @@ def test_assign_and_remove_member_and_tenant_error_isolation(client, admin_heade
 
     removed = client.delete(f"/api/systems/{system['id']}/members/{user_id}", headers=admin_headers)
     assert removed.status_code == 200, removed.text
-    assert client.get("/api/cases", headers=tenant_headers).status_code == 401
+    assert client.get("/api/cases", headers=member_headers).status_code == 401
     assert _login(client, "multi-accountant", "Multi-Pass-123!", system=system["slug"]).status_code == 401
 
 
 def test_only_default_admin_manages_systems_and_inactive_system_is_blocked(client, admin_headers):
-    accountant_id = client.post("/api/users", headers=admin_headers, json={
-        "username": "plain-user", "password": "Plain-Pass-123!", "full_name": "کاربر عادی", "role": "RECORDER"}).json()["id"]
-    plain_login = _login(client, "plain-user", "Plain-Pass-123!")
-    plain_headers = {"Authorization": f"Bearer {plain_login.json()['access_token']}"}
+    plain_login = client.post("/api/users", headers=admin_headers, json={
+        "username": "plain-user", "password": "Plain-Pass-123!", "full_name": "کاربر عادی", "role": "RECORDER"}).json()
+    assert plain_login["id"]
+    token = _login(client, "plain-user", "Plain-Pass-123!").json()["access_token"]
+    plain_headers = {"Authorization": f"Bearer {token}"}
     assert client.get("/api/systems", headers=plain_headers).status_code == 403
     assert client.post("/api/systems", headers=plain_headers, json={"name": "غیرمجاز"}).status_code == 403
-    assert accountant_id
 
-    system = _new_system(client, admin_headers)
-    tenant_login = _login(client, ADMIN["username"], ADMIN["password"], system=system["slug"]).json()
-    tenant_headers = {"Authorization": f"Bearer {tenant_login['access_token']}"}
+    system, admin_username = _new_system(client, admin_headers)
+    tenant_headers = _tenant_headers(client, system, admin_username)
     assert client.get("/api/systems", headers=tenant_headers).status_code == 403
 
     off = client.patch(f"/api/systems/{system['id']}", headers=admin_headers, json={"is_active": False})
     assert off.status_code == 200 and off.json()["is_active"] is False
     assert client.get("/api/cases", headers=tenant_headers).status_code in {401, 403}
-    assert _login(client, ADMIN["username"], ADMIN["password"], system=system["slug"]).status_code == 403
+    assert _login(client, admin_username, SYSTEM_ADMIN_PASSWORD, system=system["slug"]).status_code == 403
     assert system["slug"] not in {item["slug"] for item in client.get("/api/auth/systems").json()}
 
 
@@ -116,9 +161,8 @@ def test_unknown_system_login_is_rejected(client):
 
 
 def test_tenant_documents_live_in_the_system_folder(client, admin_headers):
-    system = _new_system(client, admin_headers)
-    tenant_login = _login(client, ADMIN["username"], ADMIN["password"], system=system["slug"]).json()
-    tenant_headers = {"Authorization": f"Bearer {tenant_login['access_token']}"}
+    system, admin_username = _new_system(client, admin_headers)
+    tenant_headers = _tenant_headers(client, system, admin_username)
     case = make_case(client, tenant_headers, tractor_plate="88-888ب88", declaration_number="TENANT-DOC")
     uploaded = client.post(f"/api/cases/{case['id']}/attachments", headers=tenant_headers,
                            files={"file": ("doc.pdf", b"%PDF-1.4 tenant document", "application/pdf")})

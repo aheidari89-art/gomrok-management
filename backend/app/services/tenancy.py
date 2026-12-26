@@ -17,7 +17,7 @@ from uuid import uuid4
 
 import jwt
 from fastapi import HTTPException, Request
-from sqlalchemy import create_engine, func, select, text
+from sqlalchemy import create_engine, func, or_, select, text
 from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -120,26 +120,54 @@ def seed_default_memberships() -> None:
         db.commit()
 
 
+def username_used_by_other_system(username: str, system_id: str | None = None) -> bool:
+    """A username belongs to exactly one system. Check registry memberships and the default users table."""
+    value = (username or "").strip().lower()
+    if not value:
+        return False
+    with SessionLocal() as db:
+        stmt = select(SystemMembership.id).where(func.lower(SystemMembership.username) == value)
+        if system_id:
+            stmt = stmt.where(SystemMembership.system_id != system_id)
+        if db.scalar(stmt) is not None:
+            return True
+        if system_id != DEFAULT_SYSTEM_ID:
+            if db.scalar(select(User.id).where(func.lower(User.username) == value)) is not None:
+                return True
+    return False
+
+
 def sync_membership(system_id: str | None, user: User, *, active: bool = True) -> None:
-    """Keep the registry membership row aligned with the user row of a system (best effort)."""
+    """Keep the registry membership row aligned with the user row of a system (best effort).
+
+    A user belongs to one system only: if the same username or user id already exists in another
+    system, no second membership row is written.
+    """
     if not system_id:
         return
+    username = user.username.strip().lower()
     try:
         with SessionLocal() as db:
+            other = db.scalar(select(SystemMembership.id).where(
+                SystemMembership.system_id != system_id,
+                or_(func.lower(SystemMembership.username) == username, SystemMembership.user_id == user.id)))
+            if other is not None:
+                log.warning("username %s already belongs to another system; membership not copied", username)
+                return
             item = db.scalar(select(SystemMembership).where(
                 SystemMembership.system_id == system_id, SystemMembership.user_id == user.id))
             duplicate = db.scalar(select(SystemMembership).where(
-                SystemMembership.system_id == system_id, SystemMembership.username == user.username,
+                SystemMembership.system_id == system_id, func.lower(SystemMembership.username) == username,
                 SystemMembership.user_id != user.id))
             if duplicate is not None:
                 return
             if item is None:
                 item = SystemMembership(id=str(uuid4()), system_id=system_id, user_id=user.id,
-                                        username=user.username, full_name=user.full_name, role=user.role,
+                                        username=username, full_name=user.full_name, role=user.role,
                                         is_active=bool(active and user.is_active))
                 db.add(item)
             else:
-                item.username = user.username
+                item.username = username
                 item.full_name = user.full_name
                 item.role = user.role
                 item.is_active = bool(active and user.is_active)
