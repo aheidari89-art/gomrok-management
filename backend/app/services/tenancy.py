@@ -502,6 +502,8 @@ def initialize_tenant_database(url: str, admin: dict) -> None:
                         full_name=admin["full_name"], mobile=admin.get("mobile"), role="ADMIN", is_active=True,
                         user_code="U-0001", allowed_modules=admin.get("allowed_modules"))
             db.add(user)
+            from app.services.labels import ensure_system_labels
+            ensure_system_labels(db)
             db.commit()
     finally:
         tenant_engine.dispose()

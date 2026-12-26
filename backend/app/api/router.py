@@ -42,7 +42,7 @@ from app.schemas import (ExportIn, DeletionRequestIn, DeletionDecisionIn, Backup
                          CategoryIn, ExpenseIn, ExpenseUpdate, ReceiptIn, ReceiptUpdate, BankIn, BankUpdate, BankLineIn, BankLineUpdate,
                          BankLineImportCommit, BankReconcileManualIn, StatusIn, AckIn, TransferSendIn, TransferAckIn, RefreshIn, DriverUpdate, OwnerUpdate,
                          PasswordChangeIn, ModulesIn, SingleUserLockIn, ReceivableFollowUpIn,
-                         SearchFiltersIn, SavedSearchFilterIn)
+                         SearchFiltersIn, SavedSearchFilterIn, SystemLabelsIn)
 from app.services.jalali import (jalali_date, local_time, file_stamp, sql_bound, stored_jalali_date, stored_local,
                                   stored_local_time)
 from app.services.audit import current_device_id, log_action
@@ -73,6 +73,8 @@ from app.services.health import check_data_health, fix_simple_health_issues
 from app.services.global_search import (SearchValidationError, delete_saved_filter, run_global_search,
                                         save_saved_filter, saved_filter_dict)
 from app.services.cache import report_cache
+from app.services.labels import (ensure_system_labels, labels_payload, load_labels, localize_text,
+                                 save_system_labels, use_labels)
 
 router = APIRouter()
 log = logging.getLogger("gomrok")
@@ -532,6 +534,25 @@ def put_modules(data: ModulesIn, db: Session = Depends(get_db), user: User = Dep
     log_action(db, user.id, "UPDATE_MODULES", "AppSetting", "modules", old, rules)
     db.commit()
     return {"modules": rules}
+
+
+@router.get("/system/labels")
+def get_system_labels(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """Editable titles of the current system; every system has its own values."""
+    if ensure_system_labels(db):
+        db.commit()
+    return labels_payload(db)
+
+
+@router.put("/system/labels")
+def put_system_labels(data: SystemLabelsIn, db: Session = Depends(get_db),
+                      user: User = Depends(require_roles("ADMIN", "OPERATIONS_MANAGER"))):
+    """Change the titles of this system; the operations manager and system admin may edit them."""
+    old = load_labels(db)
+    updated = save_system_labels(db, data.labels, user.id)
+    log_action(db, user.id, "UPDATE_SYSTEM_LABELS", "SystemLabel", db.info.get("system_id") or "labels", old, updated)
+    db.commit()
+    return {**labels_payload(db), "message": "عناوین ذخیره شد."}
 
 
 @router.get("/admin/backup")
@@ -1638,7 +1659,18 @@ def _pdf_response(pdf: bytes, filename: str) -> StreamingResponse:
                              headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
 
-def _xlsx_response(wb: Workbook, filename: str) -> StreamingResponse:
+def _localize_workbook(wb: Workbook, labels: dict[str, str]) -> Workbook:
+    for ws in wb.worksheets:
+        for row in ws.iter_rows():
+            for cell in row:
+                if isinstance(cell.value, str):
+                    cell.value = localize_text(cell.value, labels)
+    return wb
+
+
+def _xlsx_response(wb: Workbook, filename: str, db: Session | None = None) -> StreamingResponse:
+    if db is not None:
+        _localize_workbook(wb, load_labels(db))
     output = io.BytesIO()
     wb.save(output)
     output.seek(0)
@@ -1801,7 +1833,7 @@ def export_bank_report_xlsx(from_date: datetime | None = None, to_date: datetime
     _format_report_sheet(lines_ws)
     _format_report_sheet(expenses_ws)
     filename = f"Gomrok-bank-accounts-{file_stamp()}.xlsx"
-    return _xlsx_response(wb, filename)
+    return _xlsx_response(wb, filename, db)
 
 
 @router.get("/reports/bank-accounts/export.pdf")
@@ -1812,7 +1844,8 @@ def export_bank_report_pdf(from_date: datetime | None = None, to_date: datetime 
     if not report["accounts"]:
         raise HTTPException(404, "حساب بانکی برای گزارش یافت نشد")
     prepared_at = _report_prepared_at()
-    pdf = build_bank_report_pdf(report, _report_range_label(from_date, to_date), bank_account or "همه حساب‌ها", prepared_at)
+    with use_labels(load_labels(db)):
+        pdf = build_bank_report_pdf(report, _report_range_label(from_date, to_date), bank_account or "همه حساب‌ها", prepared_at)
     filename = f"Gomrok-bank-accounts-{file_stamp()}.pdf"
     return _pdf_response(pdf, filename)
 
@@ -1890,7 +1923,7 @@ def export_bank_reconciliation_xlsx(from_date: datetime | None = None, to_date: 
     for sheet in (ws, lines_ws, matched_ws, without_ws):
         _format_report_sheet(sheet)
     filename = f"Gomrok-bank-reconciliation-{file_stamp()}.xlsx"
-    return _xlsx_response(wb, filename)
+    return _xlsx_response(wb, filename, db)
 
 
 @router.get("/reports/bank-reconciliation/export.pdf")
@@ -1901,8 +1934,9 @@ def export_bank_reconciliation_pdf(from_date: datetime | None = None, to_date: d
     if not report["available_accounts"]:
         raise HTTPException(404, "حساب بانکی برای گزارش یافت نشد")
     prepared_at = _report_prepared_at()
-    pdf = build_bank_reconciliation_pdf(report, _report_range_label(from_date, to_date),
-                                        bank_account or "همه حساب‌ها", prepared_at)
+    with use_labels(load_labels(db)):
+        pdf = build_bank_reconciliation_pdf(report, _report_range_label(from_date, to_date),
+                                            bank_account or "همه حساب‌ها", prepared_at)
     filename = f"Gomrok-bank-reconciliation-{file_stamp()}.pdf"
     return _pdf_response(pdf, filename)
 
@@ -1935,7 +1969,7 @@ def export_data_health_xlsx(db: Session = Depends(get_db),
     for sheet in (summary_ws, issues_ws):
         _format_report_sheet(sheet)
     filename = f"Gomrok-data-health-{file_stamp()}.xlsx"
-    return _xlsx_response(wb, filename)
+    return _xlsx_response(wb, filename, db)
 
 
 @router.get("/reports/data-health/export.pdf")
@@ -1943,7 +1977,8 @@ def export_data_health_pdf(db: Session = Depends(get_db),
                            user: User = Depends(require_roles(*FOLLOWUP_ROLES))):
     report = check_data_health(db)
     prepared_at = _report_prepared_at()
-    pdf = build_data_health_pdf(report, prepared_at)
+    with use_labels(load_labels(db)):
+        pdf = build_data_health_pdf(report, prepared_at)
     filename = f"Gomrok-data-health-{file_stamp()}.pdf"
     return _pdf_response(pdf, filename)
 
@@ -2057,7 +2092,7 @@ def export_receivables_aging_xlsx(filters: dict = Depends(_aging_query), db: Ses
     _format_report_sheet(owners_ws)
     _format_report_sheet(cases_ws)
     filename = f"Gomrok-receivables-aging-{file_stamp()}.xlsx"
-    return _xlsx_response(wb, filename)
+    return _xlsx_response(wb, filename, db)
 
 
 @router.get("/reports/receivables-aging/export.pdf")
@@ -2065,7 +2100,8 @@ def export_receivables_aging_pdf(filters: dict = Depends(_aging_query), db: Sess
                                  user: User = Depends(get_current_user)):
     aging = _receivables_aging_report(db, user, **filters)
     prepared_at = _report_prepared_at()
-    pdf = build_receivables_aging_pdf(aging, aging["as_of_jalali"], prepared_at)
+    with use_labels(load_labels(db)):
+        pdf = build_receivables_aging_pdf(aging, aging["as_of_jalali"], prepared_at)
     filename = f"Gomrok-receivables-aging-{file_stamp()}.pdf"
     return _pdf_response(pdf, filename)
 
@@ -2123,7 +2159,7 @@ def export_case_profit_xlsx(from_date: datetime | None = None, to_date: datetime
                totals["margin_percent"], None, None, *([None] * len(FOLLOWUP_EXCEL_HEADERS))])
     _format_report_sheet(ws)
     filename = f"Gomrok-case-profit-{file_stamp()}.xlsx"
-    return _xlsx_response(wb, filename)
+    return _xlsx_response(wb, filename, db)
 
 
 @router.get("/reports/case-profit/export.pdf")
@@ -2133,7 +2169,8 @@ def export_case_profit_pdf(from_date: datetime | None = None, to_date: datetime 
     report = _case_profit_report(db, user, from_date, to_date, owner_id)
     prepared_at = _report_prepared_at()
     owner_label = report["filters"]["owner_name"] or "همه صاحبان بار"
-    pdf = build_case_profit_pdf(report, report["range_label"], owner_label, prepared_at)
+    with use_labels(load_labels(db)):
+        pdf = build_case_profit_pdf(report, report["range_label"], owner_label, prepared_at)
     filename = f"Gomrok-case-profit-{file_stamp()}.pdf"
     return _pdf_response(pdf, filename)
 
@@ -2192,7 +2229,7 @@ def export_case_breakdown_xlsx(filters: dict = Depends(_breakdown_query),
                    totals["balance_rial"], totals["avg_expense_rial"]])
         _format_report_sheet(ws)
     filename = f"Gomrok-case-breakdown-{file_stamp()}.xlsx"
-    return _xlsx_response(wb, filename)
+    return _xlsx_response(wb, filename, db)
 
 
 @router.get("/reports/case-breakdown/export.pdf")
@@ -2200,7 +2237,8 @@ def export_case_breakdown_pdf(filters: dict = Depends(_breakdown_query),
                               db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     report = _case_breakdown_report(db, user, **filters)
     prepared_at = _report_prepared_at()
-    pdf = build_case_breakdown_pdf(report, prepared_at)
+    with use_labels(load_labels(db)):
+        pdf = build_case_breakdown_pdf(report, prepared_at)
     filename = f"Gomrok-case-breakdown-{file_stamp()}.pdf"
     return _pdf_response(pdf, filename)
 
@@ -2257,7 +2295,7 @@ def report_dashboard(filters: dict = Depends(_dashboard_query), db: Session = De
     return _dashboard_report(db, user, **filters)
 
 
-def _dashboard_xlsx(report: dict) -> Workbook:
+def _dashboard_xlsx(report: dict, labels: dict[str, str] | None = None) -> Workbook:
     """Dashboard workbook: cards comparison, period ranges and 12-month trend with a bar chart."""
     current_label, previous_label = report["current"]["label"], report["previous"]["label"]
     wb = Workbook()
@@ -2284,7 +2322,7 @@ def _dashboard_xlsx(report: dict) -> Workbook:
         chart = BarChart()
         chart.type = "col"
         chart.style = 10
-        chart.title = "نمودار روند ۱۲ ماه اخیر هزینه‌ها و واریزی‌ها"
+        chart.title = localize_text("نمودار روند ۱۲ ماه اخیر هزینه‌ها و واریزی‌ها", labels)
         chart.y_axis.title = "ریال"
         chart.x_axis.title = "ماه"
         chart.y_axis.numFmt = "#,##0"
@@ -2300,8 +2338,8 @@ def _dashboard_xlsx(report: dict) -> Workbook:
         for series in chart.series:
             series.cat = AxDataSource(strRef=category_ref)
         if len(chart.series) >= 2:
-            chart.series[0].tx = SeriesLabel(v="هزینه‌ها")
-            chart.series[1].tx = SeriesLabel(v="واریزی‌ها")
+            chart.series[0].tx = SeriesLabel(v=localize_text("هزینه‌ها", labels))
+            chart.series[1].tx = SeriesLabel(v=localize_text("واریزی‌ها", labels))
             chart.series[0].graphicalProperties = GraphicalProperties(solidFill="DC2626", ln=LineProperties(noFill=True))
             chart.series[1].graphicalProperties = GraphicalProperties(solidFill="16A34A", ln=LineProperties(noFill=True))
         trend_ws.add_chart(chart, "G2")
@@ -2323,7 +2361,7 @@ def export_dashboard_xlsx(filters: dict = Depends(_dashboard_query), db: Session
                           user: User = Depends(get_current_user)):
     report = _dashboard_report(db, user, **filters)
     filename = f"Gomrok-dashboard-{file_stamp()}.xlsx"
-    return _xlsx_response(_dashboard_xlsx(report), filename)
+    return _xlsx_response(_dashboard_xlsx(report, load_labels(db)), filename, db)
 
 
 @router.get("/reports/dashboard/export.pdf")
@@ -2331,7 +2369,8 @@ def export_dashboard_pdf(filters: dict = Depends(_dashboard_query), db: Session 
                          user: User = Depends(get_current_user)):
     report = _dashboard_report(db, user, **filters)
     prepared_at = _report_prepared_at()
-    pdf = build_dashboard_pdf(report, prepared_at)
+    with use_labels(load_labels(db)):
+        pdf = build_dashboard_pdf(report, prepared_at)
     filename = f"Gomrok-dashboard-{file_stamp()}.pdf"
     return _pdf_response(pdf, filename)
 
@@ -2387,7 +2426,8 @@ def export_report_pdf(from_date: datetime | None = None, to_date: datetime | Non
     items = [_report_case_item(c, expenses.get(c.id, [])) for c in cases]
     range_label = _report_range_label(from_date, to_date)
     prepared_at = _report_prepared_at()
-    pdf = build_cases_report_pdf(items, range_label, prepared_at)
+    with use_labels(load_labels(db)):
+        pdf = build_cases_report_pdf(items, range_label, prepared_at)
     filename = f"Gomrok-cases-{file_stamp()}.pdf"
     return _pdf_response(pdf, filename)
 
@@ -2443,7 +2483,7 @@ def export_report_xlsx(report_type: str = Query(default="expenses", pattern="^(c
                        e.expense_type_snapshot, e.amount_rial, stored_jalali_date(e.occurred_at), stored_local_time(e.occurred_at), safe_excel_text(e.description), e.created_by])
         _format_report_sheet(ws)
     filename = f"Gomrok-{report_type}-{file_stamp()}.xlsx"
-    return _xlsx_response(wb, filename)
+    return _xlsx_response(wb, filename, db)
 
 
 @router.get("/accounting/batches")
@@ -2629,6 +2669,7 @@ def make_workbook(cases: list[TruckCase], batch: ExportBatch, db: Session) -> tu
         for col in ws.columns:
             max_len = max((len(str(c.value or "")) for c in col), default=10)
             ws.column_dimensions[col[0].column_letter].width = min(max(max_len + 2, 14), 48)
+    _localize_workbook(wb, load_labels(db))
     output = io.BytesIO(); wb.save(output)
     manifest = {"schema_version": "1.1", "source": "GOMROK SOFT", "batch_number": batch.batch_number, "created_at": batch.created_at.isoformat(),
                 "currency": "IRR", "case_count": len(cases), "expense_count": len(all_expenses), "total_amount_rial": total,

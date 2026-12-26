@@ -548,6 +548,10 @@ class SavedSearchFilterIn(BaseModel):
         return value
 
 
+class SystemLabelsIn(BaseModel):
+    labels: dict[str, str] = Field(default_factory=dict)
+
+
 class SingleUserLockIn(BaseModel):
     """Turn the single-user app lock on or off; the owner's current password confirms either change."""
     enabled: bool

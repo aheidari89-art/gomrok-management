@@ -4,6 +4,7 @@ import { formatMoney, formatNumber, parseAmount } from './services/number';
 import { Field } from './components/Fields';
 import { JalaliDateInput } from './components/JalaliDateInput';
 import type { GlobalSearchResponse, SavedSearchFilter, SearchFilters } from './types';
+import { tr } from './services/labels';
 
 type FilterState = {
   q: string; scope: string; case_number: string; plate: string; owner: string; account: string;
@@ -172,7 +173,7 @@ export default function GlobalSearchPage({ onOpenCase, onOpenBanks }: {
   async function deleteSaved() {
     const item = saved.find(entry => entry.id === selectedSaved);
     if (!item) { setMessage('یک فیلتر ذخیره‌شده انتخاب کنید.'); return; }
-    if (!confirm(`فیلتر «${item.name}» حذف شود؟`)) return;
+    if (!confirm(tr(`فیلتر «${item.name}» حذف شود؟`))) return;
     setSaving(true);
     setMessage('');
     try {
@@ -189,7 +190,7 @@ export default function GlobalSearchPage({ onOpenCase, onOpenBanks }: {
     <div className="page-title">
       <div>
         <h1>جست‌وجوی سراسری</h1>
-        <p>جست‌وجو در پرونده‌ها، هزینه‌ها، واریزی‌ها، صورتحساب بانکی و حساب‌ها؛ همراه فیلترهای پیشرفته و فیلترهای ذخیره‌شده. برای باز کردن سریع Ctrl+K را بزنید.</p>
+        <p>{tr("جست‌وجو در پرونده‌ها، هزینه‌ها، واریزی‌ها، صورتحساب بانکی و حساب‌ها؛ همراه فیلترهای پیشرفته و فیلترهای ذخیره‌شده. برای باز کردن سریع Ctrl+K را بزنید.")}</p>
       </div>
     </div>
     <div className="panel search-panel">
@@ -197,7 +198,7 @@ export default function GlobalSearchPage({ onOpenCase, onOpenBanks }: {
         <input ref={inputRef} className="search" value={filters.q}
           onChange={e => update('q', e.target.value)}
           onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); void runSearch(); } }}
-          placeholder="جست‌وجو بر اساس پلاک، شماره پرونده، صاحب بار، شرح، مبلغ…" />
+          placeholder={tr("جست‌وجو بر اساس پلاک، شماره پرونده، صاحب بار، شرح، مبلغ…")} />
         <button className="primary" type="button" disabled={loading} onClick={() => void runSearch()}>{loading ? 'در حال جست‌وجو…' : 'جست‌وجو'}</button>
         <button className="secondary" type="button" disabled={loading} onClick={resetFilters}>پاک‌کردن</button>
         <button className="secondary" type="button" aria-expanded={showAdvanced} onClick={() => setShowAdvanced(value => !value)}>{showAdvanced ? 'بستن فیلترها' : 'فیلترهای پیشرفته'}</button>
@@ -212,10 +213,10 @@ export default function GlobalSearchPage({ onOpenCase, onOpenBanks }: {
       </div>
 
       {showAdvanced && <div className="search-filters">
-        <Field label="شماره پرونده"><input value={filters.case_number} onChange={e => update('case_number', e.target.value)} placeholder="مثلاً TR-1405-0001" /></Field>
+        <Field label={tr("شماره پرونده")}><input value={filters.case_number} onChange={e => update('case_number', e.target.value)} placeholder="مثلاً TR-1405-0001" /></Field>
         <Field label="پلاک"><input value={filters.plate} onChange={e => update('plate', e.target.value)} placeholder="بخشی از پلاک…" /></Field>
-        <Field label="صاحب بار"><input list="global-search-owners" value={filters.owner} onChange={e => update('owner', e.target.value)} placeholder="نام صاحب بار…" /></Field>
-        <Field label="حساب بانکی"><input list="global-search-accounts" value={filters.account} onChange={e => update('account', e.target.value)} placeholder="عنوان حساب یا بانک…" /></Field>
+        <Field label={tr("صاحب بار")}><input list="global-search-owners" value={filters.owner} onChange={e => update('owner', e.target.value)} placeholder={tr("نام صاحب بار…")} /></Field>
+        <Field label={tr("حساب بانکی")}><input list="global-search-accounts" value={filters.account} onChange={e => update('account', e.target.value)} placeholder="عنوان حساب یا بانک…" /></Field>
         <Field label="از تاریخ شمسی"><JalaliDateInput value={filters.date_from} onChange={value => update('date_from', value)} /></Field>
         <Field label="تا تاریخ شمسی"><JalaliDateInput value={filters.date_to} onChange={value => update('date_to', value)} /></Field>
         <Field label="کمینه مبلغ (ریال)"><input dir="ltr" inputMode="numeric" value={filters.amount_min} onChange={e => update('amount_min', e.target.value)} placeholder="۰" /></Field>
@@ -236,7 +237,7 @@ export default function GlobalSearchPage({ onOpenCase, onOpenBanks }: {
         <button className="secondary" type="button" disabled={!selectedSaved || loading} onClick={applySaved}>اعمال فیلتر</button>
         <button className="secondary" type="button" disabled={!selectedSaved || saving} onClick={() => void deleteSaved()}>حذف فیلتر</button>
         <Field label="نام فیلتر جدید">
-          <input value={saveName} onChange={e => setSaveName(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); void saveFilter(); } }} placeholder="مثلاً هزینه‌های آبان" />
+          <input value={saveName} onChange={e => setSaveName(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); void saveFilter(); } }} placeholder={tr("مثلاً هزینه‌های آبان")} />
         </Field>
         <button className="primary" type="button" disabled={saving || !saveName.trim()} onClick={() => void saveFilter()}>{saving ? 'در حال ذخیره…' : 'ذخیره فیلتر'}</button>
       </div>
@@ -265,7 +266,7 @@ export default function GlobalSearchPage({ onOpenCase, onOpenBanks }: {
               <td>{item.amount_rial !== null && item.amount_rial !== undefined ? formatMoney(item.amount_rial) : '—'}</td>
               <td>{item.status_label ? <span className="follow-tag">{item.status_label}</span> : '—'}</td>
               <td>
-                {item.case_id && <button className="small-button" type="button" onClick={() => onOpenCase(item.case_id!)}>نمایش پرونده</button>}
+                {item.case_id && <button className="small-button" type="button" onClick={() => onOpenCase(item.case_id!)}>{tr("نمایش پرونده")}</button>}
                 {(item.kind === 'BANK_ACCOUNT' || (item.kind === 'BANK_LINE' && !item.case_id)) &&
                   <button className="small-button" type="button" onClick={onOpenBanks}>حساب‌ها</button>}
               </td>

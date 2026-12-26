@@ -35,6 +35,7 @@ from app.services.backup import start_auto_backup_loop
 from app.services.errors import record_error
 from app.api.systems import router as systems_router
 from app.services.tenancy import (ensure_default_system, seed_default_memberships, system_id_for_request)
+from app.services.labels import ensure_system_labels, load_labels, localize_text
 import re
 
 
@@ -127,6 +128,9 @@ async def lifespan(app: FastAPI):
                     setattr(admin, field, None)
             db.commit()
     seed_default_memberships()
+    with SessionLocal() as db:
+        if ensure_system_labels(db):
+            db.commit()
     stop_backups = start_auto_backup_loop(SessionLocal) if settings.environment.lower() != "test" else None
     yield
     if stop_backups:
@@ -231,6 +235,24 @@ async def security_headers(request, call_next):
     if settings.environment.lower() == "production":
         response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
     return response
+
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+
+@app.exception_handler(StarletteHTTPException)
+async def localized_http_error(request: Request, exc: StarletteHTTPException):
+    """Return API error messages with the current system's custom titles."""
+    detail = exc.detail
+    if isinstance(detail, str) and detail:
+        try:
+            from app.services.tenancy import session_factory_for_system_id
+            factory = session_factory_for_system_id(system_id_for_request(request))
+            with factory() as db:
+                detail = localize_text(detail, load_labels(db))
+        except Exception:  # noqa: BLE001 - keep the original error message available
+            pass
+    return JSONResponse(status_code=exc.status_code, content={"detail": detail}, headers=exc.headers)
+
 
 @app.exception_handler(Exception)
 async def unexpected_error(request: Request, exc: Exception):

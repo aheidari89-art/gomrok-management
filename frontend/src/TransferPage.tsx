@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { api, hasToken, serverReachable } from './services/api';
 import { formatJalaliDateTime } from './services/date';
 import { formatNumber } from './services/number';
+import { tr } from './services/labels';
 
 type TransferBatch = {
   id: string; batch_number: string; sender_name?: string; recipient_name?: string; case_count: number;
@@ -33,7 +34,7 @@ export default function TransferPage({ user, onNotice, passphrase, setPassphrase
 
   async function deliver(resend: boolean) {
     if (!chosen.length) return;
-    if (resend && !confirm('بسته‌های انتخاب‌شده قبلاً تحویل رایانه شده‌اند. ارسال مجدد انجام شود؟')) return;
+    if (resend && !confirm(tr('بسته‌های انتخاب‌شده قبلاً تحویل رایانه شده‌اند. ارسال مجدد انجام شود؟'))) return;
     setWorking(true);
     try {
       await api('/transfer/batches/send', { method: 'POST', body: JSON.stringify({ batch_ids: chosen, resend }) });
@@ -45,10 +46,10 @@ export default function TransferPage({ user, onNotice, passphrase, setPassphrase
   }
 
   return <section className="content">
-    <div className="page-title"><div><h1>ارسال اطلاعات روزانه</h1><p>پرونده‌های جدید گوشی را به رایانه بفرستید و وضعیت تحویل بسته‌های حسابداری را ثبت کنید.</p></div></div>
+    <div className="page-title"><div><h1>ارسال اطلاعات روزانه</h1><p>{tr("پرونده‌های جدید گوشی را به رایانه بفرستید و وضعیت تحویل بسته‌های حسابداری را ثبت کنید.")}</p></div></div>
 
     {canResend && <div className="panel"><div className="warning">
-      پیام به مدیر عملیات: پرونده‌های بسته‌های حسابداری باید اطلاعات کامل خودرو، صاحب کالا، حساب بانکی و شماره حساب پرداخت‌شده، ثبت‌کننده و تأییدکننده را داشته باشند. پس از تحویل، تغییر این پرونده‌ها فقط با مجوز مدیر عملیات ممکن است و دیگران فقط مطالعه می‌کنند.
+      {tr("پیام به مدیر عملیات: پرونده‌های بسته‌های حسابداری باید اطلاعات کامل خودرو، صاحب کالا، حساب بانکی و شماره حساب پرداخت‌شده، ثبت‌کننده و تأییدکننده را داشته باشند. پس از تحویل، تغییر این پرونده‌ها فقط با مجوز مدیر عملیات ممکن است و دیگران فقط مطالعه می‌کنند.")}
     </div></div>}
 
     {canSend && <div className="panel">
@@ -56,7 +57,7 @@ export default function TransferPage({ user, onNotice, passphrase, setPassphrase
         <p>{user?.role === 'ACCOUNTING' ? 'بسته‌های صندوق حسابداری شما که دریافتشان تأیید شده است.' : 'بسته‌های تأییدشده حسابداران برای تحویل به رایانه.'}</p></div>
         <button className="secondary" onClick={reload} disabled={!online}>بازخوانی</button></div>
       {batches.length ? <div className="table-wrap"><table><thead><tr>
-        <th></th><th>شماره بسته</th><th>فرستنده</th><th>حسابدار</th><th>تعداد تریلی</th><th>تأیید صندوق حسابداری</th><th>تحویل به رایانه</th><th>دریافت رایانه</th>
+        <th></th><th>شماره بسته</th><th>فرستنده</th><th>حسابدار</th><th>{tr("تعداد تریلی")}</th><th>تأیید صندوق حسابداری</th><th>تحویل به رایانه</th><th>دریافت رایانه</th>
       </tr></thead><tbody>{batches.map(b => <tr key={b.id}>
         <td><input type="checkbox" aria-label={`انتخاب بسته ${b.batch_number}`} checked={!!selected[b.id]} onChange={e => setSelected(old => ({ ...old, [b.id]: e.target.checked }))} /></td>
         <td className="mono">{b.batch_number}</td><td>{b.sender_name || '—'}</td><td>{b.recipient_name || '—'}</td><td>{formatNumber(b.case_count)}</td>
@@ -76,7 +77,7 @@ export default function TransferPage({ user, onNotice, passphrase, setPassphrase
       <p className="muted">اطلاعات در یک فایل رمزگذاری‌شده با AES-GCM آماده می‌شود. فایل را با اینترنت یا به‌صورت آفلاین به رایانه منتقل کنید. رمز را جداگانه و از مسیر امن به کاربر رایانه بدهید.</p>
       <label className="field"><span>رمز مشترک بسته (حداقل ۱۲ نویسه)</span><input type="password" value={passphrase} onChange={e => setPassphrase(e.target.value)} autoComplete="new-password" /></label>
       <button className="primary" disabled={busy} onClick={onSendDevicePackage}>{busy ? 'در حال آماده‌سازی…' : 'ساخت فایل و ارسال اطلاعات'}</button>
-      <div className="warning">فقط پرونده‌های جدیدِ ارسال‌نشده به همراه راننده، صاحب بار، هزینه‌ها و اسناد وابسته بسته‌بندی می‌شوند. فایل اصلی روی گوشی حذف نمی‌شود.</div>
+      <div className="warning">{tr("فقط پرونده‌های جدیدِ ارسال‌نشده به همراه راننده، صاحب بار، هزینه‌ها و اسناد وابسته بسته‌بندی می‌شوند. فایل اصلی روی گوشی حذف نمی‌شود.")}</div>
     </div>
   </section>;
 }

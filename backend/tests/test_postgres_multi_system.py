@@ -117,9 +117,12 @@ def _assert_tenant_initialized(url: str, admin: dict, expected_version: str) -> 
             tables = connection.execute(text(
                 "SELECT count(*) FROM information_schema.tables WHERE table_schema='public'")).scalar()
             usernames = {row[0] for row in connection.execute(text("SELECT username FROM users")).all()}
+            label_count = connection.execute(text("SELECT count(*) FROM system_labels")).scalar()
+            truck_label = connection.execute(text("SELECT value FROM system_labels WHERE key = 'truck'")).scalar()
             assert version == expected_version
             assert tables >= 20
             assert admin["username"] in usernames
+            assert label_count and label_count >= 9 and truck_label == "تریلی"
     finally:
         engine.dispose()
 

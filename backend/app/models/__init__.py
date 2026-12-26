@@ -293,6 +293,15 @@ class AppSetting(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 
+class SystemLabel(Base):
+    """One editable title of a system (stored in that system's own database)."""
+    __tablename__ = "system_labels"
+    key: Mapped[str] = mapped_column(String(60), primary_key=True)
+    value: Mapped[str] = mapped_column(String(240))
+    updated_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
 class ReceivableFollowUp(Base):
     """Collection follow-up for one case or one cargo owner: status, promise date and reminder.
 

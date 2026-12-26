@@ -20,6 +20,7 @@ from reportlab.platypus import PageBreak, SimpleDocTemplate, Spacer, Table, Tabl
 from reportlab.platypus.flowables import Flowable
 
 from app.services.dashboard import CARD_SPECS
+from app.services.labels import localize_current
 
 STATUS_LABELS = {
     "OPEN": "باز",
@@ -82,7 +83,7 @@ def _normalize_text(value) -> str:
 
 def fa(value) -> str:
     """Shape and reorder Persian text so ReportLab draws it right to left."""
-    return _shape_text(escape(_normalize_text(value)), False)
+    return _shape_text(escape(localize_current(value)), False)
 
 
 def _styles() -> dict[str, ParagraphStyle]:
@@ -188,7 +189,7 @@ class _RtlText(Flowable):
 
     def __init__(self, text, style: ParagraphStyle, ltr: bool = False):
         super().__init__()
-        self.raw = _normalize_text(text)
+        self.raw = localize_current(_normalize_text(text))
         self.style = style
         self.ltr = ltr
         self._lines: tuple[str, ...] = ()
