@@ -361,6 +361,34 @@ def system_exists_by_slug(db: Session, slug: str, exclude_id: str | None = None)
     return db.scalar(stmt) is not None
 
 
+def _quote_identifier(connection, value: str) -> str:
+    return connection.dialect.identifier_preparer.quote_identifier(value)
+
+
+def _grant_tenant_database_access(connection, admin_url, base, new_db: str) -> None:
+    """Let the main application user create its tables in a database made by another role."""
+    app_user = base.username
+    if not app_user:
+        return
+    current_user = connection.execute(text("SELECT current_user")).scalar()
+    if current_user == app_user:
+        return
+    db_ident = _quote_identifier(connection, new_db)
+    user_ident = _quote_identifier(connection, app_user)
+    try:
+        connection.execute(text(f"ALTER DATABASE {db_ident} OWNER TO {user_ident}"))
+        return
+    except Exception:  # noqa: BLE001 - a CREATEDB-only admin is not a member of the app role
+        log.warning("could not transfer ownership of %s to %s; granting schema access instead", new_db, app_user)
+    connection.execute(text(f"GRANT ALL PRIVILEGES ON DATABASE {db_ident} TO {user_ident}"))
+    target_engine = create_engine(admin_url.set(database=new_db), isolation_level="AUTOCOMMIT", pool_pre_ping=True)
+    try:
+        with target_engine.connect() as target_connection:
+            target_connection.execute(text(f"GRANT USAGE, CREATE ON SCHEMA public TO {user_ident}"))
+    finally:
+        target_engine.dispose()
+
+
 def target_database_url(slug: str) -> str:
     """Create the empty database/file for a new system and return its SQLAlchemy URL."""
     base = make_url(settings.database_url)
@@ -380,6 +408,9 @@ def target_database_url(slug: str) -> str:
         suffix = f"_{slug}"
         new_db = f"{base_db[:max(1, 63 - len(suffix))]}{suffix}"
         admin_source = settings.systems_admin_database_url or settings.database_url
+        admin_url = make_url(admin_source)
+        if (admin_url.host, admin_url.port or 5432) != (base.host, base.port or 5432):
+            raise HTTPException(500, "نشانی SYSTEMS_ADMIN_DATABASE_URL باید همان سرور PostgreSQL دیتابیس اصلی باشد")
         admin_engine = create_engine(admin_source, isolation_level="AUTOCOMMIT", pool_pre_ping=True)
         try:
             with admin_engine.connect() as connection:
@@ -387,10 +418,26 @@ def target_database_url(slug: str) -> str:
                                             {"name": new_db}).scalar()
                 if exists:
                     raise HTTPException(409, "پایگاه داده این سیستم از قبل روی سرور وجود دارد")
+                db_ident = _quote_identifier(connection, new_db)
                 try:
-                    connection.execute(text(f'CREATE DATABASE "{new_db}"'))
+                    connection.execute(text(f"CREATE DATABASE {db_ident}"))
                 except Exception as exc:  # noqa: BLE001
-                    raise HTTPException(500, "ساخت پایگاه داده سیستم جدید ممکن نشد؛ دسترسی ساخت دیتابیس را بررسی کنید") from exc
+                    log.warning("creating database %s failed", new_db, exc_info=True)
+                    raise HTTPException(500, "ساخت پایگاه داده سیستم جدید ممکن نشد؛ دسترسی CREATEDB کاربر PostgreSQL یا SYSTEMS_ADMIN_DATABASE_URL را بررسی کنید") from exc
+                try:
+                    _grant_tenant_database_access(connection, admin_url, base, new_db)
+                except Exception as exc:  # noqa: BLE001
+                    log.exception("granting access to new database %s failed", new_db)
+                    try:
+                        connection.execute(text(f"DROP DATABASE IF EXISTS {db_ident} WITH (FORCE)"))
+                    except Exception:  # noqa: BLE001
+                        log.warning("could not drop failed tenant database %s", new_db, exc_info=True)
+                    raise HTTPException(500, "دسترسی کاربر برنامه به دیتابیس سیستم جدید تنظیم نشد؛ نقش PostgreSQL و SYSTEMS_ADMIN_DATABASE_URL را بررسی کنید") from exc
+        except HTTPException:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            log.exception("connecting to PostgreSQL for a new system failed")
+            raise HTTPException(500, "اتصال به سرور PostgreSQL برای ساخت سیستم جدید برقرار نشد؛ SYSTEMS_ADMIN_DATABASE_URL و دسترسی شبکه را بررسی کنید") from exc
         finally:
             admin_engine.dispose()
         return base.set(database=new_db).render_as_string(hide_password=False)
@@ -398,16 +445,15 @@ def target_database_url(slug: str) -> str:
 
 
 def _stamp_head(url: str) -> None:
-    try:
-        from alembic import command
-        from alembic.config import Config
-        backend_root = Path(__file__).resolve().parents[2]
-        config = Config(str(backend_root / "alembic.ini"))
-        config.set_main_option("script_location", str(backend_root / "migrations"))
-        config.attributes["database_url"] = url
-        command.stamp(config, "head")
-    except Exception:  # noqa: BLE001 - a new database already has the full schema; stamping only helps later migrations
-        log.warning("could not stamp new system database", exc_info=True)
+    # A new tenant database has the full schema from create_all; without this stamp the next
+    # API start would try to run every historical migration on tables that already exist.
+    from alembic import command
+    from alembic.config import Config
+    backend_root = Path(__file__).resolve().parents[2]
+    config = Config(str(backend_root / "alembic.ini"))
+    config.set_main_option("script_location", str(backend_root / "migrations"))
+    config.attributes["database_url"] = url
+    command.stamp(config, "head")
 
 
 def upgrade_tenant_databases() -> None:
@@ -455,7 +501,35 @@ def cleanup_new_database(url: str) -> None:
     """Best-effort cleanup when provisioning a system fails before it is registered."""
     try:
         parsed = make_url(url)
-        if parsed.get_backend_name() == "sqlite" and parsed.database:
+        backend = parsed.get_backend_name()
+        if backend == "sqlite" and parsed.database:
             Path(parsed.database).unlink(missing_ok=True)
+            return
+        if backend != "postgresql" or not parsed.database:
+            return
+        target_db = parsed.database
+        base = make_url(settings.database_url)
+        if target_db == (base.database or ""):
+            log.warning("refusing to drop the main database %s", target_db)
+            return
+        candidates = []
+        if settings.systems_admin_database_url:
+            candidates.append(make_url(settings.systems_admin_database_url))
+        candidates.append(base)
+        candidates.append(parsed.set(database="postgres"))
+        for candidate in candidates:
+            candidate_engine = create_engine(candidate, isolation_level="AUTOCOMMIT", pool_pre_ping=True)
+            try:
+                with candidate_engine.connect() as connection:
+                    db_ident = _quote_identifier(connection, target_db)
+                    try:
+                        connection.execute(text(f"DROP DATABASE IF EXISTS {db_ident} WITH (FORCE)"))
+                    except Exception:  # noqa: BLE001 - PostgreSQL older than 13 has no WITH (FORCE)
+                        connection.execute(text(f"DROP DATABASE IF EXISTS {db_ident}"))
+                return
+            except Exception:  # noqa: BLE001
+                log.warning("cleanup could not drop database %s through %s", target_db, candidate.host, exc_info=True)
+            finally:
+                candidate_engine.dispose()
     except Exception:  # noqa: BLE001
-        pass
+        log.warning("cleanup of new system database failed", exc_info=True)

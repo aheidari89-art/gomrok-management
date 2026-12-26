@@ -61,7 +61,7 @@ BOOTSTRAP_ADMIN_PASSWORD=<رمز قوی برای مدیر اولیه>
 - `CORS_ORIGINS` فقط باید دامنه‌های واقعی برنامه باشد.
 - مقادیر `POSTGRES_PASSWORD`، `JWT_SECRET_KEY` و `BOOTSTRAP_ADMIN_PASSWORD` نباید شامل `CHANGE_ME` باشند؛ API در production با مقدار نمونه بالا نمی‌آید.
 - رمز اولیه مدیر همان `BOOTSTRAP_ADMIN_PASSWORD` است. پس از اولین ورود آن را از پنل کاربران عوض کنید.
-- اگر از PostgreSQL بیرونی استفاده می‌کنید و کاربر دیتابیس مجوز `CREATEDB` ندارد، `SYSTEMS_ADMIN_DATABASE_URL` را با یک نقش دارای این مجوز تنظیم کنید. در PostgreSQL داخلی compose، کاربر `POSTGRES_USER` سوپریوزر است و تنظیم اضافه لازم نیست.
+- اگر از PostgreSQL بیرونی استفاده می‌کنید و کاربر دیتابیس مجوز `CREATEDB` ندارد، `SYSTEMS_ADMIN_DATABASE_URL` را با یک نقش دارای این مجوز روی همان سرور PostgreSQL تنظیم کنید. اگر این نقش با کاربر برنامه یکی نباشد، مالکیت دیتابیس جدید یا دسترسی ساخت جدول در آن به‌صورت خودکار به کاربر برنامه داده می‌شود. در PostgreSQL داخلی compose، کاربر `POSTGRES_USER` سوپریوزر است و تنظیم اضافه لازم نیست.
 - فایل `.env` را در Git، ایمیل یا پیام‌رسان قرار ندهید.
 
 ### ۲.۳ گواهی TLS و راه‌اندازی اول
