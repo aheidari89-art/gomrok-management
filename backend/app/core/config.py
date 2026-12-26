@@ -50,6 +50,13 @@ class Settings(BaseSettings):
     slow_request_ms: int = 1500
     # Short in-process cache for expensive report calculations; cleared after every commit.
     report_cache_seconds: int = 15
+    # Multi-system mode: registry lives in the main database, each extra system has its own database
+    # (SQLite file or PostgreSQL database) and its own folder for documents/exports under this directory.
+    systems_dir: str = "./var/systems"
+    default_system_slug: str = "default"
+    default_system_name: str = "سامانه اصلی"
+    # Optional admin PostgreSQL URL with CREATEDB permission used when creating a new system database.
+    systems_admin_database_url: str = ""
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 

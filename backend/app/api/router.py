@@ -4,7 +4,6 @@ import hashlib
 import io
 import json
 import logging
-import mimetypes
 import os
 import re
 import secrets
@@ -27,7 +26,7 @@ from openpyxl.chart.series import SeriesLabel
 from openpyxl.chart.shapes import GraphicalProperties
 from openpyxl.drawing.line import LineProperties
 from openpyxl.styles import Font, PatternFill, Alignment
-from sqlalchemy import select, or_, func, and_, delete
+from sqlalchemy import select, or_, func, delete
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
@@ -56,7 +55,9 @@ from app.services.serials import next_case_number
 from app.services.reports_pdf import (build_bank_reconciliation_pdf, build_bank_report_pdf, build_case_breakdown_pdf,
                                       build_case_profit_pdf, build_cases_report_pdf, build_dashboard_pdf,
                                       build_data_health_pdf, build_receivables_aging_pdf)
-from app.services import single_user
+from app.services import single_user, tenancy
+from app.services.tenancy import (DEFAULT_SYSTEM_ID, tenant_context, tenant_upload_dir, tenant_export_dir,
+                                  tenant_inbox_dir)
 from app.services.receivables_aging import BUCKET_COLUMNS, DUE_DAYS, build_receivables_aging
 from app.services.receivables_followup import (FOLLOWUP_STATUS_PATTERN, TARGET_CASE, TARGET_OWNER,
                                                followup_fields)
@@ -295,8 +296,10 @@ def health():
     return {"status": "ok", "service": "gomrok-backend", "version": settings.app_version, "time": utcnow()}
 
 
-def start_session(db: Session, user: User, request: Request, client_ip: str, auto: bool = False) -> dict:
+def start_session(db: Session, user: User, request: Request, client_ip: str, auto: bool = False,
+                  system: dict | None = None) -> dict:
     """Create a refresh-token session and return the token bundle (shared by password and local sign-in)."""
+    system_info = system or getattr(request.state, "system", None) or tenancy.default_system_info()
     refresh = new_refresh_token()
     now = utcnow()
     session = UserSession(
@@ -312,10 +315,10 @@ def start_session(db: Session, user: User, request: Request, client_ip: str, aut
         new_value["auto"] = True
     log_action(db, user.id, "LOGIN", "User", user.id, new_value=new_value)
     db.commit()
-    return {"access_token": create_access_token(user, session.id), "refresh_token": refresh,
+    return {"access_token": create_access_token(user, session.id, system_info["id"]), "refresh_token": refresh,
             "token_type": "bearer", "expires_in": settings.access_token_minutes * 60,
             "refresh_expires_in": settings.refresh_token_days * 86400, "session_id": session.id,
-            "user": user_dict(user)}
+            "user": user_dict(user), "system": tenancy.public_system_info(system_info)}
 
 
 @router.get("/mode")
@@ -362,70 +365,78 @@ def single_user_lock(data: SingleUserLockIn, db: Session = Depends(get_db), user
 
 
 @router.post("/auth/login")
-def login(data: LoginIn, request: Request, db: Session = Depends(get_db)):
+def login(data: LoginIn, request: Request):
     client_ip = resolve_client_ip(request)
+    slug = (data.system or request.headers.get("X-System") or "").strip().lower()
     if settings.single_user_mode:
-        owner = single_user.get_owner(db)
-        if not owner or data.username != owner.username:
+        slug = ""
+    with tenant_context(slug or None, request) as (db, system):
+        if settings.single_user_mode:
+            owner = single_user.get_owner(db)
+            if not owner or data.username != owner.username:
+                raise HTTPException(401, "نام کاربری یا رمز عبور صحیح نیست")
+        throttle_key = hashlib.sha256(f"{data.username}|{client_ip}|{system['id']}".encode("utf-8")).hexdigest()
+        throttle = db.get(LoginThrottle, throttle_key)
+        now = utcnow()
+        if throttle and throttle.locked_until:
+            locked_until = throttle.locked_until if throttle.locked_until.tzinfo else throttle.locked_until.replace(tzinfo=timezone.utc)
+            if locked_until > now:
+                retry = max(1, int((locked_until - now).total_seconds()))
+                raise HTTPException(429, "به علت تلاش ناموفق مکرر، ورود موقتاً محدود شده است", headers={"Retry-After": str(retry)})
+        user = db.scalar(select(User).where(User.username == data.username))
+        if not user or not user.is_active or not verify_password(data.password, user.password_hash):
+            if not throttle:
+                throttle = LoginThrottle(key_hash=throttle_key, failures=0, window_started_at=now, updated_at=now)
+                db.add(throttle)
+            window_start = throttle.window_started_at if throttle.window_started_at.tzinfo else throttle.window_started_at.replace(tzinfo=timezone.utc)
+            if (now - window_start).total_seconds() > 900:
+                throttle.failures = 0
+                throttle.window_started_at = now
+            throttle.failures += 1
+            throttle.updated_at = now
+            if throttle.failures >= 8:
+                throttle.locked_until = now + timedelta(minutes=15)
+            log_action(db, user.id if user else None, "LOGIN_FAILED", "User", user.id if user else throttle_key[:36],
+                       new_value={"username": data.username, "ip": client_ip})
+            db.commit()
+            if throttle.locked_until:
+                raise HTTPException(429, "به علت تلاش ناموفق مکرر، ورود به مدت ۱۵ دقیقه محدود شد", headers={"Retry-After": "900"})
             raise HTTPException(401, "نام کاربری یا رمز عبور صحیح نیست")
-    throttle_key = hashlib.sha256(f"{data.username}|{client_ip}".encode("utf-8")).hexdigest()
-    throttle = db.get(LoginThrottle, throttle_key)
-    now = utcnow()
-    if throttle and throttle.locked_until:
-        locked_until = throttle.locked_until if throttle.locked_until.tzinfo else throttle.locked_until.replace(tzinfo=timezone.utc)
-        if locked_until > now:
-            retry = max(1, int((locked_until - now).total_seconds()))
-            raise HTTPException(429, "به علت تلاش ناموفق مکرر، ورود موقتاً محدود شده است", headers={"Retry-After": str(retry)})
-    user = db.scalar(select(User).where(User.username == data.username))
-    if not user or not user.is_active or not verify_password(data.password, user.password_hash):
-        if not throttle:
-            throttle = LoginThrottle(key_hash=throttle_key, failures=0, window_started_at=now, updated_at=now)
-            db.add(throttle)
-        window_start = throttle.window_started_at if throttle.window_started_at.tzinfo else throttle.window_started_at.replace(tzinfo=timezone.utc)
-        if (now - window_start).total_seconds() > 900:
+        if throttle:
             throttle.failures = 0
+            throttle.locked_until = None
             throttle.window_started_at = now
-        throttle.failures += 1
-        throttle.updated_at = now
-        if throttle.failures >= 8:
-            throttle.locked_until = now + timedelta(minutes=15)
-        log_action(db, user.id if user else None, "LOGIN_FAILED", "User", user.id if user else throttle_key[:36],
-                   new_value={"username": data.username, "ip": client_ip})
-        db.commit()
-        if throttle.locked_until:
-            raise HTTPException(429, "به علت تلاش ناموفق مکرر، ورود به مدت ۱۵ دقیقه محدود شد", headers={"Retry-After": "900"})
-        raise HTTPException(401, "نام کاربری یا رمز عبور صحیح نیست")
-    if throttle:
-        throttle.failures = 0
-        throttle.locked_until = None
-        throttle.window_started_at = now
-        throttle.updated_at = now
-    return start_session(db, user, request, client_ip)
+            throttle.updated_at = now
+        return start_session(db, user, request, client_ip, system=system)
 
 
 @router.post("/auth/refresh")
-def refresh_auth(data: RefreshIn, db: Session = Depends(get_db)):
-    session = db.scalar(select(UserSession).where(UserSession.refresh_token_hash == refresh_token_hash(data.refresh_token)))
-    if not session or session.revoked_at is not None:
-        raise HTTPException(401, "نشست قابل تمدید نیست؛ دوباره وارد شوید")
-    expiry = session.expires_at
-    if expiry.tzinfo is None:
-        expiry = expiry.replace(tzinfo=timezone.utc)
-    if expiry <= datetime.now(timezone.utc):
-        session.revoked_at = utcnow(); db.commit()
-        raise HTTPException(401, "نشست منقضی شده است؛ دوباره وارد شوید")
-    user = db.get(User, session.user_id)
-    if not user or not user.is_active:
-        session.revoked_at = utcnow(); db.commit()
-        raise HTTPException(401, "کاربر غیرفعال است")
-    rotated = new_refresh_token()
-    session.refresh_token_hash = refresh_token_hash(rotated)
-    session.last_used_at = utcnow()
-    db.commit()
-    return {"access_token": create_access_token(user, session.id), "refresh_token": rotated,
-            "token_type": "bearer", "expires_in": settings.access_token_minutes * 60,
-            "refresh_expires_in": settings.refresh_token_days * 86400, "session_id": session.id,
-            "user": user_dict(user)}
+def refresh_auth(data: RefreshIn, request: Request):
+    slug = (data.system or request.headers.get("X-System") or "").strip().lower()
+    if settings.single_user_mode:
+        slug = ""
+    with tenant_context(slug or None, request) as (db, system):
+        session = db.scalar(select(UserSession).where(UserSession.refresh_token_hash == refresh_token_hash(data.refresh_token)))
+        if not session or session.revoked_at is not None:
+            raise HTTPException(401, "نشست قابل تمدید نیست؛ دوباره وارد شوید")
+        expiry = session.expires_at
+        if expiry.tzinfo is None:
+            expiry = expiry.replace(tzinfo=timezone.utc)
+        if expiry <= datetime.now(timezone.utc):
+            session.revoked_at = utcnow(); db.commit()
+            raise HTTPException(401, "نشست منقضی شده است؛ دوباره وارد شوید")
+        user = db.get(User, session.user_id)
+        if not user or not user.is_active:
+            session.revoked_at = utcnow(); db.commit()
+            raise HTTPException(401, "کاربر غیرفعال است")
+        rotated = new_refresh_token()
+        session.refresh_token_hash = refresh_token_hash(rotated)
+        session.last_used_at = utcnow()
+        db.commit()
+        return {"access_token": create_access_token(user, session.id, system["id"]), "refresh_token": rotated,
+                "token_type": "bearer", "expires_in": settings.access_token_minutes * 60,
+                "refresh_expires_in": settings.refresh_token_days * 86400, "session_id": session.id,
+                "user": user_dict(user), "system": tenancy.public_system_info(system)}
 
 
 @router.get("/auth/me")
@@ -657,6 +668,7 @@ def report_client_error(data: ClientErrorIn, request: Request, user: User = Depe
         app_version=data.app_version or request.headers.get("X-App-Version"),
         user_agent=data.user_agent or request.headers.get("user-agent"),
         sync_info=data.sync_info, context=data.context,
+        system_id=getattr(request.state, "system_id", DEFAULT_SYSTEM_ID),
     )
     return {"ref": ref}
 
@@ -668,7 +680,7 @@ def list_users(db: Session = Depends(get_db), user: User = Depends(require_roles
 
 
 @router.post("/users", status_code=201)
-def create_user(data: UserCreate, db: Session = Depends(get_db), user: User = Depends(require_roles(*ADMIN_ROLES))):
+def create_user(data: UserCreate, request: Request, db: Session = Depends(get_db), user: User = Depends(require_roles(*ADMIN_ROLES))):
     single_user.forbid_in_single_user()
     if data.role not in {"ADMIN", "OPERATIONS_MANAGER", "RECORDER", "ACCOUNTING"}:
         raise HTTPException(422, "نقش کاربر نامعتبر است")
@@ -680,11 +692,12 @@ def create_user(data: UserCreate, db: Session = Depends(get_db), user: User = De
     db.add(obj); db.flush()
     log_action(db, user.id, "CREATE", "User", obj.id, new_value=user_dict(obj))
     db.commit(); db.refresh(obj)
+    tenancy.sync_membership(getattr(request.state, "system_id", DEFAULT_SYSTEM_ID), obj, active=obj.is_active)
     return user_dict(obj)
 
 
 @router.patch("/users/{user_id}")
-def update_user(user_id: str, data: UserUpdate, db: Session = Depends(get_db), user: User = Depends(require_roles(*ADMIN_ROLES))):
+def update_user(user_id: str, data: UserUpdate, request: Request, db: Session = Depends(get_db), user: User = Depends(require_roles(*ADMIN_ROLES))):
     single_user.forbid_in_single_user()
     obj = db.get(User, user_id)
     if not obj: raise HTTPException(404, "کاربر یافت نشد")
@@ -709,6 +722,7 @@ def update_user(user_id: str, data: UserUpdate, db: Session = Depends(get_db), u
             session.revoked_at = utcnow()
     log_action(db, user.id, "UPDATE", "User", obj.id, old, {**values, "password_changed": bool(password)})
     db.commit(); db.refresh(obj)
+    tenancy.sync_membership(getattr(request.state, "system_id", DEFAULT_SYSTEM_ID), obj, active=obj.is_active)
     return user_dict(obj)
 
 
@@ -1279,7 +1293,7 @@ async def upload_attachment(case_id: str, file: UploadFile = File(...), expense_
         return JSONResponse(status_code=200, content=attachment_response(duplicate, duplicate=True))
     # Stored names carry the Jalali upload date-time, the same pattern as backup files.
     stored_name = f"{file_stamp()}_{uuid4().hex[:12]}{ext}"
-    folder = Path(settings.upload_dir) / case.case_number
+    folder = tenant_upload_dir(db) / case.case_number
     folder.mkdir(parents=True, exist_ok=True)
     (folder / stored_name).write_bytes(content)
     obj = Attachment(id=str(uuid4()), truck_case_id=case_id, expense_id=expense_id,
@@ -1319,7 +1333,7 @@ def download_attachment(attachment_id: str, db: Session = Depends(get_db), user:
     obj = db.get(Attachment, attachment_id)
     if not obj: raise HTTPException(404, "سند یافت نشد")
     case = get_case(db, obj.truck_case_id); require_case_access(user, case)
-    path = Path(settings.upload_dir) / case.case_number / obj.stored_name
+    path = tenant_upload_dir(db) / case.case_number / obj.stored_name
     if not path.is_file(): raise HTTPException(404, "فایل سند روی سرور موجود نیست")
     return FileResponse(path, media_type=obj.content_type, filename=obj.original_name,
                         headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
@@ -2600,7 +2614,7 @@ def make_workbook(cases: list[TruckCase], batch: ExportBatch, db: Session) -> tu
                         safe_excel_text(owner.name) if owner else None])
             all_expenses.append(e)
         for index, a in enumerate(attachments, start=1):
-            path = Path(settings.upload_dir) / case.case_number / a.stored_name
+            path = tenant_upload_dir(db) / case.case_number / a.stored_name
             original_basename = Path(a.original_name.replace("\\", "/")).name
             unique_filename = f"{file_stamp(a.uploaded_at)}_{a.id[:8]}_{original_basename}"
             export_name = f"Documents/{case.case_number}/" + (f"TruckDocuments/{index:03d}_{unique_filename}" if not a.expense_id else f"{next((f'EXP-{i:04d}' for i, e in enumerate(expenses, 1) if e.id == a.expense_id), 'EXP-0000')}/{unique_filename}")
@@ -2625,9 +2639,9 @@ def make_workbook(cases: list[TruckCase], batch: ExportBatch, db: Session) -> tu
     return output.getvalue(), manifest_files, manifest
 
 
-def deliver_to_accounting_inbox(batch_number: str, archive_path: Path) -> None:
+def deliver_to_accounting_inbox(batch_number: str, archive_path: Path, db: Session | None = None) -> None:
     """Copy a verified export ZIP into the shared accounting inbox. Never fails the export."""
-    inbox_dir = Path(settings.accounting_inbox_dir)
+    inbox_dir = tenant_inbox_dir(db)
     target = inbox_dir / f"{batch_number}.zip"
     temporary = inbox_dir / f".{batch_number}.{uuid4().hex}.tmp"
     try:
@@ -2676,7 +2690,7 @@ def create_export(
                 raise HTTPException(409, "این کلید Idempotency قبلاً برای مجموعه پرونده دیگری استفاده شده است")
             if not existing_batch.archive_path or not Path(existing_batch.archive_path).is_file():
                 raise HTTPException(410, "بسته قبلی ثبت شده ولی فایل آن در مخزن خروجی موجود نیست؛ بازیابی پشتیبان لازم است")
-            deliver_to_accounting_inbox(existing_batch.batch_number, Path(existing_batch.archive_path))
+            deliver_to_accounting_inbox(existing_batch.batch_number, Path(existing_batch.archive_path), db)
             return FileResponse(existing_batch.archive_path, media_type="application/zip", filename=f"{existing_batch.batch_number}.zip",
                                 headers={"X-Export-Batch-Id": existing_batch.id, "X-Export-Batch-Number": existing_batch.batch_number,
                                          "X-Idempotent-Replay": "true", "X-Export-SHA256": existing_batch.archive_sha256 or ""})
@@ -2690,7 +2704,7 @@ def create_export(
         raise HTTPException(409, {"message": "فقط پرونده‌های آماده حسابداری قابل ارسال هستند", "cases": invalid})
     for case in cases:
         for attachment in db.scalars(select(Attachment).where(Attachment.truck_case_id == case.id)).all():
-            stored_path = Path(settings.upload_dir) / case.case_number / attachment.stored_name
+            stored_path = tenant_upload_dir(db) / case.case_number / attachment.stored_name
             if not stored_path.is_file():
                 raise HTTPException(409, f"سند {attachment.original_name} روی سرور موجود نیست؛ بسته صادر نشد")
 
@@ -2718,8 +2732,7 @@ def create_export(
         bad_member = check_zip.testzip()
         if bad_member:
             raise HTTPException(500, f"اعتبارسنجی فایل خروجی ناموفق بود: {bad_member}")
-    export_dir = Path(settings.export_dir)
-    export_dir.mkdir(parents=True, exist_ok=True)
+    export_dir = tenant_export_dir(db)
     archive_path = export_dir / f"{batch_number}.zip"
     temporary_path = export_dir / f".{batch_number}.{uuid4().hex}.tmp"
     try:
@@ -2743,7 +2756,7 @@ def create_export(
         archive_path.unlink(missing_ok=True)
         raise
 
-    deliver_to_accounting_inbox(batch_number, archive_path)
+    deliver_to_accounting_inbox(batch_number, archive_path, db)
     return FileResponse(str(archive_path), media_type="application/zip", filename=f"{batch_number}.zip",
                         headers={"X-Export-Batch-Id": batch.id, "X-Export-Batch-Number": batch_number,
                                  "X-Export-SHA256": batch.archive_sha256 or ""})
@@ -2957,7 +2970,7 @@ def list_deletion_requests(status_filter: str | None = Query(default=None, alias
 def delete_case_completely(db: Session, case: TruckCase) -> list[Path]:
     """Remove a trailer case with its expenses, documents and batch links; returns the files to unlink after commit."""
     attachments = db.scalars(select(Attachment).where(Attachment.truck_case_id == case.id)).all()
-    files = [Path(settings.upload_dir) / case.case_number / a.stored_name for a in attachments]
+    files = [tenant_upload_dir(db) / case.case_number / a.stored_name for a in attachments]
     for a in attachments:
         db.delete(a)
     db.flush()

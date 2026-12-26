@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { v4 as uuid } from 'uuid';
-import { api, getApiBase, hasToken, login, logout, setApiBase, serverReachable, probeServer, setSessionUser, onSessionExpired, fetchMode, localSignIn, getRefreshToken, signInWithRefreshToken, type AppMode } from './services/api';
+import { api, getApiBase, hasToken, login, logout, setApiBase, serverReachable, probeServer, setSessionUser, onSessionExpired, fetchMode, localSignIn, getRefreshToken, signInWithRefreshToken, fetchSystems, getSystemSlug, getActiveSystem, type AppMode, type SystemInfo } from './services/api';
 import { saveOfflineCredential, verifyOfflineLogin, offlineSessionUser } from './services/offlineAuth';
 import { biometricAvailable, biometricEnrolled, disableBiometric, refreshStoredBiometricToken, unlockWithBiometric } from './services/biometric';
 import { formatJalaliDate, jalaliDateTimeToIso, jalaliDateToIsoRange, currentTimeInZone, formatJalaliDateTime, tehranDateKey, timeInZone, stampedFileName, fileStamp as fileStampNow } from './services/date';
@@ -10,7 +10,7 @@ import { parseIranPlate, plateText } from './services/plate';
 import { PlateInput, PlateView } from './Plate';
 import { caseActions, caseNextStep } from './services/caseActions';
 import { type ModuleRules, canSeeModule, loadModuleRules, fetchModuleRules, AccountPage, ModulesPanel, BackupPanel, BackupSettingsPanel, AuditLogPanel, UserModulesEditor } from './AdminExtras';
-import { addQueue, allQueue, countPending, deleteLocal, getAllLocal, putLocal } from './offline/db';
+import { addQueue, allQueue, clearOfflineData, countPending, deleteLocal, getAllLocal, putLocal } from './offline/db';
 import { refreshLocalCache, syncPending, resolveConflict } from './offline/sync';
 import type { Bank, BankLine, BankLineImportPreview, BankReconciliationExpense, BankReconciliationLine, BankReconciliationReport, Category, Driver, Expense, Owner, QueueItem, Receipt, TruckCase, User } from './types';
 import ImportReviewPage from './ImportReviewPage';
@@ -18,6 +18,7 @@ import AccountingInbox from './AccountingInbox';
 import TransferPage from './TransferPage';
 import DiagnosticsPage, { ConnectionDiagnostics, desktopBridge } from './DiagnosticsPage';
 import ErrorMonitorPage from './ErrorMonitorPage';
+import SystemsPage from './SystemsPage';
 import GlobalSearchPage from './GlobalSearchPage';
 import { createDevicePackage, downloadDevicePackage, encryptDevicePackage } from './transfer/device-package';
 import { isNativeAndroid } from './platform/device';
@@ -108,9 +109,16 @@ export default function App() {
   const [modeLoading, setModeLoading] = useState(true);
   const [autoError, setAutoError] = useState('');
   const autoRunning = useRef(false);
+  const [systems, setSystems] = useState<SystemInfo[]>([]);
+  const [activeSystem, setActiveSystem] = useState<SystemInfo | null>(() => getActiveSystem());
   const singleUser = Boolean(mode?.single_user);
   const refreshMode = useCallback(async () => { const m = await fetchMode(); setMode(m); return m; }, []);
   useEffect(() => { refreshMode().finally(() => setModeLoading(false)); }, [refreshMode]);
+  useEffect(() => { fetchSystems().then(setSystems).catch(() => undefined); }, []);
+  const handleServerChange = useCallback(async (url: string) => {
+    setApiBase(url);
+    try { setSystems(await fetchSystems()); } catch { setSystems([]); }
+  }, []);
   useEffect(() => { if (user && hasToken() && serverReachable()) fetchModuleRules().then(setModuleRules).catch(() => undefined); }, [user]);
   const can = (key: string) => canSeeModule(user, moduleRules, key);
 
@@ -260,8 +268,22 @@ export default function App() {
   async function handleLogin(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault(); setLoginError(''); const form = new FormData(e.currentTarget);
     const username = String(form.get('username') || ''); const password = String(form.get('password') || '');
-    try { setApiBase(String(form.get('server_url') || '')); const u = await login(username, password); setUser(u); setNotice('ورود با موفقیت انجام شد.');
-      if (isNativeAndroid()) await saveOfflineCredential(username, password, u);
+    const chosenSystem = systems.length
+      ? String(form.get('system') || systems[0]?.slug || '')
+      : getSystemSlug();
+    try {
+      setApiBase(String(form.get('server_url') || ''));
+      const u = await login(username, password, chosenSystem);
+      const newScope = getActiveSystem()?.slug || 'default';
+      let previousScope = 'default';
+      try {
+        previousScope = localStorage.getItem('gm_offline_scope') || 'default';
+        localStorage.setItem('gm_offline_scope', newScope);
+      } catch { /* storage unavailable */ }
+      if (!singleUser && previousScope !== newScope) { try { await clearOfflineData(); } catch { /* local cache unavailable */ } }
+      setActiveSystem(getActiveSystem());
+      setUser(u); setNotice('ورود با موفقیت انجام شد.');
+      if (isNativeAndroid()) await saveOfflineCredential(username, password, u, getActiveSystem()?.slug || 'default');
       // Fetch fresh data and show it right now with the user who just signed in, before any other effect runs.
       try { await refreshLocalCache(); } catch { /* keep the local copy */ }
       await loadLocal(u);
@@ -269,7 +291,7 @@ export default function App() {
     catch (err: any) {
       // Offline fallback (Android only) when the server could not be reached at all. It still requires the correct password.
       if (isNativeAndroid() && !err?.status) {
-        try { const u = await verifyOfflineLogin(username, password); setSessionUser(u); setUser(u); await loadLocal(); setNotice('ورود آفلاین انجام شد.'); return; }
+        try { const u = await verifyOfflineLogin(username, password, chosenSystem || 'default'); setSessionUser(u); setUser(u); setActiveSystem(getActiveSystem()); await loadLocal(); setNotice('ورود آفلاین انجام شد.'); return; }
         catch (offlineErr: any) { setLoginError(offlineErr.message); return; }
       }
       setLoginError(err.message);
@@ -279,7 +301,7 @@ export default function App() {
     await logout();
     // Logging out ends the session on the server, so the saved fingerprint token is useless from now on.
     await disableBiometric(); setBioReady(false);
-    setUser(null); setNotice('');
+    setUser(null); setActiveSystem(null); setNotice('');
   }
   // Fingerprint sign-in is offered only when this phone has a stored, still enrolled record.
   useEffect(() => {
@@ -593,7 +615,7 @@ export default function App() {
   if (!user) {
     // The single-user edition opens its own database; every other build waits for the server's answer, so the phone must not talk about a local database.
     if (modeLoading || (singleUser && mode?.auto_login && !autoError)) return <div className="login-screen"><div className="login-card"><div className="brand-mark big">گ</div><h1>سامانه جامع مدیریت عملیات گمرکی</h1><p>{singleUser ? 'در حال آماده‌سازی پایگاه داده اختصاصی…' : 'در حال بررسی اتصال به سرور…'}</p></div></div>;
-    return <LoginScreen onSubmit={handleLogin} error={loginError} online={online} mode={mode} autoError={autoError} onRetry={() => setAutoError('')} biometricReady={bioReady} biometricBusy={bioBusy} onBiometric={handleBiometricLogin} />;
+    return <LoginScreen onSubmit={handleLogin} onServerChange={handleServerChange} systems={systems} error={loginError} online={online} mode={mode} autoError={autoError} onRetry={() => setAutoError('')} biometricReady={bioReady} biometricBusy={bioBusy} onBiometric={handleBiometricLogin} />;
   }
 
   return <div className="app-shell">
@@ -612,6 +634,7 @@ export default function App() {
         {!singleUser && can('imports') && <NavButton active={view==='imports'} onClick={()=>setView('imports')} icon="imports" short="دریافت">دریافت و تأیید گوشی</NavButton>}
         {can('sync') && !singleUser && <NavButton active={view==='sync'} onClick={()=>setView('sync')} icon="sync" short="صف">صف همگام‌سازی</NavButton>}
         {can('reports') && <NavButton active={view==='reports'} onClick={()=>setView('reports')} icon="reports" short="گزارش">گزارش‌ها</NavButton>}
+        {user.role === 'ADMIN' && !singleUser && activeSystem?.is_default !== false && <NavButton active={view==='systems'} onClick={()=>setView('systems')} icon="systems" short="سیستم‌ها">سیستم‌ها و سازمان‌ها</NavButton>}
         {user.role === 'ADMIN' && <NavButton active={view==='settings'} onClick={()=>setView('settings')} icon="settings" short="تنظیمات">تنظیمات و هزینه‌ها</NavButton>}
         {user.role === 'ADMIN' && !singleUser && <NavButton active={view==='users'} onClick={()=>setView('users')} icon="users" short="کاربران">کاربران و نشست‌ها</NavButton>}
         <NavButton active={view==='account'} onClick={()=>setView('account')} icon="account" short="حساب من">{singleUser ? 'حساب من و قفل برنامه' : 'حساب من / تغییر رمز'}</NavButton>
@@ -660,7 +683,7 @@ export default function App() {
           </>)}
         </div>
       )}
-      <header className="topbar"><div className="mobile-brand">سامانه مدیریت عملیات گمرکی</div><div className="top-status">{singleUser ? <span className="network on"><i />نسخه تک‌کاربره · پایگاه داده اختصاصی</span> : <span className={`network ${online?'on':'off'}`}><i />{online?'متصل به اینترنت':'حالت آفلاین'}</span>}{!singleUser && <span className="queue-badge">صف همگام‌سازی: {pending}</span>}{!singleUser && <button className="sync-btn" onClick={() => syncNow()} disabled={busy || !online || !hasToken()}>{busy?'در حال همگام‌سازی…':'همگام‌سازی ↻'}</button>}</div></header>
+      <header className="topbar"><div className="mobile-brand">سامانه مدیریت عملیات گمرکی</div><div className="top-status">{!singleUser && activeSystem && <span className="queue-badge">سیستم: {activeSystem.name}</span>}{singleUser ? <span className="network on"><i />نسخه تک‌کاربره · پایگاه داده اختصاصی</span> : <span className={`network ${online?'on':'off'}`}><i />{online?'متصل به اینترنت':'حالت آفلاین'}</span>}{!singleUser && <span className="queue-badge">صف همگام‌سازی: {pending}</span>}{!singleUser && <button className="sync-btn" onClick={() => syncNow()} disabled={busy || !online || !hasToken()}>{busy?'در حال همگام‌سازی…':'همگام‌سازی ↻'}</button>}</div></header>
       {notice && <div className="notice" role="status"><span>{notice}</span><button onClick={()=>setNotice('')}>×</button></div>}
       {view==='dashboard' && <Dashboard cases={cases} totals={totals} pending={pending} onGo={setView} canCreate={can('new-case')} singleUser={singleUser} />}
       {view==='search' && <GlobalSearchPage onOpenCase={openCaseFromSearch} onOpenBanks={()=>setView('banks')} />}
@@ -678,14 +701,18 @@ export default function App() {
       {view==='users' && user.role === 'ADMIN' && <AdminUsersPage moduleRules={moduleRules} onModulesSaved={setModuleRules} />}
       {view==='diagnostics' && user.role === 'ADMIN' && <DiagnosticsPage />}
       {view==='errors' && user.role === 'ADMIN' && <ErrorMonitorPage />}
+      {view==='systems' && user.role === 'ADMIN' && !singleUser && activeSystem?.is_default !== false && <SystemsPage />}
       {view==='account' && <AccountPage user={user} mode={mode} onModeChange={setMode} />}
       <footer className="footer-note">واحد پول: ریال <span>•</span> تاریخ‌ها در نمایش به تقویم فارسی تبدیل می‌شوند <span>•</span> {singleUser ? 'همه اطلاعات در پایگاه داده اختصاصی همین رایانه ذخیره می‌شود؛ از بخش تنظیمات پشتیبان بگیرید.' : 'اطلاعات آفلاین تا زمان تأیید سرور فقط روی همین دستگاه در دسترس است.'}</footer>
     </main>
   </div>;
 }
 
-function LoginScreen({ onSubmit, error, online, mode, autoError, onRetry, biometricReady, biometricBusy, onBiometric }: { onSubmit: (e: React.FormEvent<HTMLFormElement>)=>void; error: string; online: boolean; mode: AppMode | null; autoError: string; onRetry: () => void; biometricReady?: boolean; biometricBusy?: boolean; onBiometric?: () => void }) {
+function LoginScreen({ onSubmit, onServerChange, systems, error, online, mode, autoError, onRetry, biometricReady, biometricBusy, onBiometric }: { onSubmit: (e: React.FormEvent<HTMLFormElement>)=>void; onServerChange?: (url: string) => void; systems: SystemInfo[]; error: string; online: boolean; mode: AppMode | null; autoError: string; onRetry: () => void; biometricReady?: boolean; biometricBusy?: boolean; onBiometric?: () => void }) {
   const single = Boolean(mode?.single_user);
+  const savedSlug = getSystemSlug();
+  const defaultSlug = systems.some((item) => item.slug === savedSlug)
+    ? savedSlug : (systems.find((item) => item.is_default)?.slug || systems[0]?.slug || '');
   if (single && mode?.auto_login) {
     // Automatic sign-in failed (for example the built-in service stopped): show why, with the diagnostics.
     return <div className="login-screen"><div className="login-card"><div className="brand-mark big">گ</div><h1>سامانه جامع مدیریت عملیات گمرکی</h1><p>ورود خودکار انجام نشد.</p><div className="error">{autoError}</div><details><summary>عیب‌یابی اتصال</summary><ConnectionDiagnostics /></details><button className="primary full" type="button" onClick={onRetry}>تلاش دوباره</button></div></div>;
@@ -693,10 +720,19 @@ function LoginScreen({ onSubmit, error, online, mode, autoError, onRetry, biomet
   return <div className="login-screen"><form className="login-card" onSubmit={onSubmit}><div className="brand-mark big">گ</div><h1>سامانه جامع مدیریت عملیات گمرکی</h1>
     <p>{single ? 'برنامه قفل است؛ رمز عبور مالک را وارد کنید.' : 'برای ورود، نام کاربری و رمز عبور خود را وارد کنید.'}</p>
     {!online && !desktopBridge() && <div className="warning">{isNativeAndroid() ? 'سرور در دسترس نیست. اگر قبلاً با این گوشی وارد شده‌اید، با همان نام کاربری و رمز می‌توانید آفلاین وارد شوید.' : 'اتصال اینترنت برقرار نیست. برای ورود اولیه یا تمدید نشست، اتصال به سرور لازم است.'}</div>}
+    {!single && systems.length > 1 && (
+      <label>سیستم / سازمان
+        <select key={systems.map((item) => item.slug).join(',')} name="system" defaultValue={defaultSlug}>
+          {systems.map((item) => (
+            <option key={item.id || item.slug} value={item.slug}>{item.name}{item.is_default ? ' (اصلی)' : ''}</option>
+          ))}
+        </select>
+      </label>
+    )}
     <label>نام کاربری<input name="username" autoComplete="username" required readOnly={single} defaultValue={single ? (mode?.owner_username || '') : ''} /></label>
     <label>رمز عبور<input name="password" type="password" autoComplete="current-password" required autoFocus={single} /></label>
     <details><summary>عیب‌یابی اتصال</summary><ConnectionDiagnostics /></details>
-    {!single && <label>نشانی سرور<input name="server_url" dir="ltr" placeholder="192.168.1.10:8000" defaultValue={getApiBase()} /><small>اگر نشانی رایانهٔ سرور عوض شده است، اینجا وارد کنید.</small></label>}
+    {!single && <label>نشانی سرور<input name="server_url" dir="ltr" placeholder="192.168.1.10:8000" defaultValue={getApiBase()} onBlur={(event) => onServerChange?.(event.currentTarget.value)} /><small>اگر نشانی رایانهٔ سرور عوض شده است، اینجا وارد کنید.</small></label>}
     {error && <div className="error">{error}</div>}
     <button className="primary full" disabled={!online && !desktopBridge() && !isNativeAndroid()}>ورود به سامانه</button>
     {biometricReady && <button type="button" className="secondary full" onClick={onBiometric} disabled={biometricBusy}>{biometricBusy ? 'در انتظار اثر انگشت…' : 'ورود با اثر انگشت'}</button>}
@@ -717,6 +753,7 @@ const NAV_ICON: Record<string, React.ReactNode> = {
   settings: <><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9L17 7M7 17l-2.1 2.1"/></>,
   users: <><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c0-3.5 3-6 6.5-6s6.5 2.5 6.5 6"/><path d="M17 4.7a3.5 3.5 0 0 1 0 6.6"/><path d="M18.5 14.6c2 .8 3 2.8 3 5.4"/></>,
   account: <><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9"/><path d="M16 4h4v4"/></>,
+  systems: <><path d="M4 21V5l8-3 8 3v16"/><path d="M9 9h1M14 9h1M9 13h1M14 13h1M10 21v-4h4v4"/></>,
   diagnostics: <><path d="M2 12h4l2-5 3 10 2-5h9"/></>,
   errors: <><path d="M12 3l9 17H3z"/><path d="M12 9v5M12 17h.01"/></>,
   search: <><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></>,

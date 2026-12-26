@@ -140,7 +140,7 @@ async function runSync(ownerUserId: string, onProgress?: (done: number, total: n
 
 export async function refreshLocalCache() {
   const identity = getSyncIdentity();
-  const cursorKey = `gm_sync_cursor_${identity.userId || 'anon'}_${identity.apiBase}`;
+  const cursorKey = `gm_sync_cursor_${identity.userId || 'anon'}_${identity.apiBase}${identity.systemSlug ? `_${identity.systemSlug}` : ''}`;
   let cursor = '';
   try { cursor = localStorage.getItem(cursorKey) || ''; } catch { /* storage unavailable */ }
   const data = await api<any>(`/sync/bootstrap${cursor ? `?since=${encodeURIComponent(cursor)}` : ''}`);

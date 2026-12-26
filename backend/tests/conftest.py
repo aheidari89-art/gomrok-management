@@ -10,6 +10,7 @@ os.environ['DATABASE_URL'] = f'sqlite:///{TEST_DB.as_posix()}'
 os.environ['ENVIRONMENT'] = 'test'
 os.environ['UPLOAD_DIR'] = str(TEST_ROOT / 'gomrok_test_uploads')
 os.environ['EXPORT_DIR'] = str(TEST_ROOT / 'gomrok_test_exports')
+os.environ['SYSTEMS_DIR'] = str(TEST_ROOT / 'gomrok_test_systems')
 os.environ['SERVICE_LOG_FILE'] = str(TEST_ROOT / 'gomrok_test_backend.log')
 os.environ['AI_SETTINGS_FILE'] = str(TEST_ROOT / 'gomrok_test_ai_settings.json')
 os.environ['JWT_SECRET_KEY'] = 'TEST_ONLY_SECRET_KEY_WITH_MORE_THAN_32_CHARACTERS'

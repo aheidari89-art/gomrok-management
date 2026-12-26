@@ -62,6 +62,13 @@ export async function setMeta(key: string, value: any) { const db = await localD
 export async function getMeta(key: string) { const db = await localDB(); return db.get('meta', key); }
 export async function countPending(ownerUserId?: string) { return (await allQueue()).filter(x => (!ownerUserId || x.owner_user_id === ownerUserId || !x.owner_user_id)).length; }
 
+export async function clearOfflineData() {
+  const db = await localDB();
+  const stores = ['cases', 'drivers', 'owners', 'categories', 'expenses', 'attachments', 'queue', 'meta', 'imports'] as const;
+  const tx = db.transaction(stores, 'readwrite');
+  await Promise.all(stores.map((name) => tx.objectStore(name).clear()));
+  await tx.done;
+}
 export async function putImport(value: any) { const db = await localDB(); await db.put('imports', value); }
 export async function getAllImports() { const db = await localDB(); return db.getAll('imports'); }
 export async function deleteImport(id: string) { const db = await localDB(); await db.delete('imports', id); }

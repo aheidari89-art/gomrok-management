@@ -6,6 +6,7 @@ from app.services.global_search import SCOPE_KEYS, SearchValidationError, normal
 class LoginIn(BaseModel):
     username: str = Field(min_length=1, max_length=80)
     password: str = Field(min_length=1, max_length=200)
+    system: str | None = Field(default=None, max_length=40)
 
     @field_validator("username")
     @classmethod
@@ -15,6 +16,50 @@ class LoginIn(BaseModel):
 
 class RefreshIn(BaseModel):
     refresh_token: str = Field(min_length=40, max_length=200)
+    system: str | None = Field(default=None, max_length=40)
+
+
+class SystemCreateIn(BaseModel):
+    name: str = Field(min_length=2, max_length=160)
+    slug: str | None = Field(default=None, max_length=40)
+    admin_user_id: str | None = Field(default=None, max_length=36)
+    admin_username: str | None = Field(default=None, max_length=80)
+    admin_password: str | None = Field(default=None, max_length=200)
+    admin_full_name: str | None = Field(default=None, max_length=160)
+
+    @field_validator("name", "slug", "admin_username", "admin_full_name")
+    @classmethod
+    def clean_system_text(cls, value):
+        if value is None:
+            return None
+        value = value.strip()
+        return value or None
+
+
+class SystemUpdateIn(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=160)
+    is_active: bool | None = None
+
+    @field_validator("name")
+    @classmethod
+    def clean_system_name(cls, value):
+        return value.strip() if value is not None else None
+
+
+class SystemMemberIn(BaseModel):
+    user_id: str | None = Field(default=None, max_length=36)
+    role: str | None = Field(default=None, max_length=30)
+    username: str | None = Field(default=None, max_length=80)
+    password: str | None = Field(default=None, max_length=200)
+    full_name: str | None = Field(default=None, max_length=160)
+
+    @field_validator("user_id", "role", "username", "full_name")
+    @classmethod
+    def clean_member_text(cls, value):
+        if value is None:
+            return None
+        value = value.strip()
+        return value or None
 
 
 class UserCreate(BaseModel):

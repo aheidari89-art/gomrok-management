@@ -14,6 +14,32 @@ const DEFAULT_API_BASE = (
     : (import.meta.env.VITE_API_BASE_URL || (isNativeAndroid() ? ANDROID_DEFAULT_API_BASE : 'http://localhost:8000/api'))
 ).replace(/\/$/, '');
 const API_BASE_KEY = 'gm_api_base';
+const SYSTEM_SLUG_KEY = 'gm_system_slug';
+const ACTIVE_SYSTEM_KEY = 'gm_active_system';
+export type SystemInfo = { id: string; slug: string; name: string; is_default?: boolean };
+export function getSystemSlug() {
+  try { return (localStorage.getItem(SYSTEM_SLUG_KEY) || '').trim().toLowerCase(); } catch { return ''; }
+}
+export function setSystemSlug(value?: string | null) {
+  const slug = (value || '').trim().toLowerCase();
+  try { if (slug) localStorage.setItem(SYSTEM_SLUG_KEY, slug); else localStorage.removeItem(SYSTEM_SLUG_KEY); } catch { /* storage unavailable */ }
+}
+export function getActiveSystem(): SystemInfo | null {
+  try {
+    const raw = localStorage.getItem(ACTIVE_SYSTEM_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch { return null; }
+}
+function rememberActiveSystem(system: any) {
+  if (!system?.slug) return;
+  try {
+    localStorage.setItem(ACTIVE_SYSTEM_KEY, JSON.stringify({
+      id: system.id || '', slug: String(system.slug), name: system.name || String(system.slug),
+      is_default: Boolean(system.is_default),
+    }));
+  } catch { /* storage unavailable */ }
+}
+function syncSystemSlug() { return DESKTOP_SINGLE ? '' : getSystemSlug(); }
 /** Server address can be changed on the login screen, so the APK need not be rebuilt when the server is ready. */
 function normalizeApiBase(value: string): string {
   let v = value.trim().replace(/\/+$/, '');
@@ -28,7 +54,7 @@ export function setApiBase(value: string) {
   const v = normalizeApiBase(value);
   if (!v) return;
   API_BASE = v; localStorage.setItem(API_BASE_KEY, v);
-  setSyncIdentity(currentUser?.id || '', API_BASE);
+  setSyncIdentity(currentUser?.id || '', API_BASE, syncSystemSlug());
 }
 // SECURITY: login state lives in memory only. Nothing about the session is written to disk, so every time the
 // app is opened (or the window is reloaded) the user must enter the username and password again.
@@ -46,7 +72,7 @@ export function setTokens(access: string, refresh: string) { token = access; ref
 export function setToken(value: string) { token = value; }
 /** The signed-in profile for this app run (memory only). */
 export function getSessionUser<T = any>(): T | null { return currentUser; }
-export function setSessionUser(user: any) { currentUser = user; setSyncIdentity(user?.id || '', API_BASE); }
+export function setSessionUser(user: any) { currentUser = user; setSyncIdentity(user?.id || '', API_BASE, syncSystemSlug()); }
 /** Called when the server rejects the session for good (refresh failed): the app returns to the login screen. */
 export function onSessionExpired(fn: (() => void) | null) { sessionExpiredHandler = fn; }
 export function hasToken() { return Boolean(token); }
@@ -54,14 +80,17 @@ export function getRefreshToken() { return refreshToken; }
 /** Signs in with a stored refresh token (fingerprint login). Returns null when the server rejects the token;
  *  throws when the server cannot be reached, so the caller can fall back to an offline session. */
 export async function signInWithRefreshToken(refresh: string) {
+  const systemSlug = syncSystemSlug();
   const response = await fetch(`${API_BASE}/auth/refresh`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Device-ID': deviceId() },
-    body: JSON.stringify({ refresh_token: refresh })
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Device-ID': deviceId(),
+      ...(systemSlug ? { 'X-System': systemSlug } : {}) },
+    body: JSON.stringify({ refresh_token: refresh, ...(systemSlug ? { system: systemSlug } : {}) })
   });
   if (!response.ok) return null;
   const data = await response.json();
   setTokens(data.access_token, data.refresh_token);
-  if (data.user) { currentUser = data.user; setSyncIdentity(data.user.id || '', API_BASE); }
+  if (data.system) rememberActiveSystem(data.system);
+  if (data.user) { currentUser = data.user; setSyncIdentity(data.user.id || '', API_BASE, data.system?.slug || systemSlug); }
   return data.user || null;
 }
 /** Result of the last real probe. navigator.onLine is unreliable in the Android WebView: it stays true
@@ -88,13 +117,16 @@ async function refreshAccessToken(): Promise<boolean> {
   if (refreshInFlight) return refreshInFlight;
   refreshInFlight = (async () => {
     try {
+      const systemSlug = syncSystemSlug();
       const response = await fetch(`${API_BASE}/auth/refresh`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Device-ID': deviceId() },
-        body: JSON.stringify({ refresh_token: refreshToken })
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Device-ID': deviceId(),
+          ...(systemSlug ? { 'X-System': systemSlug } : {}) },
+        body: JSON.stringify({ refresh_token: refreshToken, ...(systemSlug ? { system: systemSlug } : {}) })
       });
       if (!response.ok) { setTokens('', ''); currentUser = null; sessionExpiredHandler?.(); return false; }
       const data = await response.json(); setTokens(data.access_token, data.refresh_token);
-      if (data.user) { currentUser = data.user; setSyncIdentity(data.user.id || '', API_BASE); }
+      if (data.system) rememberActiveSystem(data.system);
+      if (data.user) { currentUser = data.user; setSyncIdentity(data.user.id || '', API_BASE, data.system?.slug || systemSlug); }
       return true;
     } catch { return false; }
   })();
@@ -105,6 +137,8 @@ async function request<T = any>(path: string, options: RequestInit = {}, allowRe
   const headers = new Headers(options.headers || {});
   headers.set('X-Device-ID', deviceId());
   headers.set('X-App-Version', APP_VERSION);
+  const systemSlug = syncSystemSlug();
+  if (systemSlug) headers.set('X-System', systemSlug);
   if (token) headers.set('Authorization', `Bearer ${token}`);
   if (options.body && !(options.body instanceof FormData) && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
   const response = await fetch(`${API_BASE}${path}`, { ...options, headers });
@@ -128,16 +162,32 @@ function deadline(ms: number) {
   const timer = setTimeout(() => controller.abort(), ms);
   return { signal: controller.signal, cancel: () => clearTimeout(timer) };
 }
-export async function login(username: string, password: string) {
+export async function login(username: string, password: string, systemSlug?: string) {
   // Without the deadline a phone with the server off stayed on "preparing" until the network gave up minutes later.
+  if (systemSlug !== undefined) setSystemSlug(systemSlug);
+  const slug = syncSystemSlug();
   const limit = deadline(10000);
   try {
-    const result = await api<any>('/auth/login', { method: 'POST', body: JSON.stringify({ username, password }), signal: limit.signal });
+    const result = await api<any>('/auth/login', {
+      method: 'POST', body: JSON.stringify({ username, password, ...(slug ? { system: slug } : {}) }), signal: limit.signal,
+    });
     setTokens(result.access_token, result.refresh_token);
     currentUser = result.user;
-    setSyncIdentity(result.user?.id || '', API_BASE);
+    if (result.system) rememberActiveSystem(result.system);
+    setSyncIdentity(result.user?.id || '', API_BASE, result.system?.slug || slug);
     return result.user;
   } finally { limit.cancel(); }
+}
+/** Active systems shown on the login screen; every system has its own database. */
+export async function fetchSystems(): Promise<SystemInfo[]> {
+  const limit = deadline(6000);
+  try {
+    const response = await fetch(`${API_BASE}/auth/systems`, {
+      headers: { 'X-Device-ID': deviceId(), 'X-App-Version': APP_VERSION }, signal: limit.signal, cache: 'no-store',
+    });
+    return response.ok ? await response.json() : [];
+  } catch { return []; }
+  finally { limit.cancel(); }
 }
 export type AppMode = { edition: 'single' | 'multi'; single_user: boolean; auto_login: boolean; lock_enabled: boolean;
   owner_username: string | null; owner_name: string | null; app_version: string };
@@ -157,11 +207,13 @@ export async function localSignIn() {
   const result = await api<any>('/auth/local-session', { method: 'POST', headers: secret ? { 'X-Local-Token': secret } : {} });
   setTokens(result.access_token, result.refresh_token);
   currentUser = result.user;
-  setSyncIdentity(result.user?.id || '', API_BASE);
+  if (result.system) rememberActiveSystem(result.system);
+  setSyncIdentity(result.user?.id || '', API_BASE, result.system?.slug || '');
   return result.user;
 }
 export async function logout() {
   try { if (token) await api('/auth/logout', { method: 'POST' }); } finally {
-    setTokens('', ''); currentUser = null; setSyncIdentity('', API_BASE);
+    setTokens('', ''); currentUser = null; setSyncIdentity('', API_BASE, '');
+    try { localStorage.removeItem(ACTIVE_SYSTEM_KEY); } catch { /* storage unavailable */ }
   }
 }

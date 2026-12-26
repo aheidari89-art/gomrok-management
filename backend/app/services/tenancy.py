@@ -1,0 +1,411 @@
+"""Multi-system tenancy: one control registry in the main database and one independent database per system.
+
+The main/default system keeps using ``settings.database_url`` and the existing upload/export folders, so a
+single-system deployment behaves exactly as before. Each extra system gets its own database (SQLite file or
+PostgreSQL database), its own folder under ``settings.systems_dir``, and its own users/sessions/data. The
+registry tables (systems, system_memberships) live in the main database; every tenant database also has the
+full application schema because it is a separate, self-contained installation.
+"""
+from __future__ import annotations
+
+import logging
+import re
+import threading
+from contextlib import contextmanager
+from pathlib import Path
+from uuid import uuid4
+
+import jwt
+from fastapi import HTTPException, Request
+from sqlalchemy import create_engine, func, select, text
+from sqlalchemy.engine import Engine, make_url
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.core.config import settings
+from app.db.base import Base
+from app.db.session import SessionLocal, make_engine, make_session_factory
+from app.models import AppSystem, SystemMembership, User, utcnow
+
+DEFAULT_SYSTEM_ID = "00000000-0000-0000-0000-000000000001"
+SYSTEM_ROLES = {"ADMIN", "OPERATIONS_MANAGER", "RECORDER", "ACCOUNTING"}
+_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
+_engine_lock = threading.Lock()
+_tenant_factories: dict[str, sessionmaker] = {}
+_tenant_engines: dict[str, Engine] = {}
+
+log = logging.getLogger("gomrok")
+
+
+def default_system_info() -> dict:
+    return {
+        "id": DEFAULT_SYSTEM_ID,
+        "slug": (settings.default_system_slug or "default").strip().lower() or "default",
+        "name": settings.default_system_name or "سامانه اصلی",
+        "is_default": True,
+        "is_active": True,
+        "database_url": settings.database_url,
+    }
+
+
+def system_info_from_row(row: AppSystem) -> dict:
+    return {
+        "id": row.id, "slug": row.slug, "name": row.name, "is_default": bool(row.is_default),
+        "is_active": bool(row.is_active), "database_url": row.database_url,
+    }
+
+
+def public_system_info(system: dict) -> dict:
+    return {"id": system["id"], "slug": system["slug"], "name": system["name"],
+            "is_default": bool(system.get("is_default"))}
+
+
+def set_request_system(request: Request | None, db: Session, system: dict) -> None:
+    if request is not None:
+        request.state.system_id = system["id"]
+        request.state.system_slug = system["slug"]
+        request.state.system_name = system["name"]
+        request.state.system = system
+        request.state.is_default_system = bool(system.get("is_default"))
+    db.info["system_id"] = system["id"]
+    db.info["system_slug"] = system["slug"]
+    db.info["system_name"] = system["name"]
+    db.info["is_default_system"] = bool(system.get("is_default"))
+
+
+def ensure_default_system() -> None:
+    """Create the registry row for the main database once. Never touches tenant databases."""
+    with SessionLocal() as db:
+        row = db.get(AppSystem, DEFAULT_SYSTEM_ID)
+        if row is None:
+            slug = default_system_info()["slug"]
+            row = db.scalar(select(AppSystem).where(func.lower(AppSystem.slug) == slug))
+            if row is None:
+                row = AppSystem(id=DEFAULT_SYSTEM_ID, slug=slug, name=settings.default_system_name,
+                                database_url=settings.database_url, is_active=True, is_default=True)
+                db.add(row)
+            else:
+                row.is_default = True
+                row.is_active = True
+                row.database_url = settings.database_url
+            db.commit()
+            row = db.get(AppSystem, DEFAULT_SYSTEM_ID) or db.scalar(
+                select(AppSystem).where(func.lower(AppSystem.slug) == slug))
+        elif row.is_default and row.database_url != settings.database_url:
+            row.database_url = settings.database_url
+            db.commit()
+
+
+def seed_default_memberships() -> None:
+    """Make sure every user of the main database appears in the default system membership list."""
+    with SessionLocal() as db:
+        row = db.get(AppSystem, DEFAULT_SYSTEM_ID)
+        if row is None:
+            return
+        users = db.scalars(select(User)).all()
+        existing = {m.user_id: m for m in db.scalars(
+            select(SystemMembership).where(SystemMembership.system_id == DEFAULT_SYSTEM_ID)).all()}
+        for user in users:
+            item = existing.get(user.id)
+            if item is None:
+                item = SystemMembership(id=str(uuid4()), system_id=DEFAULT_SYSTEM_ID, user_id=user.id,
+                                        username=user.username, full_name=user.full_name, role=user.role,
+                                        is_active=bool(user.is_active))
+                db.add(item)
+            else:
+                item.username = user.username
+                item.full_name = user.full_name
+                item.role = user.role
+                item.is_active = bool(user.is_active)
+                item.updated_at = utcnow()
+        db.commit()
+
+
+def sync_membership(system_id: str | None, user: User, *, active: bool = True) -> None:
+    """Keep the registry membership row aligned with the user row of a system (best effort)."""
+    if not system_id:
+        return
+    try:
+        with SessionLocal() as db:
+            item = db.scalar(select(SystemMembership).where(
+                SystemMembership.system_id == system_id, SystemMembership.user_id == user.id))
+            duplicate = db.scalar(select(SystemMembership).where(
+                SystemMembership.system_id == system_id, SystemMembership.username == user.username,
+                SystemMembership.user_id != user.id))
+            if duplicate is not None:
+                return
+            if item is None:
+                item = SystemMembership(id=str(uuid4()), system_id=system_id, user_id=user.id,
+                                        username=user.username, full_name=user.full_name, role=user.role,
+                                        is_active=bool(active and user.is_active))
+                db.add(item)
+            else:
+                item.username = user.username
+                item.full_name = user.full_name
+                item.role = user.role
+                item.is_active = bool(active and user.is_active)
+                item.updated_at = utcnow()
+            db.commit()
+    except Exception:  # noqa: BLE001 - keep user management working even if the registry write fails
+        log.warning("could not sync system membership for user %s", user.id, exc_info=True)
+
+
+def _active_system_by_id(system_id: str) -> dict:
+    if system_id == DEFAULT_SYSTEM_ID:
+        return default_system_info()
+    with SessionLocal() as db:
+        row = db.get(AppSystem, system_id)
+        if row is None:
+            raise HTTPException(401, "سیستم معتبر نیست؛ دوباره وارد شوید")
+        if not row.is_active:
+            raise HTTPException(403, "این سیستم غیرفعال شده است")
+        return system_info_from_row(row)
+
+
+def _active_system_by_slug(slug: str) -> dict:
+    with SessionLocal() as db:
+        row = db.scalar(select(AppSystem).where(func.lower(AppSystem.slug) == slug.strip().lower()))
+        if row is None:
+            raise HTTPException(404, "سیستم انتخاب‌شده یافت نشد")
+        if not row.is_active:
+            raise HTTPException(403, "این سیستم غیرفعال است")
+        return system_info_from_row(row)
+
+
+def get_system_by_slug(slug: str | None) -> dict:
+    default_slug = default_system_info()["slug"]
+    value = (slug or "").strip().lower() or default_slug
+    if value == default_slug:
+        with SessionLocal() as db:
+            row = db.get(AppSystem, DEFAULT_SYSTEM_ID)
+            if row is not None and row.is_active:
+                return system_info_from_row(row)
+        return default_system_info()
+    return _active_system_by_slug(value)
+
+
+def session_factory_for_system_id(system_id: str) -> sessionmaker:
+    if system_id == DEFAULT_SYSTEM_ID:
+        return SessionLocal
+    with _engine_lock:
+        cached = _tenant_factories.get(system_id)
+        if cached is not None:
+            return cached
+    system = _active_system_by_id(system_id)
+    url = system["database_url"]
+    with _engine_lock:
+        cached = _tenant_factories.get(system_id)
+        if cached is not None:
+            return cached
+        tenant_engine = make_engine(url)
+        factory = make_session_factory(tenant_engine)
+        _tenant_engines[system_id] = tenant_engine
+        _tenant_factories[system_id] = factory
+        return factory
+
+
+def evict_system_cache(system_id: str) -> None:
+    with _engine_lock:
+        engine = _tenant_engines.pop(system_id, None)
+        _tenant_factories.pop(system_id, None)
+    if engine is not None:
+        engine.dispose()
+
+
+def _token_claims(request: Request) -> tuple[bool, str | None]:
+    """Return (has_bearer_header, system_id_claim_or_None). Invalid tokens are treated as no valid system."""
+    authorization = request.headers.get("authorization") or ""
+    if not authorization.lower().startswith("bearer "):
+        return False, None
+    token = authorization.split(" ", 1)[1].strip()
+    if not token:
+        return True, None
+    try:
+        payload = jwt.decode(token, settings.jwt_secret_key, algorithms=[settings.jwt_algorithm],
+                             options={"verify_exp": False})
+        if payload.get("typ") != "access":
+            return True, None
+        return True, payload.get("sys")
+    except Exception:  # noqa: BLE001 - an invalid token is rejected later by get_current_user
+        return True, None
+
+
+def get_db_for_request(request: Request):
+    """FastAPI dependency: pick the session factory for the token's system (or X-System for login)."""
+    default = default_system_info()
+    has_bearer, token_system_id = _token_claims(request)
+    if has_bearer:
+        system = _active_system_by_id(token_system_id) if token_system_id else default
+    else:
+        slug = (request.headers.get("X-System") or "").strip().lower()
+        if slug and slug != default["slug"]:
+            system = _active_system_by_slug(slug)
+        else:
+            system = default
+    factory = session_factory_for_system_id(system["id"])
+    db = factory()
+    set_request_system(request, db, system)
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+def system_id_for_request(request: Request) -> str:
+    """Best-effort system id for error monitoring. Never raises."""
+    value = getattr(request.state, "system_id", None)
+    if value:
+        return value
+    try:
+        has_bearer, token_system_id = _token_claims(request)
+        if has_bearer and token_system_id:
+            return token_system_id
+        if not has_bearer:
+            slug = (request.headers.get("X-System") or "").strip().lower()
+            if slug and slug != default_system_info()["slug"]:
+                with SessionLocal() as db:
+                    row = db.scalar(select(AppSystem).where(func.lower(AppSystem.slug) == slug))
+                    if row is not None:
+                        return row.id
+    except Exception:  # noqa: BLE001 - monitoring helper must never break a response
+        pass
+    return DEFAULT_SYSTEM_ID
+
+
+@contextmanager
+def tenant_context(slug: str | None, request: Request | None = None):
+    """Open a session on the database of ``slug`` for login/refresh (before a token exists)."""
+    if settings.single_user_mode:
+        slug = default_system_info()["slug"]
+    system = get_system_by_slug(slug)
+    factory = session_factory_for_system_id(system["id"])
+    db = factory()
+    set_request_system(request, db, system)
+    try:
+        yield db, system
+    finally:
+        db.close()
+
+
+def tenant_storage_dir(db: Session | None, kind: str) -> Path:
+    """Per-system folder for documents, exports or the accounting inbox."""
+    if db is None or db.info.get("is_default_system", True):
+        base = {"documents": settings.upload_dir, "exports": settings.export_dir,
+                "accounting_inbox": settings.accounting_inbox_dir}.get(kind, settings.export_dir)
+        path = Path(base)
+    else:
+        slug = db.info.get("system_slug") or db.info.get("system_id") or "system"
+        path = Path(settings.systems_dir) / slug / kind
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def tenant_upload_dir(db: Session | None) -> Path:
+    return tenant_storage_dir(db, "documents")
+
+
+def tenant_export_dir(db: Session | None) -> Path:
+    return tenant_storage_dir(db, "exports")
+
+
+def tenant_inbox_dir(db: Session | None) -> Path:
+    return tenant_storage_dir(db, "accounting_inbox")
+
+
+def ensure_system_storage(slug: str) -> None:
+    for kind in ("documents", "exports", "accounting_inbox"):
+        (Path(settings.systems_dir) / slug / kind).mkdir(parents=True, exist_ok=True)
+
+
+def validate_system_slug(raw: str | None, name: str) -> str:
+    value = (raw or "").strip().lower()
+    if not value:
+        latin = re.sub(r"[^a-z0-9]+", "-", (name or "system").lower()).strip("-")
+        value = latin[:30] if latin else f"system-{uuid4().hex[:6]}"
+    if not _SLUG_RE.fullmatch(value):
+        raise HTTPException(422, "شناسه سیستم باید ۱ تا ۴۰ نویسه انگلیسی کوچک، عدد، خط تیره یا زیرخط باشد")
+    return value
+
+
+def system_exists_by_slug(db: Session, slug: str, exclude_id: str | None = None) -> bool:
+    stmt = select(AppSystem.id).where(func.lower(AppSystem.slug) == slug.lower())
+    if exclude_id:
+        stmt = stmt.where(AppSystem.id != exclude_id)
+    return db.scalar(stmt) is not None
+
+
+def target_database_url(slug: str) -> str:
+    """Create the empty database/file for a new system and return its SQLAlchemy URL."""
+    base = make_url(settings.database_url)
+    backend = base.get_backend_name()
+    if backend == "sqlite":
+        database = base.database or ""
+        if not database or database == ":memory:":
+            raise HTTPException(409, "در حالت پایگاه داده حافظه‌ای امکان ساخت سیستم جدید وجود ندارد")
+        folder = Path(settings.systems_dir).expanduser().resolve()
+        folder.mkdir(parents=True, exist_ok=True)
+        new_path = folder / f"{slug}.sqlite3"
+        if new_path.exists():
+            raise HTTPException(409, "فایل پایگاه داده این سیستم از قبل وجود دارد")
+        return f"sqlite:///{new_path.as_posix()}"
+    if backend == "postgresql":
+        base_db = base.database or "gomrok"
+        suffix = f"_{slug}"
+        new_db = f"{base_db[:max(1, 63 - len(suffix))]}{suffix}"
+        admin_source = settings.systems_admin_database_url or settings.database_url
+        admin_engine = create_engine(admin_source, isolation_level="AUTOCOMMIT", pool_pre_ping=True)
+        try:
+            with admin_engine.connect() as connection:
+                exists = connection.execute(text("SELECT 1 FROM pg_database WHERE datname = :name"),
+                                            {"name": new_db}).scalar()
+                if exists:
+                    raise HTTPException(409, "پایگاه داده این سیستم از قبل روی سرور وجود دارد")
+                try:
+                    connection.execute(text(f'CREATE DATABASE "{new_db}"'))
+                except Exception as exc:  # noqa: BLE001
+                    raise HTTPException(500, "ساخت پایگاه داده سیستم جدید ممکن نشد؛ دسترسی ساخت دیتابیس را بررسی کنید") from exc
+        finally:
+            admin_engine.dispose()
+        return base.set(database=new_db).render_as_string(hide_password=False)
+    raise HTTPException(409, "این نوع پایگاه داده برای چند سیستم پشتیبانی نمی‌شود")
+
+
+def _stamp_head(url: str) -> None:
+    try:
+        from alembic import command
+        from alembic.config import Config
+        backend_root = Path(__file__).resolve().parents[2]
+        config = Config(str(backend_root / "alembic.ini"))
+        config.set_main_option("script_location", str(backend_root / "migrations"))
+        config.attributes["database_url"] = url
+        command.stamp(config, "head")
+    except Exception:  # noqa: BLE001 - a new database already has the full schema; stamping only helps later migrations
+        log.warning("could not stamp new system database", exc_info=True)
+
+
+def initialize_tenant_database(url: str, admin: dict) -> None:
+    """Create every table in a fresh system database and add its first ADMIN account."""
+    from app.db.schema_guards import apply_development_guards
+    tenant_engine = make_engine(url)
+    try:
+        Base.metadata.create_all(bind=tenant_engine)
+        apply_development_guards(tenant_engine)
+        factory = make_session_factory(tenant_engine)
+        with factory() as db:
+            user = User(id=admin["id"], username=admin["username"], password_hash=admin["password_hash"],
+                        full_name=admin["full_name"], mobile=admin.get("mobile"), role="ADMIN", is_active=True,
+                        user_code="U-0001", allowed_modules=admin.get("allowed_modules"))
+            db.add(user)
+            db.commit()
+    finally:
+        tenant_engine.dispose()
+    _stamp_head(url)
+
+
+def cleanup_new_database(url: str) -> None:
+    """Best-effort cleanup when provisioning a system fails before it is registered."""
+    try:
+        parsed = make_url(url)
+        if parsed.get_backend_name() == "sqlite" and parsed.database:
+            Path(parsed.database).unlink(missing_ok=True)
+    except Exception:  # noqa: BLE001
+        pass

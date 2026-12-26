@@ -36,6 +36,7 @@ services:
       BOOTSTRAP_ADMIN_NAME: ${BOOTSTRAP_ADMIN_NAME:-مدیر سامانه}
       UPLOAD_DIR: /app/var/documents
       EXPORT_DIR: /app/var/exports
+      SYSTEMS_DIR: /app/var/systems
       MAX_UPLOAD_BYTES: 15728640
       SERVICE_LOG_FILE: /app/var/logs/backend.log
       SERVICE_LOG_TO_FILE: "true"
@@ -47,6 +48,7 @@ services:
     volumes:
       - documents:/app/var/documents
       - exports:/app/var/exports
+      - systems:/app/var/systems
       - api_logs:/app/var/logs
       - api_config:/app/var/config
     # uvicorn trusts proxy headers only from the same internal network as TRUSTED_PROXIES.
@@ -108,6 +110,7 @@ volumes:
   postgres_data:
   documents:
   exports:
+  systems:
   api_logs:
   api_config:
 

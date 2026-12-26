@@ -362,6 +362,37 @@ class ErrorGroup(Base):
     last_system_info: Mapped[str | None] = mapped_column(String(300), nullable=True)
 
 
+class AppSystem(Base):
+    """One independent system/organization. Registry rows live in the main database."""
+    __tablename__ = "systems"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    slug: Mapped[str] = mapped_column(String(40), unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(160))
+    # SQLAlchemy URL of this system's own database; for the default system it equals DATABASE_URL.
+    database_url: Mapped[str] = mapped_column(Text)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    is_default: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class SystemMembership(Base):
+    """Which users belong to a system and with which role (snapshot of the tenant user account)."""
+    __tablename__ = "system_memberships"
+    __table_args__ = (UniqueConstraint("system_id", "user_id", name="uq_system_memberships_user"),
+                      UniqueConstraint("system_id", "username", name="uq_system_memberships_username"),
+                      Index("ix_system_memberships_system", "system_id"))
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    system_id: Mapped[str] = mapped_column(ForeignKey("systems.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[str] = mapped_column(String(36), index=True)
+    username: Mapped[str] = mapped_column(String(80))
+    full_name: Mapped[str] = mapped_column(String(160))
+    role: Mapped[str] = mapped_column(String(30), default="RECORDER")
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
 class ErrorEvent(Base):
     """One occurrence of an error with its tracking code, user, device, version and request context."""
     __tablename__ = "error_events"

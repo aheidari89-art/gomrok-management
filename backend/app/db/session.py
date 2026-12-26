@@ -1,3 +1,4 @@
+from fastapi import Request
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 from app.core.config import settings
@@ -20,18 +21,24 @@ def install_sqlite_pragmas(target_engine) -> None:
             cursor.close()
 
 
-_is_sqlite = settings.database_url.startswith("sqlite")
-connect_args = {"check_same_thread": False} if _is_sqlite else {}
-engine = create_engine(settings.database_url, pool_pre_ping=True, connect_args=connect_args)
-if _is_sqlite:
-    install_sqlite_pragmas(engine)
+def make_engine(database_url: str):
+    is_sqlite = database_url.startswith("sqlite")
+    connect_args = {"check_same_thread": False} if is_sqlite else {}
+    target = create_engine(database_url, pool_pre_ping=True, connect_args=connect_args)
+    if is_sqlite:
+        install_sqlite_pragmas(target)
+    return target
 
-SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
+
+def make_session_factory(target_engine):
+    return sessionmaker(bind=target_engine, autoflush=False, autocommit=False, expire_on_commit=False)
 
 
-def get_db():
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
+engine = make_engine(settings.database_url)
+SessionLocal = make_session_factory(engine)
+
+
+def get_db(request: Request):
+    """Yield a session for the system selected by the access token (or X-System header before login)."""
+    from app.services.tenancy import get_db_for_request
+    yield from get_db_for_request(request)

@@ -18,6 +18,7 @@ from app.core.security import require_roles
 from app.db.session import get_db
 from app.models import User
 from app.services.errors import get_error_group
+from app.services.tenancy import tenant_export_dir, tenant_upload_dir
 
 router = APIRouter(prefix="/admin")
 admin_only = require_roles("ADMIN")
@@ -52,8 +53,10 @@ def diagnostics(db: Session = Depends(get_db), user: User = Depends(admin_only))
         checks.append({"key": "database", "ok": True, "detail": "اتصال دیتابیس برقرار است"})
     except Exception as exc:  # noqa: BLE001 - reported to the admin
         checks.append({"key": "database", "ok": False, "detail": f"دیتابیس در دسترس نیست: {type(exc).__name__}"})
-    checks.append({"key": "uploads", "ok": _writable(settings.upload_dir), "detail": f"پوشه اسناد: {Path(settings.upload_dir).resolve()}"})
-    checks.append({"key": "exports", "ok": _writable(settings.export_dir), "detail": f"پوشه خروجی: {Path(settings.export_dir).resolve()}"})
+    upload_dir = tenant_upload_dir(db)
+    export_dir = tenant_export_dir(db)
+    checks.append({"key": "uploads", "ok": _writable(upload_dir), "detail": f"پوشه اسناد: {upload_dir.resolve()}"})
+    checks.append({"key": "exports", "ok": _writable(export_dir), "detail": f"پوشه خروجی: {export_dir.resolve()}"})
     log = Path(settings.service_log_file)
     checks.append({"key": "log", "ok": log.exists(), "detail": f"فایل گزارش: {log.resolve()}"})
     checks.append({"key": "ai", "ok": bool(_ai_token()), "detail": "کلید سرویس هوش مصنوعی تنظیم شده" if _ai_token() else "کلید سرویس هوش مصنوعی تنظیم نشده"})

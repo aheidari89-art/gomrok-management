@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.db.session import get_db
 from app.models import User, UserSession
+from app.services.tenancy import DEFAULT_SYSTEM_ID
 
 _hasher = PasswordHasher(time_cost=3, memory_cost=65536, parallelism=2)
 bearer = HTTPBearer(auto_error=False)
@@ -44,11 +45,12 @@ def refresh_token_hash(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
-def create_access_token(user: User, session_id: str) -> str:
+def create_access_token(user: User, session_id: str, system_id: str | None = None) -> str:
     now = datetime.now(timezone.utc)
     payload = {
         "sub": user.id,
         "sid": session_id,
+        "sys": system_id or DEFAULT_SYSTEM_ID,
         "iat": now,
         "exp": now + timedelta(minutes=settings.access_token_minutes),
         "typ": "access",
@@ -67,6 +69,9 @@ def get_current_user(
         payload = jwt.decode(credentials.credentials, settings.jwt_secret_key, algorithms=[settings.jwt_algorithm])
         if payload.get("typ") != "access" or not payload.get("sub") or not payload.get("sid"):
             raise ValueError("invalid token")
+        expected_system = getattr(request.state, "system_id", DEFAULT_SYSTEM_ID)
+        if payload.get("sys") != expected_system:
+            raise ValueError("wrong system")
     except Exception:
         raise HTTPException(status_code=401, detail="نشست نامعتبر یا منقضی شده است", headers={"WWW-Authenticate": "Bearer"})
 
@@ -87,6 +92,7 @@ def get_current_user(
     request.state.auth_user_id = user.id
     request.state.auth_username = user.username
     request.state.auth_role = user.role
+    request.state.auth_system_id = payload.get("sys")
     return user
 
 

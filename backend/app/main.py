@@ -32,6 +32,8 @@ import traceback
 from fastapi import Request
 from app.services.backup import start_auto_backup_loop
 from app.services.errors import record_error
+from app.api.systems import router as systems_router
+from app.services.tenancy import (ensure_default_system, seed_default_memberships, system_id_for_request)
 import re
 
 
@@ -89,6 +91,7 @@ async def lifespan(app: FastAPI):
         # migrations too, so desktop and Docker give the same guarantees.
         from app.db.schema_guards import apply_development_guards
         apply_development_guards(engine)
+    ensure_default_system()
     with SessionLocal() as db:
         bootstrap_username = settings.bootstrap_admin_username.strip().lower()
         if not bootstrap_username or len(bootstrap_username) > 80:
@@ -111,6 +114,7 @@ async def lifespan(app: FastAPI):
                 if hasattr(admin, field):
                     setattr(admin, field, None)
             db.commit()
+    seed_default_memberships()
     stop_backups = start_auto_backup_loop(SessionLocal) if settings.environment.lower() != "test" else None
     yield
     if stop_backups:
@@ -161,7 +165,7 @@ app.add_middleware(RateLimitMiddleware)
 app.add_middleware(GZipMiddleware, minimum_size=1000)
 app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origin_list,
                    allow_credentials=True, allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
-                   allow_headers=["Authorization", "Content-Type", "If-Match", "X-Device-ID", "X-App-Version", "Idempotency-Key", "X-Local-Token"],
+                   allow_headers=["Authorization", "Content-Type", "If-Match", "X-Device-ID", "X-App-Version", "X-System", "Idempotency-Key", "X-Local-Token"],
                    expose_headers=["Content-Disposition", "Retry-After", "X-Export-Batch-Id", "X-Export-Batch-Number",
                                    "X-Export-SHA256", "X-Idempotent-Replay", "X-Response-Time-Ms"])
 
@@ -198,6 +202,7 @@ async def slow_request_monitor(request, call_next):
                 app_version=(request.headers.get("X-App-Version") or settings.app_version)[:40],
                 user_agent=(request.headers.get("user-agent") or "")[:300] or None,
                 context={"query": str(request.url.query)[:500]},
+                system_id=system_id_for_request(request),
             )
         except Exception:  # noqa: BLE001 - monitoring must never break a response
             pass
@@ -219,11 +224,13 @@ async def security_headers(request, call_next):
 async def unexpected_error(request: Request, exc: Exception):
     """Any unexpected failure is logged with a short reference and returned as a clear Persian message."""
     logging.getLogger("gomrok").exception("unhandled error on %s", request.url.path)
-    ref = record_error("server", f"{type(exc).__name__}: {exc}", traceback.format_exc(), request.url.path)
+    ref = record_error("server", f"{type(exc).__name__}: {exc}", traceback.format_exc(), request.url.path,
+                       system_id=system_id_for_request(request))
     return JSONResponse(status_code=500, content={
         "detail": f"خطای داخلی سامانه رخ داد. کد پیگیری: {ref}. این کد را به مدیر سیستم اعلام کنید.", "error_ref": ref})
 
 app.include_router(router, prefix="/api")
+app.include_router(systems_router, prefix="/api")
 app.include_router(diagnostics_router, prefix="/api")
 
 @app.get("/")

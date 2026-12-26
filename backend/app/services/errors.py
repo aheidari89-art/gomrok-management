@@ -110,7 +110,7 @@ def record_error(source: str, message: str, detail: str = "", path: str = "", us
                  user_id: str | None = None, system_info: str | None = None, device_id: str | None = None,
                  app_version: str | None = None, method: str | None = None, status_code: int | None = None,
                  duration_ms: int | None = None, user_agent: str | None = None, sync_info: Any = None,
-                 context: Any = None) -> str:
+                 context: Any = None, system_id: str | None = None) -> str:
     """Record one error occurrence and return its short tracking code."""
     ref = uuid4().hex[:8].upper()
     source = (source or "app").strip().lower()[:20]
@@ -130,7 +130,12 @@ def record_error(source: str, message: str, detail: str = "", path: str = "", us
     }
     for _attempt in range(2):
         try:
-            with SessionLocal() as db:
+            if system_id:
+                from app.services.tenancy import session_factory_for_system_id
+                session_factory = session_factory_for_system_id(system_id)
+            else:
+                session_factory = SessionLocal
+            with session_factory() as db:
                 now = utcnow()
                 group = db.scalar(select(ErrorGroup).where(ErrorGroup.fingerprint == fingerprint))
                 if group is None:

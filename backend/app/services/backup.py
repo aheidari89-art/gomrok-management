@@ -57,7 +57,8 @@ def build_backup(db, include_documents: bool = True, password: str | None = None
             counts[table.name] = len(rows)
             zf.writestr(f"data/{table.name}.json", json.dumps(jsonable_encoder(rows), ensure_ascii=False, indent=1))
         files = 0
-        upload_root = Path(settings.upload_dir)
+        from app.services.tenancy import tenant_upload_dir
+        upload_root = Path(tenant_upload_dir(db))
         if include_documents and upload_root.is_dir():
             for path in upload_root.rglob("*"):
                 if path.is_file():
