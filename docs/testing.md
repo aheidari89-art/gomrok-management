@@ -23,7 +23,12 @@
   - تعداد پرونده‌ها قبل و بعد: **۸ → ۸**.
   - همه جدول‌ها و ستون‌های مدل‌های ORM موجود بودند؛ جدول‌های جدید `receivable_followups`، `bank_reconciliations` و `saved_search_filters` ساخته شدند.
   - `/api/health` و ورود `admin/admin` روی کپی: ۲۰۰؛ گزارش‌های `case-breakdown`، `receivables-aging`، `data-health`، `bank-accounts` و `search`: همه ۲۰۰.
-- **PostgreSQL:** به‌دلیل در دسترس نبودن Docker daemon در این ماشین محلی اجرا نشد. کار CI مایگریشن PostgreSQL همچنان باقی است و نتیجه این اجرا جایگزین آزمون PostgreSQL نمی‌شود.
+- **PostgreSQL 16.2 واقعی:** روی سرور موقت PostgreSQL 16.2 (باینری pgserver 0.1.4، بدون Docker، روی `127.0.0.1:55432` و پوشه temp) اجرا شد:
+  - **ارتقای کامل از صفر:** `alembic upgrade head` از `0001_initial` تا `0018_saved_search_filters (head)` موفق شد؛ اجرای دوباره `upgrade head` هم بدون خطا بود.
+  - **آزمون واقعی 0012 تا 0018:** دیتابیس به `0011_batch_item_bank_account` برگشت و سپس 0012 تا 0018 اجرا شد. اجرای اول در 0013 با خطای PostgreSQL `type "datetime" does not exist` شکست خورد، چون `schema_guards.py` برای ستون‌های `export_batches` نوع `DATETIME` تولید می‌کرد. اصلاح شد: در PostgreSQL نوع `DATETIME` به `TIMESTAMP WITH TIME ZONE` تبدیل می‌شود و ستون `truck_cases.sent_to_pc` با `BOOLEAN NOT NULL DEFAULT FALSE` ساخته می‌شود. اجرای دوم همه 0012 تا 0018 موفق شد و نسخه نهایی `0018_saved_search_filters (head)` بود. یک ردیف موجود در `truck_cases` هم در 0014 مقدار `false` گرفت.
+  - **بررسی ساختار و رفتار:** ستون‌های `bank_lines.truck_case_id`، ستون‌های انتقال/تأیید `export_batches` (با نوع `timestamp with time zone`)، `truck_cases.sent_to_pc` و جدول‌های `receivable_followups`، `bank_reconciliations` و `saved_search_filters` ساخته شدند. قیدها و ایندکس‌ها درست بودند: `uq_bank_reconciliations_expense`، ایندکس `ix_bank_reconciliations_line` (به‌جای یکتایی قبلی خط)، `ix_saved_search_filters_user_id`، کلید یکتای `(user_id, name)` و `ON DELETE CASCADE` برای فیلترهای کاربر. در تست SQL، دو مغایرت برای یک خط بانکی پذیرفته شد، مغایرت تکراری برای یک هزینه رد شد، نام تکراری فیلتر برای یک کاربر رد شد و حذف کاربر فیلتر او را حذف کرد.
+  - **SQLite:** چرخه `0011 → 0018` روی فایل موقت SQLite هم پس از اصلاح پاس شد؛ نوع‌ها در SQLite دست‌نخورده (`DATETIME`) ماندند.
+  - **محدودیت:** این آزمون فقط مایگریشن و قیدهای PostgreSQL 16.2 را پوشش می‌دهد؛ اجرای کامل API روی PostgreSQL، PostgreSQL 18 (CI)، Docker Compose و آزمون بار اجرا نشد.
 
 ## ۴. بازبینی امنیتی سریع
 
@@ -36,7 +41,7 @@
 ## ۵. پشتیبان
 
 - `sh scripts/test_backup_integrity.sh` پاس شد: رمزگذاری AES/PBKDF2، رمزگشایی، بررسی HMAC و تشخیص دست‌کاری بایت فایل ساختگی.
-- تمرین بازیابی واقعی PostgreSQL (`restore_backup.sh` با `pg_dump`/`psql`) اجرا نشد چون Docker/PostgreSQL در دسترس نبود.
+- تمرین بازیابی واقعی PostgreSQL (`restore_backup.sh` با `pg_dump`/`psql`) در این دور اجرا نشد.
 
 ## ۶. بسته ویندوز و آزمون نسخه بسته‌بندی‌شده
 
@@ -89,7 +94,7 @@
 
 ## ۸. آزمون‌هایی که در این دور انجام نشدند
 
-- PostgreSQL واقعی، Docker Compose، Nginx با TLS و آزمون بار/هم‌زمانی چند worker.
+- اجرای کامل API روی PostgreSQL واقعی، PostgreSQL 18 (CI)، Docker Compose، Nginx با TLS و آزمون بار/هم‌زمانی چند worker.
 - تمرین بازیابی مخرب روی PostgreSQL واقعی.
 - نصب و اجرای واقعی نصب‌کننده ویندوز روی سیستم کاربر و رابط Electron.
 - APK اندروید، دستگاه فیزیکی و PWA.

@@ -98,6 +98,13 @@ BATCH_COLUMNS = {"recipient_id": "VARCHAR(36)", "tags": "TEXT", "acknowledged_by
                  "pc_acknowledged_at": "DATETIME", "pc_acknowledged_by": "VARCHAR(36)"}
 
 
+def _ddl_type(connection, ddl: str) -> str:
+    """Translate SQLite-style raw DDL types to the connected database dialect."""
+    if connection.dialect.name == "postgresql" and ddl.upper() == "DATETIME":
+        return "TIMESTAMP WITH TIME ZONE"
+    return ddl
+
+
 def ensure_batch_columns(connection) -> None:
     """Add the 0.5.0 accounting-inbox columns to an existing export_batches table."""
     insp = inspect(connection)
@@ -106,11 +113,11 @@ def ensure_batch_columns(connection) -> None:
     present = {c["name"] for c in insp.get_columns("export_batches")}
     for name, ddl in BATCH_COLUMNS.items():
         if name not in present:
-            connection.execute(text(f"ALTER TABLE export_batches ADD COLUMN {name} {ddl}"))
+            connection.execute(text(f"ALTER TABLE export_batches ADD COLUMN {name} {_ddl_type(connection, ddl)}"))
     connection.execute(text("CREATE INDEX IF NOT EXISTS ix_export_batches_recipient_id ON export_batches (recipient_id)"))
 
 
-CASE_COLUMNS = {"cargo_type": "VARCHAR(80)", "sent_to_pc": "BOOLEAN DEFAULT FALSE"}
+CASE_COLUMNS = {"cargo_type": "VARCHAR(80)", "sent_to_pc": "BOOLEAN NOT NULL DEFAULT FALSE"}
 EXPENSE_COLUMNS = {"amount_usd": "NUMERIC(18, 2)", "exchange_rate": "NUMERIC(18, 2)", "bank_account": "VARCHAR(80)"}
 BATCH_ITEM_COLUMNS = {"bank_account": "VARCHAR(120)"}
 BANK_LINE_COLUMNS = {"truck_case_id": "VARCHAR(36)"}
@@ -123,7 +130,7 @@ def _ensure_columns(connection, table: str, columns: dict[str, str]) -> None:
     present = {c["name"] for c in insp.get_columns(table)}
     for name, ddl in columns.items():
         if name not in present:
-            connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
+            connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {_ddl_type(connection, ddl)}"))
 
 
 def ensure_case_columns(connection) -> None:
