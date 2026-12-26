@@ -30,8 +30,10 @@ if errorlevel 1 exit /b 1
 echo [STAGE] PyInstaller API packaging
 if exist backend\build rmdir /s /q backend\build
 if exist backend\dist rmdir /s /q backend\dist
-python -m PyInstaller --noconfirm --clean --onedir --distpath backend\dist --workpath backend\build --specpath backend --name gomrok-backend --paths backend --hidden-import app.main --collect-submodules app --collect-all fastapi --collect-all starlette --collect-all uvicorn --collect-all pydantic --collect-all pydantic_core --collect-all pydantic_settings --collect-all sqlalchemy --collect-all argon2 --collect-all jwt --collect-all openpyxl --collect-all multipart --collect-all email_validator --collect-all psycopg --collect-all tzdata --collect-all reportlab --collect-all bidi --collect-all arabic_reshaper --collect-all PIL --add-data "backend\app\assets;app\assets" backend\desktop_entry.py
+cd /d "%~dp0..\backend"
+python -m PyInstaller --noconfirm --clean --distpath dist --workpath build gomrok-backend.spec
 if errorlevel 1 exit /b 1
+cd /d "%~dp0.."
 
 echo [STAGE] Verify bundled API
 node scripts\verify_windows_backend.cjs backend\dist\gomrok-backend

@@ -1,5 +1,6 @@
 from datetime import datetime
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from app.services.global_search import SCOPE_KEYS, SearchValidationError, normalize_jalali_filter_date
 
 
 class LoginIn(BaseModel):
@@ -272,6 +273,48 @@ class BankLineUpdate(BaseModel):
         return value
 
 
+class BankLineImportRow(BaseModel):
+    occurred_at: datetime
+    description: str | None = None
+    reference: str | None = Field(default=None, max_length=80)
+    title: str | None = Field(default=None, max_length=160)
+    reason: str | None = None
+    debit_rial: int = Field(default=0, ge=0)
+    credit_rial: int = Field(default=0, ge=0)
+
+    @field_validator("occurred_at")
+    @classmethod
+    def timezone_required(cls, value):
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("occurred_at باید شامل timezone باشد")
+        return value
+
+
+class BankLineImportCommit(BaseModel):
+    bank_account: str = Field(min_length=1, max_length=120)
+    file_name: str | None = Field(default=None, max_length=255)
+    rows: list[BankLineImportRow] = Field(min_length=1, max_length=5000)
+
+
+class BankReconcileManualIn(BaseModel):
+    bank_line_id: str = Field(min_length=1, max_length=36)
+    expense_id: str | None = Field(default=None, min_length=1, max_length=36)
+    expense_ids: list[str] = Field(default_factory=list, max_length=100)
+
+    @field_validator("expense_ids")
+    @classmethod
+    def clean_expense_ids(cls, value):
+        return list(dict.fromkeys(item.strip() for item in value if item and item.strip()))
+
+    @model_validator(mode="after")
+    def require_expenses(self):
+        if not self.expense_ids and self.expense_id:
+            self.expense_ids = [self.expense_id]
+        if not self.expense_ids:
+            raise ValueError("حداقل یک هزینه برای تطبیق انتخاب کنید")
+        return self
+
+
 class ReceiptIn(BaseModel):
     client_uuid: str = Field(min_length=1, max_length=36)
     truck_case_id: str = Field(min_length=1, max_length=36)
@@ -333,6 +376,15 @@ class ExportIn(BaseModel):
     notes: str | None = Field(default=None, max_length=1000)
 
 
+class TransferSendIn(BaseModel):
+    batch_ids: list[str] = Field(min_length=1)
+    resend: bool = False
+
+
+class TransferAckIn(BaseModel):
+    batch_ids: list[str] = Field(min_length=1)
+
+
 class DeletionRequestIn(BaseModel):
     reason: str = Field(min_length=3, max_length=1000)
     batch_id: str | None = None
@@ -345,6 +397,109 @@ class DeletionDecisionIn(BaseModel):
 
 class ORMModel(BaseModel):
     model_config = ConfigDict(from_attributes=True)
+
+
+class ReceivableFollowUpIn(BaseModel):
+    status: str = Field(..., max_length=20)
+    promise_date_jalali: str | None = Field(default=None, max_length=10)
+    reminder: str | None = Field(default=None, max_length=500)
+
+    @field_validator("status")
+    @classmethod
+    def valid_status(cls, value):
+        from app.services.receivables_followup import FOLLOWUP_LABELS
+        value = value.strip().upper()
+        if value not in FOLLOWUP_LABELS:
+            raise ValueError("وضعیت پیگیری معتبر نیست")
+        return value
+
+    @field_validator("promise_date_jalali")
+    @classmethod
+    def valid_promise_date(cls, value):
+        if value is None:
+            return None
+        digits = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+        text = value.translate(digits).strip().replace("-", "/")
+        if not text:
+            return None
+        parts = text.split("/")
+        if len(parts) != 3 or not all(p.isdigit() for p in parts):
+            raise ValueError("تاریخ قول پرداخت باید به شکل ۱۴۰۵/۱۰/۰۵ باشد")
+        jy, jm, jd = (int(p) for p in parts)
+        if not (1300 <= jy <= 1500 and 1 <= jm <= 12 and 1 <= jd <= 31):
+            raise ValueError("تاریخ قول پرداخت معتبر نیست")
+        return f"{jy:04d}/{jm:02d}/{jd:02d}"
+
+    @field_validator("reminder")
+    @classmethod
+    def clean_reminder(cls, value):
+        if value is None:
+            return None
+        value = value.strip()
+        return value or None
+
+
+class SearchFiltersIn(BaseModel):
+    q: str = Field(default="", max_length=200)
+    scope: str = Field(default="all", max_length=30)
+    case_number: str = Field(default="", max_length=80)
+    plate: str = Field(default="", max_length=60)
+    owner: str = Field(default="", max_length=160)
+    account: str = Field(default="", max_length=120)
+    date_from: str | None = Field(default=None, max_length=20)
+    date_to: str | None = Field(default=None, max_length=20)
+    amount_min: int | None = Field(default=None, ge=0)
+    amount_max: int | None = Field(default=None, ge=0)
+
+    @field_validator("q", "case_number", "plate", "owner", "account")
+    @classmethod
+    def clean_text(cls, value):
+        return (value or "").strip()
+
+    @field_validator("scope")
+    @classmethod
+    def valid_scope(cls, value):
+        value = (value or "all").strip().lower()
+        if value not in SCOPE_KEYS:
+            raise ValueError("بخش جست‌وجو معتبر نیست")
+        return value
+
+    @field_validator("date_from")
+    @classmethod
+    def valid_date_from(cls, value):
+        try:
+            return normalize_jalali_filter_date(value, "از تاریخ")
+        except SearchValidationError as exc:
+            raise ValueError(str(exc)) from exc
+
+    @field_validator("date_to")
+    @classmethod
+    def valid_date_to(cls, value):
+        try:
+            return normalize_jalali_filter_date(value, "تا تاریخ")
+        except SearchValidationError as exc:
+            raise ValueError(str(exc)) from exc
+
+    @model_validator(mode="after")
+    def valid_range(self):
+        if self.date_from and self.date_to and self.date_from > self.date_to:
+            raise ValueError("از تاریخ نباید بعد از تا تاریخ باشد")
+        if self.amount_min is not None and self.amount_max is not None and self.amount_min > self.amount_max:
+            raise ValueError("کمینه مبلغ نباید بیشتر از بیشینه باشد")
+        return self
+
+
+class SavedSearchFilterIn(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    filters: SearchFiltersIn = Field(default_factory=SearchFiltersIn)
+
+    @field_validator("name")
+    @classmethod
+    def clean_name(cls, value):
+        value = (value or "").strip()
+        if not value:
+            raise ValueError("نام فیلتر را وارد کنید")
+        return value
 
 
 class SingleUserLockIn(BaseModel):

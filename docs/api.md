@@ -1,6 +1,6 @@
-# راهنمای API نسخه 0.6.20
+# راهنمای API نسخه 0.6.21
 
-OpenAPI هنگام اجرا در `/openapi.json` و Swagger در `/docs` در دسترس است. تمام endpointهای برنامه زیر پیشوند `/api` هستند.
+در محیط توسعه OpenAPI در `/openapi.json` و Swagger در `/docs` در دسترس است. در محیط production این دو مسیر بسته‌اند. تمام endpointهای برنامه زیر پیشوند `/api` هستند.
 
 ## احراز هویت و نشست
 
@@ -125,7 +125,7 @@ ZIP دارای `Accounting.xlsx` با نه برگه، پوشه `Documents` و `m
 
 `GET /api/audit-logs/retention` و `PUT /api/audit-logs/retention` فقط برای مدیر سیستم است. مدت نگهداری پیش‌فرض ۷۳۰ روز و بازهٔ مجاز ۳۰ تا ۳۶۵۰ روز است. `GET /api/audit-logs/export` با `format=csv|json` خروجی بازه‌دار می‌دهد و خودش با رویداد `EXPORT_AUDIT` ثبت می‌شود. سیاست کامل در `docs/audit.md` است.
 
-## فهرست کامل مسیرها (تولیدشده از کد، نسخه 0.6.20)
+## فهرست کامل مسیرها (تولیدشده از کد، نسخه 0.6.21)
 
 | متد | مسیر |
 |---|---|

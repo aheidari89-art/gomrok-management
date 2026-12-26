@@ -9,12 +9,15 @@ import arabic_reshaper
 from bidi.algorithm import get_display
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_RIGHT
-from reportlab.lib.pagesizes import A4
+from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import mm
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from reportlab.platypus.flowables import Flowable
+
+from app.services.dashboard import CARD_SPECS
 
 STATUS_LABELS = {
     "OPEN": "باز",
@@ -71,12 +74,186 @@ def _styles() -> dict[str, ParagraphStyle]:
     }
 
 
-def _para(text, style: ParagraphStyle) -> Paragraph:
-    return Paragraph(fa(text), style)
+def _wrap_rtl_lines(text: str, font_name: str, font_size: float, max_width: float) -> list[str]:
+    """Split logical text into lines by measured shaped width, keeping Persian word order."""
+    words = text.split()
+    if not words:
+        return [""]
+
+    def width(value: str) -> float:
+        return pdfmetrics.stringWidth(fa(value), font_name, font_size)
+
+    lines: list[str] = []
+    current = ""
+    for word in words:
+        if current:
+            candidate = f"{current} {word}"
+            if width(candidate) <= max_width:
+                current = candidate
+                continue
+            lines.append(current)
+            current = ""
+        if width(word) <= max_width:
+            current = word
+            continue
+        chunk = ""
+        for character in word:
+            candidate = chunk + character
+            if chunk and width(candidate) > max_width:
+                lines.append(chunk)
+                chunk = character
+            else:
+                chunk = candidate
+        current = chunk
+    if current:
+        lines.append(current)
+    return lines
+
+
+class _RtlText(Flowable):
+    """Paragraph-like flowable that wraps Persian text before shaping each line for ReportLab."""
+
+    def __init__(self, text, style: ParagraphStyle):
+        super().__init__()
+        self.raw = "" if text is None else str(text).replace("\r", " ").replace("\n", " ")
+        self.style = style
+        self._lines: list[tuple[Paragraph, float]] = []
+        self.width = 0.0
+        self.height = 0.0
+        self.spaceBefore = getattr(style, "spaceBefore", 0) or 0
+        self.spaceAfter = getattr(style, "spaceAfter", 0) or 0
+
+    def wrap(self, avail_width, avail_height):
+        self.width = max(1.0, avail_width)
+        lines = _wrap_rtl_lines(self.raw, self.style.fontName, self.style.fontSize, self.width - 0.5)
+        self._lines = []
+        height = 0.0
+        for line in lines:
+            paragraph = Paragraph(fa(line), self.style)
+            _width, line_height = paragraph.wrap(self.width, max(avail_height, 1))
+            self._lines.append((paragraph, line_height))
+            height += line_height
+        self.height = height
+        return self.width, self.height
+
+    def draw(self):
+        y = self.height
+        for paragraph, line_height in self._lines:
+            y -= line_height
+            paragraph.drawOn(self.canv, 0, y)
+
+
+def _para(text, style: ParagraphStyle) -> Flowable:
+    return _RtlText(text, style)
+
+
+def _ltr_para(text, style: ParagraphStyle) -> Paragraph:
+    """Keep mixed Latin/digit identifiers (plates, case numbers) in their written order."""
+    raw = "" if text is None else str(text).replace("\r", " ").replace("\n", " ")
+    try:
+        raw = arabic_reshaper.reshape(escape(raw))
+    except Exception:
+        raw = escape(raw)
+    return Paragraph(raw, style)
+
+
+FOLLOWUP_PDF_HEADERS = ("وضعیت پیگیری", "تاریخ قول پرداخت", "یادآور")
+
+
+def _followup_header(styles) -> list[Paragraph]:
+    return [_para(label, styles["header"]) for label in FOLLOWUP_PDF_HEADERS]
+
+
+def _followup_cells(row: dict, styles) -> list[Paragraph]:
+    return [_para(row.get("followup_label") or "—", styles["cell"]),
+            _para(row.get("promise_date_jalali") or "—", styles["cell"]),
+            _para(row.get("reminder") or "—", styles["cell"])]
 
 
 def _money(value) -> str:
-    return f"{int(value or 0):,} ریال"
+    amount = int(value or 0)
+    return f"منفی {abs(amount):,} ریال" if amount < 0 else f"{amount:,} ریال"
+
+
+def _text_join(values, sep="، ") -> str:
+    items = []
+    for value in values:
+        text = "" if value is None else str(value).strip()
+        if text and text not in items:
+            items.append(text)
+    return sep.join(items) or "—"
+
+
+class _DashboardTrendChart(Flowable):
+    """Twelve-month expense/receipt bar chart drawn directly on the report canvas."""
+
+    def __init__(self, trend: list[dict], width: float, height: float = 56 * mm):
+        super().__init__()
+        self.trend = trend or []
+        self.width = width
+        self.height = height
+
+    def wrap(self, availWidth, availHeight):
+        self.width = min(self.width, availWidth)
+        return self.width, self.height
+
+    def draw(self):
+        canv = self.canv
+        width, height = self.width, self.height
+        left, right, top, bottom = 22 * mm, 6 * mm, 11 * mm, 16 * mm
+        plot_width = max(width - left - right, 1)
+        plot_height = max(height - top - bottom, 1)
+        base_y = bottom
+        expense_color = colors.HexColor("#DC2626")
+        receipt_color = colors.HexColor("#16A34A")
+        legend_y = height - 6.5 * mm
+        x = left
+        for color, label in ((receipt_color, "واریزی‌ها"), (expense_color, "هزینه‌ها")):
+            canv.setFillColor(color)
+            canv.rect(x, legend_y, 3.5 * mm, 3 * mm, stroke=0, fill=1)
+            canv.setFillColor(colors.HexColor("#374151"))
+            canv.setFont("Vazirmatn", 7)
+            text = fa(label)
+            canv.drawString(x + 4.8 * mm, legend_y + 0.4 * mm, text)
+            x += 4.8 * mm + pdfmetrics.stringWidth(text, "Vazirmatn", 7) + 8 * mm
+        canv.setFont("Vazirmatn", 6.5)
+        canv.setFillColor(colors.HexColor("#6B7280"))
+        canv.drawRightString(width - right, legend_y + 0.4 * mm, fa("عدد زیر هر ماه: تعداد پرونده"))
+        if not self.trend:
+            return
+        max_value = max([1] + [max(int(m.get("expenses_rial") or 0), int(m.get("receipts_rial") or 0))
+                               for m in self.trend])
+        canv.setLineWidth(0.4)
+        for step in (0.25, 0.5, 0.75, 1.0):
+            canv.setStrokeColor(colors.HexColor("#E5E7EB"))
+            canv.line(left, base_y + plot_height * step, left + plot_width, base_y + plot_height * step)
+        canv.setStrokeColor(colors.HexColor("#9CA3AF"))
+        canv.line(left, base_y, left + plot_width, base_y)
+        canv.setFillColor(colors.HexColor("#6B7280"))
+        canv.setFont("Vazirmatn", 5.5)
+        for step in (0.0, 0.5, 1.0):
+            canv.drawRightString(left - 2 * mm, base_y + plot_height * step - 1.8,
+                                 f"{int(round(max_value * step)):,}")
+        group_width = plot_width / len(self.trend)
+        bar_width = min(group_width * 0.26, 7 * mm)
+        gap = min(1.2 * mm, group_width * 0.06)
+        pair_width = bar_width * 2 + gap
+        for index, month in enumerate(self.trend):
+            center = left + group_width * (index + 0.5)
+            expenses = int(month.get("expenses_rial") or 0)
+            receipts = int(month.get("receipts_rial") or 0)
+            first_x = center - pair_width / 2
+            for value, color, offset in ((expenses, expense_color, 0), (receipts, receipt_color, bar_width + gap)):
+                if value > 0:
+                    bar_height = max(1.2, value / max_value * plot_height)
+                    canv.setFillColor(color)
+                    canv.rect(first_x + offset, base_y, bar_width, bar_height, stroke=0, fill=1)
+            canv.setFillColor(colors.HexColor("#374151"))
+            canv.setFont("Vazirmatn", 5.8)
+            canv.drawCentredString(center, base_y - 8.5, fa(month.get("label") or "—"))
+            canv.setFillColor(colors.HexColor("#6B7280"))
+            canv.setFont("Vazirmatn", 5.4)
+            canv.drawCentredString(center, base_y - 14.2, fa(f"{int(month.get('case_count') or 0):,} پرونده"))
 
 
 def _rtl_table(logical_rows: list[list], logical_widths: list[float], header_bg: str | None = None) -> Table:
@@ -101,7 +278,7 @@ def _footer(canvas, doc) -> None:
     canvas.saveState()
     canvas.setFont("Vazirmatn", 7.5)
     canvas.setFillColor(colors.HexColor("#6B7280"))
-    canvas.drawRightString(A4[0] - 18 * mm, 9 * mm, fa("سامانه جامع مدیریت عملیات گمرکی"))
+    canvas.drawRightString(doc.pagesize[0] - 18 * mm, 9 * mm, fa("سامانه جامع مدیریت عملیات گمرکی"))
     canvas.drawString(18 * mm, 9 * mm, fa(f"صفحه {doc.page}"))
     canvas.restoreState()
 
@@ -183,17 +360,19 @@ def build_cases_report_pdf(cases: list[dict], range_label: str, prepared_at: str
 
 
 def build_bank_report_pdf(report: dict, range_label: str, account_label: str, prepared_at: str) -> bytes:
-    """Create one PDF with account balances and the filtered bank statement lines."""
+    """Create one PDF with account balances, statement lines and paid expense details."""
     _register_fonts()
     styles = _styles()
     buffer = io.BytesIO()
+    page = landscape(A4)
     doc = SimpleDocTemplate(
-        buffer, pagesize=A4, leftMargin=18 * mm, rightMargin=18 * mm, topMargin=15 * mm, bottomMargin=18 * mm,
+        buffer, pagesize=page, leftMargin=18 * mm, rightMargin=18 * mm, topMargin=15 * mm, bottomMargin=18 * mm,
         title="گزارش حساب‌های بانکی", author="GOMROK SOFT", creator="GOMROK SOFT",
     )
-    usable = A4[0] - 36 * mm
+    usable = page[0] - 36 * mm
     accounts = report.get("accounts") or []
     lines = report.get("lines") or []
+    expense_items = report.get("expense_items") or []
     totals = report.get("totals") or {}
     story = [
         _para("گزارش حساب‌های بانکی", styles["title"]),
@@ -228,7 +407,7 @@ def build_bank_report_pdf(report: dict, range_label: str, account_label: str, pr
                 _para(f"{int(account.get('closing_balance_rial') or 0):,}", styles["cell"]),
                 _para(f"{int(account.get('balance_rial') or 0):,}", styles["cell_bold"]),
             ])
-        story.append(_rtl_table(account_rows, [usable * w for w in (0.18, 0.12, 0.11, 0.11, 0.11, 0.11, 0.13, 0.13)],
+        story.append(_rtl_table(account_rows, [usable * w for w in (0.26, 0.14, 0.14, 0.12, 0.11, 0.11, 0.12, 0.12)],
                                 header_bg="#1E3A8A"))
     else:
         story.append(_para("حساب بانکی تعریف نشده است.", styles["body"]))
@@ -239,6 +418,7 @@ def build_bank_report_pdf(report: dict, range_label: str, account_label: str, pr
             _para("ردیف", styles["header"]), _para("تاریخ", styles["header"]),
             _para("ساعت", styles["header"]), _para("حساب", styles["header"]),
             _para("شرح", styles["header"]), _para("مرجع", styles["header"]),
+            _para("پلاک تریلی", styles["header"]), _para("صاحب تریلی", styles["header"]),
             _para("برداشت", styles["header"]), _para("واریز", styles["header"]),
             _para("مانده پس از تراکنش", styles["header"]),
         ]
@@ -252,13 +432,558 @@ def build_bank_report_pdf(report: dict, range_label: str, account_label: str, pr
                 _para(line.get("bank_account") or "—", styles["cell"]),
                 _para(description, styles["cell"]),
                 _para(line.get("reference") or "—", styles["cell"]),
+                _para(line.get("tractor_plate") or "—", styles["cell"]),
+                _para(line.get("owner_name") or "—", styles["cell"]),
                 _para(f"{int(line.get('debit_rial') or 0):,}" if line.get("debit_rial") else "—", styles["cell"]),
                 _para(f"{int(line.get('credit_rial') or 0):,}" if line.get("credit_rial") else "—", styles["cell"]),
                 _para(f"{int(line.get('balance_after_rial') or 0):,}", styles["cell"]),
             ])
-        story.append(_rtl_table(line_rows, [usable * w for w in (0.05, 0.09, 0.06, 0.14, 0.24, 0.09, 0.10, 0.10, 0.13)],
+        story.append(_rtl_table(line_rows, [usable * w for w in (0.04, 0.08, 0.05, 0.12, 0.19, 0.08, 0.10, 0.12, 0.08, 0.08, 0.06)],
                                 header_bg="#1E3A8A"))
     else:
         story.append(_para("در این بازه تراکنشی ثبت نشده است.", styles["body"]))
+    story.append(Spacer(1, 8))
+    story.append(_para(f"جزئیات هزینه‌ها ({len(expense_items):,} مورد)", styles["h2"]))
+    if expense_items:
+        expense_header = [
+            _para("ردیف", styles["header"]), _para("تاریخ پرداخت", styles["header"]),
+            _para("حساب", styles["header"]), _para("شماره پرونده", styles["header"]),
+            _para("پلاک تریلی", styles["header"]), _para("صاحب تریلی", styles["header"]),
+            _para("عنوان هزینه", styles["header"]), _para("نوع", styles["header"]),
+            _para("تاریخ هزینه", styles["header"]), _para("توضیح", styles["header"]),
+            _para("مبلغ (ریال)", styles["header"]),
+        ]
+        expense_rows = [expense_header]
+        for number, item in enumerate(expense_items, start=1):
+            expense_rows.append([
+                _para(str(number), styles["cell"]),
+                _para(item.get("line_date_jalali") or "—", styles["cell"]),
+                _para(item.get("bank_account") or "—", styles["cell"]),
+                _para(item.get("case_number") or "—", styles["cell"]),
+                _para(item.get("tractor_plate") or "—", styles["cell"]),
+                _para(item.get("owner_name") or "—", styles["cell"]),
+                _para(item.get("category_name") or "—", styles["cell"]),
+                _para(EXPENSE_TYPE_LABELS.get(item.get("expense_type"), item.get("expense_type") or "—"), styles["cell"]),
+                _para(item.get("expense_date_jalali") or "—", styles["cell"]),
+                _para(item.get("description") or "—", styles["cell"]),
+                _para(f"{int(item.get('amount_rial') or 0):,}", styles["cell"]),
+            ])
+        story.append(_rtl_table(expense_rows, [usable * w for w in (0.04, 0.09, 0.11, 0.10, 0.10, 0.12, 0.12, 0.06, 0.08, 0.12, 0.06)],
+                                header_bg="#1E3A8A"))
+    else:
+        story.append(_para("برای تراکنش‌های این بازه جزئیات هزینه‌ای ثبت نشده است.", styles["body"]))
+    doc.build(story, onFirstPage=_footer, onLaterPages=_footer)
+    return buffer.getvalue()
+
+
+def build_bank_reconciliation_pdf(report: dict, range_label: str, account_label: str, prepared_at: str) -> bytes:
+    """Create one PDF with withdrawal lines, saved matches and expenses without a bank line."""
+    _register_fonts()
+    styles = _styles()
+    buffer = io.BytesIO()
+    page = landscape(A4)
+    doc = SimpleDocTemplate(
+        buffer, pagesize=page, leftMargin=18 * mm, rightMargin=18 * mm, topMargin=15 * mm, bottomMargin=18 * mm,
+        title="گزارش مغایرت‌گیری بانکی", author="GOMROK SOFT", creator="GOMROK SOFT",
+    )
+    usable = page[0] - 36 * mm
+    lines = report.get("lines") or []
+    without_statement = report.get("without_statement") or []
+    summary = report.get("summary") or {}
+    matched_details = [(line, expense) for line in lines for expense in (line.get("expenses") or [])]
+
+    def line_text(line: dict) -> str:
+        return " - ".join(x for x in (line.get("title"), line.get("description"), line.get("reason")) if x) or "—"
+
+    story = [
+        _para("گزارش مغایرت‌گیری بانکی", styles["title"]),
+        _para("سامانه جامع مدیریت عملیات گمرکی", styles["subtitle"]),
+        Spacer(1, 4),
+        _para(f"بازه زمانی: {range_label}", styles["body"]),
+        _para(f"حساب: {account_label}", styles["body"]),
+        _para(f"تاریخ تهیه گزارش: {prepared_at}", styles["body"]),
+        _para(f"خطوط برداشت: {int(summary.get('lines_count') or 0):,} مورد | "
+              f"تطبیق‌شده: {int(summary.get('matched_lines_count') or 0):,} مورد ({_money(summary.get('matched_lines_total_rial'))}) | "
+              f"بدون صورت‌حساب: {int(summary.get('unmatched_lines_count') or 0):,} مورد ({_money(summary.get('unmatched_lines_total_rial'))}) | "
+              f"هزینه‌های بدون خط بانکی: {int(summary.get('without_statement_count') or 0):,} مورد ({_money(summary.get('without_statement_total_rial'))})",
+              styles["totals"]),
+        Spacer(1, 8),
+        _para(f"خطوط بانکی برداشت ({len(lines):,} مورد)", styles["h2"]),
+    ]
+    if lines:
+        line_header = [
+            _para("ردیف", styles["header"]), _para("تاریخ", styles["header"]),
+            _para("حساب", styles["header"]), _para("شرح", styles["header"]),
+            _para("مرجع", styles["header"]), _para("برداشت (ریال)", styles["header"]),
+            _para("وضعیت", styles["header"]), _para("شماره پرونده", styles["header"]),
+        ]
+        rows = [line_header]
+        for number, line in enumerate(lines, start=1):
+            expenses = line.get("expenses") or []
+            status = line.get("status_label") or "—"
+            if line.get("status") == "MATCHED":
+                details = [line["match_type_label"]] if line.get("match_type_label") else []
+                if len(expenses) > 1:
+                    details.append(f"{len(expenses):,} هزینه")
+                if details:
+                    status = f"{status} ({'، '.join(details)})"
+            case_number = expenses[0].get("case_number") if expenses else line.get("case_number")
+            rows.append([
+                _para(str(number), styles["cell"]),
+                _para(line.get("date_jalali") or "—", styles["cell"]),
+                _para(line.get("bank_account") or "—", styles["cell"]),
+                _para(line_text(line), styles["cell"]),
+                _ltr_para(line.get("reference") or "—", styles["cell"]),
+                _para(f"{int(line.get('debit_rial') or 0):,}", styles["cell_bold"]),
+                _para(status, styles["cell_bold"] if line.get("status") != "MATCHED" else styles["cell"]),
+                _ltr_para(case_number or "—", styles["cell"]),
+            ])
+        story.append(_rtl_table(rows, [usable * w for w in (0.04, 0.08, 0.12, 0.27, 0.10, 0.12, 0.15, 0.12)],
+                                header_bg="#1E3A8A"))
+    else:
+        story.append(_para("در این بازه خط برداشتی ثبت نشده است.", styles["body"]))
+    story.append(Spacer(1, 8))
+    story.append(_para(f"هزینه‌های تطبیق‌شده ({len(matched_details):,} مورد)", styles["h2"]))
+    if matched_details:
+        matched_header = [
+            _para("ردیف", styles["header"]), _para("تاریخ خط", styles["header"]),
+            _para("حساب", styles["header"]), _para("شرح خط", styles["header"]),
+            _para("شماره پرونده", styles["header"]), _para("پلاک", styles["header"]),
+            _para("صاحب بار", styles["header"]), _para("عنوان هزینه", styles["header"]),
+            _para("تاریخ هزینه", styles["header"]), _para("مبلغ (ریال)", styles["header"]),
+        ]
+        matched_rows = [matched_header]
+        for number, (line, expense) in enumerate(matched_details, start=1):
+            matched_rows.append([
+                _para(str(number), styles["cell"]),
+                _para(line.get("date_jalali") or "—", styles["cell"]),
+                _para(line.get("bank_account") or "—", styles["cell"]),
+                _para(line_text(line), styles["cell"]),
+                _ltr_para(expense.get("case_number") or "—", styles["cell"]),
+                _ltr_para(expense.get("tractor_plate") or "—", styles["cell"]),
+                _para(expense.get("owner_name") or "—", styles["cell"]),
+                _para(expense.get("category_name") or "—", styles["cell"]),
+                _para(expense.get("date_jalali") or "—", styles["cell"]),
+                _para(f"{int(expense.get('amount_rial') or 0):,}", styles["cell_bold"]),
+            ])
+        story.append(_rtl_table(matched_rows, [usable * w for w in (0.04, 0.07, 0.10, 0.18, 0.12, 0.08, 0.10, 0.12, 0.08, 0.11)],
+                                header_bg="#1E3A8A"))
+    else:
+        story.append(_para("هنوز هزینه‌ای با خطوط بانکی تطبیق نشده است.", styles["body"]))
+    story.append(Spacer(1, 8))
+    story.append(_para(f"هزینه‌های بدون خط بانکی ({len(without_statement):,} مورد)", styles["h2"]))
+    if without_statement:
+        expense_header = [
+            _para("ردیف", styles["header"]), _para("تاریخ هزینه", styles["header"]),
+            _para("شماره پرونده", styles["header"]), _para("پلاک", styles["header"]),
+            _para("صاحب بار", styles["header"]), _para("عنوان هزینه", styles["header"]),
+            _para("نوع", styles["header"]), _para("حساب", styles["header"]),
+            _para("توضیح", styles["header"]), _para("مبلغ (ریال)", styles["header"]),
+        ]
+        expense_rows = [expense_header]
+        for number, item in enumerate(without_statement, start=1):
+            expense_rows.append([
+                _para(str(number), styles["cell"]),
+                _para(item.get("date_jalali") or "—", styles["cell"]),
+                _ltr_para(item.get("case_number") or "—", styles["cell"]),
+                _ltr_para(item.get("tractor_plate") or "—", styles["cell"]),
+                _para(item.get("owner_name") or "—", styles["cell"]),
+                _para(item.get("category_name") or "—", styles["cell"]),
+                _para(EXPENSE_TYPE_LABELS.get(item.get("expense_type"), item.get("expense_type") or "—"), styles["cell"]),
+                _para(item.get("bank_account") or "—", styles["cell"]),
+                _para(item.get("description") or "—", styles["cell"]),
+                _para(f"{int(item.get('amount_rial') or 0):,}", styles["cell_bold"]),
+            ])
+        story.append(_rtl_table(expense_rows, [usable * w for w in (0.04, 0.08, 0.10, 0.09, 0.14, 0.14, 0.06, 0.11, 0.16, 0.08)],
+                                header_bg="#1E3A8A"))
+    else:
+        story.append(_para("همه هزینه‌های این بازه خط بانکی دارند.", styles["body"]))
+    doc.build(story, onFirstPage=_footer, onLaterPages=_footer)
+    return buffer.getvalue()
+
+
+def build_data_health_pdf(report: dict, prepared_at: str) -> bytes:
+    """Create the data health report with every issue and whether it can be fixed automatically."""
+    _register_fonts()
+    styles = _styles()
+    buffer = io.BytesIO()
+    page = landscape(A4)
+    doc = SimpleDocTemplate(
+        buffer, pagesize=page, leftMargin=18 * mm, rightMargin=18 * mm, topMargin=15 * mm, bottomMargin=18 * mm,
+        title="گزارش بررسی سلامت داده", author="GOMROK SOFT", creator="GOMROK SOFT",
+    )
+    usable = page[0] - 36 * mm
+    issues = report.get("issues") or []
+    summary = report.get("summary") or {}
+    count_parts = [f"{item.get('label')}: {int(item.get('count') or 0):,}"
+                   for item in (report.get("counts") or []) if int(item.get("count") or 0)]
+    story = [
+        _para("گزارش بررسی سلامت داده", styles["title"]),
+        _para("سامانه جامع مدیریت عملیات گمرکی", styles["subtitle"]),
+        Spacer(1, 4),
+        _para(f"زمان بررسی: {report.get('checked_at_jalali') or '—'}", styles["body"]),
+        _para(f"تاریخ تهیه گزارش: {prepared_at}", styles["body"]),
+        _para(f"مجموع موارد: {int(summary.get('total_count') or 0):,} مورد | "
+              f"قابل اصلاح خودکار: {int(summary.get('fixable_count') or 0):,} مورد", styles["totals"]),
+        *([_para("خلاصه انواع مشکل: " + " | ".join(count_parts), styles["body"])] if count_parts else []),
+        Spacer(1, 8),
+        _para(f"موارد یافت‌شده ({len(issues):,} مورد)", styles["h2"]),
+    ]
+    if issues:
+        header = [
+            _para("ردیف", styles["header"]), _para("نوع مشکل", styles["header"]),
+            _para("بخش", styles["header"]), _para("مرجع", styles["header"]),
+            _para("توضیح", styles["header"]), _para("اصلاح خودکار", styles["header"]),
+        ]
+        rows = [header]
+        for number, issue in enumerate(issues, start=1):
+            rows.append([
+                _para(str(number), styles["cell"]),
+                _para(issue.get("kind_label") or "—", styles["cell_bold"]),
+                _para(issue.get("entity_label") or "—", styles["cell"]),
+                _para(issue.get("reference") or "—", styles["cell"]),
+                _para(issue.get("message") or "—", styles["cell"]),
+                _para("بله" if issue.get("fixable") else "خیر", styles["cell"]),
+            ])
+        story.append(_rtl_table(rows, [usable * w for w in (0.04, 0.15, 0.10, 0.14, 0.48, 0.09)],
+                                header_bg="#1E3A8A"))
+    else:
+        story.append(_para("مشکلی پیدا نشد؛ داده‌ها سالم است.", styles["body"]))
+    doc.build(story, onFirstPage=_footer, onLaterPages=_footer)
+    return buffer.getvalue()
+
+
+def build_receivables_aging_pdf(report: dict, as_of_label: str, prepared_at: str) -> bytes:
+    """Create one PDF with owner aging summaries and open case debts."""
+    _register_fonts()
+    styles = _styles()
+    buffer = io.BytesIO()
+    page = landscape(A4)
+    doc = SimpleDocTemplate(
+        buffer, pagesize=page, leftMargin=18 * mm, rightMargin=18 * mm, topMargin=15 * mm, bottomMargin=18 * mm,
+        title="گزارش سن بدهی و مطالبات", author="GOMROK SOFT", creator="GOMROK SOFT",
+    )
+    usable = page[0] - 36 * mm
+    owners = report.get("owners") or []
+    cases = report.get("cases") or []
+    totals = report.get("totals") or {}
+    owner_totals = report.get("owner_totals") or totals
+    buckets = [item["key"] for item in (report.get("buckets") or [])]
+    bucket_labels = {item["key"]: item["label"] for item in (report.get("buckets") or [])}
+    filters = report.get("filters") or {}
+    filter_parts = []
+    if filters.get("owner_name"):
+        filter_parts.append(f"صاحب بار: {filters['owner_name']}")
+    if filters.get("bucket_label"):
+        filter_parts.append(f"بازه سن بدهی: {filters['bucket_label']}")
+    if filters.get("followup_status"):
+        filter_parts.append("وضعیت پیگیری: " + (filters.get("followup_label") or filters["followup_status"]))
+    if filters.get("query"):
+        filter_parts.append(f"جست‌وجو: {filters['query']}")
+    story = [
+        _para("گزارش سن بدهی و مطالبات", styles["title"]),
+        _para("سامانه جامع مدیریت عملیات گمرکی", styles["subtitle"]),
+        Spacer(1, 4),
+        _para(f"تا تاریخ: {as_of_label}", styles["body"]),
+        *([_para("فیلترها: " + " | ".join(filter_parts), styles["body"])] if filter_parts else []),
+        _para(f"تاریخ تهیه گزارش: {prepared_at}", styles["body"]),
+        _para(f"بدهی بیش از {report.get('due_days', 0):,} روز سررسید گذشته حساب می‌شود.", styles["body"]),
+        _para(f"تعداد صاحبان بار: {len(owners):,} | تعداد پرونده‌های بدهکار: {len(cases):,} | "
+              f"جمع مطالبات: {_money(totals.get('debt_rial'))} | "
+              f"مطالبات سررسید گذشته: {_money(totals.get('overdue_rial'))}", styles["totals"]),
+        Spacer(1, 8),
+        _para("خلاصه صاحبان بار", styles["h2"]),
+    ]
+    if owners:
+        owner_header = ([_para("صاحب بار", styles["header"]), _para("تعداد پرونده", styles["header"]),
+                         _para("جمع بدهی", styles["header"])]
+                        + [_para(bucket_labels[key], styles["header"]) for key in buckets]
+                        + [_para("سررسید گذشته", styles["header"]), _para("قدیمی‌ترین (روز)", styles["header"]),
+                           *_followup_header(styles)])
+        owner_rows = [owner_header]
+        for owner in owners:
+            owner_rows.append([_para(owner.get("owner_name") or "—", styles["cell_bold"]),
+                               _para(f"{int(owner.get('case_count') or 0):,}", styles["cell"]),
+                               _para(f"{int(owner.get('debt_rial') or 0):,}", styles["cell_bold"])]
+                              + [_para(f"{int(owner.get('buckets', {}).get(key) or 0):,}", styles["cell"]) for key in buckets]
+                              + [_para(f"{int(owner.get('overdue_rial') or 0):,}", styles["cell"]),
+                                 _para(f"{int(owner.get('oldest_days') or 0):,}", styles["cell"]),
+                                 *_followup_cells(owner, styles)])
+        total_row = ([_para("جمع", styles["cell_bold"]),
+                      _para(f"{int(owner_totals.get('case_count') or 0):,}", styles["cell_bold"]),
+                      _para(f"{int(owner_totals.get('debt_rial') or 0):,}", styles["cell_bold"])]
+                     + [_para(f"{int(owner_totals.get('buckets', {}).get(key) or 0):,}", styles["cell_bold"]) for key in buckets]
+                     + [_para(f"{int(owner_totals.get('overdue_rial') or 0):,}", styles["cell_bold"]), _para("—", styles["cell"]),
+                        _para("—", styles["cell"]), _para("—", styles["cell"]), _para("—", styles["cell"])])
+        owner_rows.append(total_row)
+        column_count = len(buckets) + 8
+        first = 0.20
+        rest = (1 - first) / (column_count - 1)
+        story.append(_rtl_table(owner_rows, [usable * w for w in ([first] + [rest] * (column_count - 1))],
+                                header_bg="#1E3A8A"))
+    else:
+        story.append(_para("پرونده بدهکاری وجود ندارد.", styles["body"]))
+    story.append(Spacer(1, 8))
+    story.append(_para(f"پرونده‌های بدهکار ({len(cases):,} مورد)", styles["h2"]))
+    if cases:
+        case_header = [
+            _para("ردیف", styles["header"]), _para("شماره پرونده", styles["header"]),
+            _para("پلاک کشنده", styles["header"]), _para("صاحب بار", styles["header"]),
+            _para("تاریخ ورود", styles["header"]), _para("سن (روز)", styles["header"]),
+            _para("بازه سنی", styles["header"]), _para("هزینه‌ها", styles["header"]),
+            _para("واریزی‌ها", styles["header"]), _para("بدهی", styles["header"]),
+            *_followup_header(styles),
+        ]
+        case_rows = [case_header]
+        for number, row in enumerate(cases, start=1):
+            case_rows.append([
+                _para(str(number), styles["cell"]),
+                _para(row.get("case_number") or "—", styles["cell"]),
+                _para(row.get("tractor_plate") or "—", styles["cell"]),
+                _para(row.get("owner_name") or "—", styles["cell"]),
+                _para(row.get("entry_date_jalali") or "—", styles["cell"]),
+                _para("—" if row.get("age_days") is None else f"{int(row['age_days']):,}", styles["cell"]),
+                _para(bucket_labels.get(row.get("bucket"), row.get("bucket") or "—"), styles["cell"]),
+                _para(f"{int(row.get('expenses_rial') or 0):,}", styles["cell"]),
+                _para(f"{int(row.get('receipts_rial') or 0):,}", styles["cell"]),
+                _para(f"{int(row.get('debt_rial') or 0):,}", styles["cell_bold"]),
+                *_followup_cells(row, styles),
+            ])
+        story.append(_rtl_table(case_rows, [usable * w for w in (0.03, 0.09, 0.08, 0.11, 0.07, 0.05, 0.08, 0.09, 0.09, 0.08, 0.08, 0.07, 0.08)],
+                                header_bg="#1E3A8A"))
+    else:
+        story.append(_para("پرونده بدهکاری وجود ندارد.", styles["body"]))
+    doc.build(story, onFirstPage=_footer, onLaterPages=_footer)
+    return buffer.getvalue()
+
+
+def build_dashboard_pdf(report: dict, prepared_at: str) -> bytes:
+    """Create one PDF with dashboard cards, period comparison and the 12-month trend chart."""
+    _register_fonts()
+    styles = _styles()
+    buffer = io.BytesIO()
+    page = landscape(A4)
+    doc = SimpleDocTemplate(
+        buffer, pagesize=page, leftMargin=18 * mm, rightMargin=18 * mm, topMargin=15 * mm, bottomMargin=18 * mm,
+        title="گزارش داشبورد و مقایسه دوره‌ها", author="GOMROK SOFT", creator="GOMROK SOFT",
+    )
+    usable = page[0] - 36 * mm
+    current = report.get("current") or {}
+    previous = report.get("previous") or {}
+    cards = report.get("cards") or {}
+    trend = report.get("trend") or []
+    period_kind = "سالانه (مقایسه با سال قبل)" if report.get("period") == "year" else "ماهانه (مقایسه با ماه قبل)"
+    story = [
+        _para("گزارش داشبورد و مقایسه دوره‌ها", styles["title"]),
+        _para("سامانه جامع مدیریت عملیات گمرکی", styles["subtitle"]),
+        Spacer(1, 4),
+        _para(f"دوره فعلی: {current.get('label') or '—'} ({current.get('from_jalali') or '—'} تا {current.get('to_jalali') or '—'})", styles["body"]),
+        _para(f"دوره مقایسه: {previous.get('label') or '—'} ({previous.get('from_jalali') or '—'} تا {previous.get('to_jalali') or '—'})", styles["body"]),
+        _para(f"نوع مقایسه: {period_kind}", styles["body"]),
+        _para(f"تاریخ مرجع: {report.get('anchor_jalali') or '—'} | تاریخ تهیه گزارش: {prepared_at}", styles["body"]),
+        Spacer(1, 8),
+        _para("کارت‌های آماری و مقایسه دوره‌ها", styles["h2"]),
+    ]
+    def card_text(value, kind: str) -> str:
+        return f"{int(value or 0):,}" if kind == "count" else _money(value)
+
+    card_rows = [[_para("کارت آماری", styles["header"]),
+                  _para(f"دوره فعلی ({current.get('label') or '—'})", styles["header"]),
+                  _para(f"دوره قبل ({previous.get('label') or '—'})", styles["header"]),
+                  _para("تغییر", styles["header"])]]
+    for key, title, kind in CARD_SPECS:
+        card = cards.get(key) or {}
+        value = card.get("value")
+        previous_value = card.get("previous")
+        delta = card.get("delta_percent")
+        if previous_value is None:
+            previous_text = "—"
+            delta_text = "—"
+        else:
+            previous_text = card_text(previous_value, kind)
+            if delta is None:
+                delta_text = "بدون مقایسه (دوره قبل صفر)"
+            else:
+                direction = "افزایش" if delta > 0 else "کاهش" if delta < 0 else "بدون تغییر"
+                delta_text = f"{direction} {abs(float(delta)):,.1f}٪"
+        card_rows.append([_para(title, styles["cell_bold"]), _para(card_text(value, kind), styles["cell_bold"]),
+                          _para(previous_text, styles["cell"]), _para(delta_text, styles["cell"])])
+    story.append(_rtl_table(card_rows, [usable * w for w in (0.30, 0.25, 0.22, 0.23)], header_bg="#1E3A8A"))
+    story.append(Spacer(1, 3))
+    story.append(_para("مطالبات باز مقدار فعلی است و با دوره قبل مقایسه نمی‌شود.", styles["subtitle"]))
+    story.append(PageBreak())
+    story.append(_para("نمودار روند ۱۲ ماه اخیر", styles["h2"]))
+    story.append(_para("ماه‌ها بر اساس تقویم شمسی؛ مبالغ به ریال، سبز: واریزی‌ها، قرمز: هزینه‌ها، عدد زیر هر ماه: تعداد پرونده.", styles["subtitle"]))
+    story.append(_DashboardTrendChart(trend, usable))
+    story.append(Spacer(1, 6))
+    story.append(_para("جزئیات روند ۱۲ ماه اخیر", styles["h2"]))
+    if trend:
+        trend_header = [_para("ماه", styles["header"]), _para("تعداد پرونده", styles["header"]),
+                        _para("هزینه‌ها (ریال)", styles["header"]), _para("واریزی‌ها (ریال)", styles["header"]),
+                        _para("خالص (ریال)", styles["header"])]
+        trend_rows = [trend_header]
+        total_cases = total_expenses = total_receipts = 0
+        for month in trend:
+            count = int(month.get("case_count") or 0)
+            expenses = int(month.get("expenses_rial") or 0)
+            receipts = int(month.get("receipts_rial") or 0)
+            total_cases += count
+            total_expenses += expenses
+            total_receipts += receipts
+            trend_rows.append([_para(month.get("label") or "—", styles["cell"]),
+                               _para(f"{count:,}", styles["cell"]),
+                               _para(f"{expenses:,}", styles["cell"]),
+                               _para(f"{receipts:,}", styles["cell"]),
+                               _para(f"{receipts - expenses:,}", styles["cell"])])
+        trend_rows.append([_para("جمع", styles["cell_bold"]), _para(f"{total_cases:,}", styles["cell_bold"]),
+                           _para(f"{total_expenses:,}", styles["cell_bold"]),
+                           _para(f"{total_receipts:,}", styles["cell_bold"]),
+                           _para(f"{total_receipts - total_expenses:,}", styles["cell_bold"])])
+        story.append(_rtl_table(trend_rows, [usable * w for w in (0.22, 0.14, 0.22, 0.22, 0.20)],
+                                header_bg="#1E3A8A"))
+    else:
+        story.append(_para("داده‌ای برای نمودار روند وجود ندارد.", styles["body"]))
+    doc.build(story, onFirstPage=_footer, onLaterPages=_footer)
+    return buffer.getvalue()
+
+
+def build_case_profit_pdf(report: dict, range_label: str, owner_label: str, prepared_at: str) -> bytes:
+    """Create one PDF with per-case expenses, receipts, balance and profit margin."""
+    _register_fonts()
+    styles = _styles()
+    buffer = io.BytesIO()
+    page = landscape(A4)
+    doc = SimpleDocTemplate(
+        buffer, pagesize=page, leftMargin=18 * mm, rightMargin=18 * mm, topMargin=15 * mm, bottomMargin=18 * mm,
+        title="گزارش سود و زیان پرونده‌ها", author="GOMROK SOFT", creator="GOMROK SOFT",
+    )
+    usable = page[0] - 36 * mm
+    cases = report.get("cases") or []
+    totals = report.get("totals") or {}
+
+    def margin_text(value) -> str:
+        return "—" if value is None else f"{float(value):,.1f}٪"
+
+    story = [
+        _para("گزارش سود و زیان پرونده‌ها", styles["title"]),
+        _para("سامانه جامع مدیریت عملیات گمرکی", styles["subtitle"]),
+        Spacer(1, 4),
+        _para(f"بازه تاریخ ورود: {range_label}", styles["body"]),
+        _para(f"صاحب بار: {owner_label}", styles["body"]),
+        _para(f"تاریخ تهیه گزارش: {prepared_at}", styles["body"]),
+        _para(f"تعداد پرونده‌ها: {len(cases):,} | سودده: {int(totals.get('profit_case_count') or 0):,} | "
+              f"زیان‌ده: {int(totals.get('loss_case_count') or 0):,} | تسویه: {int(totals.get('settled_case_count') or 0):,} | "
+              f"جمع هزینه‌ها: {_money(totals.get('expenses_rial'))} | جمع واریزی‌ها: {_money(totals.get('receipts_rial'))} | "
+              f"مانده نهایی: {_money(totals.get('balance_rial'))} | حاشیه سود: {margin_text(totals.get('margin_percent'))}",
+              styles["totals"]),
+        Spacer(1, 8),
+    ]
+    if cases:
+        header = [
+            _para("ردیف", styles["header"]), _para("شماره پرونده", styles["header"]),
+            _para("پلاک", styles["header"]), _para("صاحب بار", styles["header"]),
+            _para("تاریخ ورود", styles["header"]), _para("هزینه ثابت", styles["header"]),
+            _para("هزینه متغیر", styles["header"]), _para("جمع هزینه‌ها", styles["header"]),
+            _para("واریزی‌ها", styles["header"]), _para("مانده نهایی", styles["header"]),
+            _para("حاشیه سود", styles["header"]), _para("وضعیت", styles["header"]),
+            *_followup_header(styles),
+        ]
+        rows = [header]
+        for number, row in enumerate(cases, start=1):
+            rows.append([
+                _para(str(number), styles["cell"]),
+                _para(row.get("case_number") or "—", styles["cell"]),
+                _para(row.get("tractor_plate") or "—", styles["cell"]),
+                _para(row.get("owner_name") or "—", styles["cell"]),
+                _para(row.get("entry_date_jalali") or "—", styles["cell"]),
+                _para(f"{int(row.get('fixed_rial') or 0):,}", styles["cell"]),
+                _para(f"{int(row.get('variable_rial') or 0):,}", styles["cell"]),
+                _para(f"{int(row.get('expenses_rial') or 0):,}", styles["cell"]),
+                _para(f"{int(row.get('receipts_rial') or 0):,}", styles["cell"]),
+                _para(f"{int(row.get('balance_rial') or 0):,}", styles["cell_bold"]),
+                _para(margin_text(row.get("margin_percent")), styles["cell"]),
+                _para(row.get("status_label") or "—", styles["cell"]),
+                *_followup_cells(row, styles),
+            ])
+        rows.append([
+            _para("جمع", styles["cell_bold"]), _para("—", styles["cell"]), _para("—", styles["cell"]),
+            _para("—", styles["cell"]), _para("—", styles["cell"]),
+            _para(f"{int(totals.get('fixed_rial') or 0):,}", styles["cell_bold"]),
+            _para(f"{int(totals.get('variable_rial') or 0):,}", styles["cell_bold"]),
+            _para(f"{int(totals.get('expenses_rial') or 0):,}", styles["cell_bold"]),
+            _para(f"{int(totals.get('receipts_rial') or 0):,}", styles["cell_bold"]),
+            _para(f"{int(totals.get('balance_rial') or 0):,}", styles["cell_bold"]),
+            _para(margin_text(totals.get("margin_percent")), styles["cell_bold"]), _para("—", styles["cell"]),
+            _para("—", styles["cell"]), _para("—", styles["cell"]), _para("—", styles["cell"]),
+        ])
+        story.append(_rtl_table(rows, [usable * w for w in (0.03, 0.08, 0.07, 0.10, 0.07, 0.07, 0.07, 0.08, 0.07, 0.08, 0.05, 0.06, 0.07, 0.05, 0.05)],
+                                header_bg="#1E3A8A"))
+    else:
+        story.append(_para("در این بازه پرونده‌ای وجود ندارد.", styles["body"]))
+    doc.build(story, onFirstPage=_footer, onLaterPages=_footer)
+    return buffer.getvalue()
+
+
+def build_case_breakdown_pdf(report: dict, prepared_at: str) -> bytes:
+    """Create one PDF with the grouped case breakdown by the selected dimension."""
+    _register_fonts()
+    styles = _styles()
+    buffer = io.BytesIO()
+    page = landscape(A4)
+    doc = SimpleDocTemplate(
+        buffer, pagesize=page, leftMargin=18 * mm, rightMargin=18 * mm, topMargin=15 * mm, bottomMargin=18 * mm,
+        title="گزارش تفکیکی پرونده‌ها", author="GOMROK SOFT", creator="GOMROK SOFT",
+    )
+    usable = page[0] - 36 * mm
+    groups = report.get("groups") or []
+    totals = report.get("totals") or {}
+    dimension_label = report.get("dimension_label") or "گروه"
+    filters = report.get("filters") or {}
+
+    def number(value) -> str:
+        return f"{int(value or 0):,}"
+
+    story = [
+        _para("گزارش تفکیکی پرونده‌ها", styles["title"]),
+        _para("سامانه جامع مدیریت عملیات گمرکی", styles["subtitle"]),
+        Spacer(1, 4),
+        _para(f"تفکیک بر اساس: {dimension_label}", styles["body"]),
+        _para(f"بازه تاریخ ورود: {report.get('range_label') or 'همه تاریخ‌ها'}", styles["body"]),
+        *([_para(f"جست‌وجوی گروه: {filters['q']}", styles["body"])] if filters.get("q") else []),
+        _para(f"تاریخ تهیه گزارش: {prepared_at}", styles["body"]),
+        _para(f"تعداد گروه‌ها: {number(totals.get('group_count'))} | تعداد پرونده‌ها: {number(totals.get('case_count'))} | "
+              f"جمع هزینه‌ها: {_money(totals.get('expenses_rial'))} | جمع واریزی‌ها: {_money(totals.get('receipts_rial'))} | "
+              f"مانده: {_money(totals.get('balance_rial'))} | میانگین هزینه هر پرونده: {_money(totals.get('avg_expense_rial'))}",
+              styles["totals"]),
+        Spacer(1, 8),
+    ]
+    if groups:
+        header = [
+            _para(dimension_label, styles["header"]), _para("تعداد پرونده", styles["header"]),
+            _para("جمع هزینه", styles["header"]), _para("جمع واریزی", styles["header"]),
+            _para("مانده", styles["header"]), _para("میانگین هزینه هر پرونده", styles["header"]),
+        ]
+        rows = [header]
+        for group in groups:
+            rows.append([
+                _para(group.get("label") or "—", styles["cell_bold"]),
+                _para(number(group.get("case_count")), styles["cell"]),
+                _para(number(group.get("expenses_rial")), styles["cell"]),
+                _para(number(group.get("receipts_rial")), styles["cell"]),
+                _para(number(group.get("balance_rial")), styles["cell_bold"]),
+                _para(number(group.get("avg_expense_rial")), styles["cell"]),
+            ])
+        rows.append([
+            _para("جمع", styles["cell_bold"]),
+            _para(number(totals.get("case_count")), styles["cell_bold"]),
+            _para(number(totals.get("expenses_rial")), styles["cell_bold"]),
+            _para(number(totals.get("receipts_rial")), styles["cell_bold"]),
+            _para(number(totals.get("balance_rial")), styles["cell_bold"]),
+            _para(number(totals.get("avg_expense_rial")), styles["cell_bold"]),
+        ])
+        story.append(_rtl_table(rows, [usable * w for w in (0.30, 0.12, 0.16, 0.16, 0.14, 0.12)],
+                                header_bg="#1E3A8A"))
+    else:
+        story.append(_para("پرونده‌ای برای این تفکیک پیدا نشد.", styles["body"]))
     doc.build(story, onFirstPage=_footer, onLaterPages=_footer)
     return buffer.getvalue()

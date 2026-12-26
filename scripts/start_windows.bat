@@ -24,6 +24,11 @@ if not errorlevel 1 (
   echo .env still contains placeholder secrets. Replace every placeholder before starting.
   exit /b 1
 )
+findstr /C:"CHANGE_ME" .env >nul
+if not errorlevel 1 (
+  echo .env still contains CHANGE_ME placeholder values. Replace every placeholder before starting.
+  exit /b 1
+)
 docker compose --env-file .env -f deployment\docker-compose.yml up -d --build
 if errorlevel 1 exit /b 1
 echo Gomrok Management services started. Open https://localhost (or your configured domain).

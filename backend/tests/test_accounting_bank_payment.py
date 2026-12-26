@@ -105,6 +105,45 @@ def test_acknowledge_assigns_bank_per_truck_and_updates_real_balance(client, adm
     assert bank_balances(client, accountant) == {'حساب پرداخت اول': 400000, 'حساب پرداخت دوم': 850000}
 
 
+def test_accountant_cannot_edit_or_delete_trailer_payment_lines(client, admin_headers):
+    category = make_category(client, admin_headers, 'هزینه بانکی ۴')
+    make_bank(client, admin_headers, 'حساب پرداخت', opening=500000)
+    case = ready_case(client, admin_headers, '70-707ب70', category, 120000)
+    batch_id, _ = export_cases(client, admin_headers, [case])
+    _, accountant = make_accountant(client, admin_headers)
+    ack = client.post(f'/api/accounting/batches/{batch_id}/acknowledge', headers=accountant, json={
+        'notes': 'تأیید', 'payments': [{'case_id': case['id'], 'bank_account': 'حساب پرداخت'}]})
+    assert ack.status_code == 200, ack.text
+    payment = next(line for line in client.get('/api/bank-lines', headers=accountant).json()
+                   if line['trailer_payment'])
+
+    patch = client.patch(f"/api/bank-lines/{payment['id']}", headers=accountant, json={
+        'debit_rial': 1000, 'version': payment['version']})
+    assert patch.status_code == 403
+    delete = client.delete(f"/api/bank-lines/{payment['id']}", headers=accountant)
+    assert delete.status_code == 403
+    still = next(line for line in client.get('/api/bank-lines', headers=accountant).json()
+                 if line['id'] == payment['id'])
+    assert still['debit_rial'] == 120000 and still['version'] == payment['version']
+    assert bank_balances(client, accountant)['حساب پرداخت'] == 380000
+
+    # Manual statement lines of the accountant stay editable and deletable.
+    manual = client.post('/api/bank-lines', headers=accountant, json={
+        'bank_account': 'حساب پرداخت', 'occurred_at': '2026-11-02T09:00:00+03:30', 'credit_rial': 50000})
+    assert manual.status_code == 201, manual.text
+    manual_line = manual.json()
+    assert manual_line['trailer_payment'] is False
+    edited = client.patch(f"/api/bank-lines/{manual_line['id']}", headers=accountant, json={
+        'credit_rial': 60000, 'version': manual_line['version']})
+    assert edited.status_code == 200, edited.text
+    assert client.delete(f"/api/bank-lines/{manual_line['id']}", headers=accountant).status_code == 200
+
+    # The admin can still correct an acknowledgement line.
+    admin_patch = client.patch(f"/api/bank-lines/{payment['id']}", headers=admin_headers, json={
+        'debit_rial': 110000, 'version': payment['version']})
+    assert admin_patch.status_code == 200, admin_patch.text
+
+
 def test_acknowledge_blocks_negative_balance_and_leaves_no_partial_changes(client, admin_headers):
     category = make_category(client, admin_headers, 'هزینه بانکی ۲')
     make_bank(client, admin_headers, 'حساب کم‌مانده', opening=200000)

@@ -8,7 +8,8 @@ import { blank, esc, printHtmlDocument } from './services/print';
 import type { Bank, TruckCase, User } from './types';
 
 type Batch = { id: string; batch_number: string; status: string; recipient_id?: string; recipient_name?: string; sender_name?: string;
-  tags: string[]; notes?: string; case_count: number; date_jalali: string; time: string; cases?: any[] };
+  tags: string[]; notes?: string; case_count: number; date_jalali: string; time: string; cases?: any[];
+  transferred_at?: string; transferred_by_name?: string; pc_acknowledged_at?: string; pc_acknowledged_by_name?: string };
 type DeletionRequest = { id: string; truck_case_id: string; case_number: string; tractor_plate: string; requested_by_name?: string;
   reason: string; status: 'PENDING'|'APPROVED'|'REJECTED'; decided_by_name?: string; decision_note?: string; date_jalali: string; time: string };
 type Recipient = { id: string; full_name: string; user_code?: string };
@@ -64,7 +65,9 @@ export default function AccountingInbox({ cases, onExport, onChanged, user, sing
   const isAdmin = user.role === 'ADMIN';
   const isAccountant = user.role === 'ACCOUNTING';
   const canSend = ['ADMIN', 'OPERATIONS_MANAGER', 'RECORDER'].includes(user.role);
+  const isOpsManager = user.role === 'OPERATIONS_MANAGER';
   const canAcknowledge = isAdmin || isAccountant;
+  const canSeeRequests = isAdmin || isAccountant || isOpsManager;
   const bankBalance = (bank: Bank) => bank.balance_rial ?? bank.opening_balance_rial;
   const online = hasToken() && serverReachable();
   const ready = useMemo(() => cases.filter(c => c.status === 'READY_FOR_ACCOUNTING'), [cases]);
@@ -93,7 +96,8 @@ export default function AccountingInbox({ cases, onExport, onChanged, user, sing
     try {
       setBatches(await api<Batch[]>('/accounting/batches'));
       if (canSend) setRecipients(await api<Recipient[]>('/accounting/recipients'));
-      if (canAcknowledge) { setRequests(await api<DeletionRequest[]>('/deletion-requests')); setBanks(await api<Bank[]>('/banks?active_only=true')); }
+      if (canSeeRequests) setRequests(await api<DeletionRequest[]>('/deletion-requests'));
+      if (canAcknowledge) setBanks(await api<Bank[]>('/banks?active_only=true'));
     } catch (error: any) { setMessage(error.message); }
   }
   useEffect(() => { void reload(); }, []);
@@ -147,6 +151,12 @@ export default function AccountingInbox({ cases, onExport, onChanged, user, sing
       await reload();
     });
   };
+  const canConfirmPcReceipt = ['ADMIN', 'OPERATIONS_MANAGER'].includes(user.role);
+  const confirmPcReceipt = (b: Batch) => run(`pc-${b.id}`, async () => {
+    await api('/transfer/batches/acknowledge', { method: 'POST', body: JSON.stringify({ batch_ids: [b.id] }) });
+    setMessage('دریافت بسته در رایانه تأیید شد.');
+    await reload();
+  });
   const requestDeletion = (c: any) => { setReasonText(''); setAsk({ kind: 'delete', id: c.id, plate: c.tractor_plate }); };
   const decide = (r: DeletionRequest, approve: boolean) => {
     if (!approve) { setReasonText(''); setAsk({ kind: 'reject', id: r.id, plate: r.tractor_plate }); return; }
@@ -213,10 +223,13 @@ export default function AccountingInbox({ cases, onExport, onChanged, user, sing
     <div className="panel"><div className="panel-head"><div><h2>{isAccountant ? 'بسته‌های دریافتی' : 'بسته‌های ارسال‌شده'}</h2><p>برای محدود کردن فهرست روی یک برچسب بزنید.</p></div>
       {!isAccountant && !singleUser && recipients.length > 0 && <select className="search" aria-label="فیلتر حسابدار" value={filterRecipient} onChange={e => setFilterRecipient(e.target.value)}><option value="">همه حسابداران</option>{recipients.map(r => <option key={r.id} value={r.id}>{r.full_name}</option>)}</select>}</div>
       {allTags.length > 0 && <div className="tag-filter"><button type="button" className={`tag-chip ${!filterTag ? 'active' : ''}`} onClick={() => setFilterTag('')}>همه</button><Tags tags={allTags} active={filterTag} onPick={t => setFilterTag(filterTag === t ? '' : t)} /></div>}
-      {shown.length ? <div className="table-wrap"><table><thead><tr><th>شماره بسته</th>{!isAccountant && !singleUser && <th>گیرنده</th>}<th>فرستنده</th><th>برچسب‌ها</th><th>تعداد تریلی</th><th>تاریخ</th><th>ساعت</th><th>وضعیت</th><th>عملیات</th></tr></thead><tbody>
+      {shown.length ? <div className="table-wrap"><table><thead><tr><th>شماره بسته</th>{!isAccountant && !singleUser && <th>گیرنده</th>}<th>فرستنده</th><th>برچسب‌ها</th><th>تعداد تریلی</th><th>تاریخ</th><th>ساعت</th><th>وضعیت</th><th>تحویل به رایانه</th><th>دریافت رایانه</th><th>عملیات</th></tr></thead><tbody>
         {shown.map(b => <tr key={b.id} className={b.status === 'DELIVERED' ? 'unread' : ''}><td className="mono">{b.batch_number}</td>{!isAccountant && !singleUser && <td>{b.recipient_name || '—'}</td>}<td>{b.sender_name || '—'}</td><td><Tags tags={b.tags} active={filterTag} onPick={t => setFilterTag(filterTag === t ? '' : t)} /></td><td>{formatNumber(b.case_count)}</td><td>{b.date_jalali}</td><td>{b.time}</td><td>{batchStatus(b.status)}</td>
+          <td>{b.transferred_at ? `${formatJalaliDateTime(b.transferred_at)}${b.transferred_by_name ? ` · ${b.transferred_by_name}` : ''}` : '—'}</td>
+          <td>{b.pc_acknowledged_at ? `${formatJalaliDateTime(b.pc_acknowledged_at)}${b.pc_acknowledged_by_name ? ` · ${b.pc_acknowledged_by_name}` : ''}` : '—'}</td>
           <td><div className="inline-actions"><button className="small-button" disabled={!online || busy === b.id} onClick={() => view(b)}>مشاهده تریلی‌ها</button><button className="small-button" disabled={!online || busy === b.id} onClick={() => download(b)}>دریافت ZIP</button>
-            {canAcknowledge && b.status !== 'ACKNOWLEDGED' && <button className="small-button" disabled={!online || busy === b.id || busy === `ack-${b.id}`} onClick={() => openAck(b)}>تأیید دریافت</button>}</div></td></tr>)}
+            {canAcknowledge && b.status !== 'ACKNOWLEDGED' && <button className="small-button" disabled={!online || busy === b.id || busy === `ack-${b.id}`} onClick={() => openAck(b)}>تأیید دریافت</button>}
+            {canConfirmPcReceipt && b.transferred_at && !b.pc_acknowledged_at && <button className="small-button" disabled={!online || busy === `pc-${b.id}`} onClick={() => confirmPcReceipt(b)}>تأیید دریافت رایانه</button>}</div></td></tr>)}
       </tbody></table></div> : <div className="empty"><div>▧</div><b>بسته‌ای برای نمایش وجود ندارد</b><p>{isAccountant ? 'هنوز چیزی برای شما ارسال نشده است.' : 'پس از ارسال، بسته‌ها اینجا دیده می‌شوند.'}</p></div>}
     </div>
 
@@ -241,16 +254,16 @@ export default function AccountingInbox({ cases, onExport, onChanged, user, sing
     </div>}
 
     {open && <div className="panel"><div className="panel-head"><div><h2>تریلی‌های بسته <span className="mono">{open.batch_number}</span></h2><p>{open.notes || 'بدون توضیح'}</p></div><div className="inline-actions">{showOpenBankAccount && open.cases?.length ? <button className="secondary" type="button" onClick={() => printBatchSummary(open)}>چاپ خلاصه بسته</button> : null}<button className="secondary" onClick={() => setOpen(null)}>بستن</button></div></div>
-      {open.cases?.length ? <div className="table-wrap"><table><thead><tr><th>شماره</th><th>پلاک</th><th>راننده</th><th>تعداد هزینه</th><th>جمع هزینه</th>{showOpenBankAccount && <th>حساب بانکی پرداخت</th>}{(isAccountant || (isAdmin && !singleUser)) && <th>حذف</th>}</tr></thead><tbody>
+      {open.cases?.length ? <div className="table-wrap"><table><thead><tr><th>شماره</th><th>پلاک</th><th>راننده</th><th>تعداد هزینه</th><th>جمع هزینه</th>{showOpenBankAccount && <th>حساب بانکی پرداخت</th>}{(isAccountant || ((isAdmin || isOpsManager) && !singleUser)) && <th>حذف</th>}</tr></thead><tbody>
         {open.cases.map((c: any) => <tr key={c.id}><td>{c.case_number}</td><td><PlateView value={c.tractor_plate} /></td><td>{c.driver?.full_name || '—'}</td><td>{formatNumber(c.expense_count || 0)}</td><td>{formatMoney(c.total_expenses_rial || 0)}</td>
           {showOpenBankAccount && <td>{c.bank_account || '—'}</td>}
-          {(isAccountant || (isAdmin && !singleUser)) && <td>{c.deletion_pending ? <span className="muted">منتظر تأیید مدیر</span> : <button className="small-button danger" disabled={busy === c.id} onClick={() => requestDeletion(c)}>درخواست حذف</button>}</td>}</tr>)}
+          {(isAccountant || ((isAdmin || isOpsManager) && !singleUser)) && <td>{c.sent_to_pc && !isOpsManager ? <span className="muted">فقط مدیر عملیات می‌تواند درخواست حذف دهد</span> : c.deletion_pending ? <span className="muted">منتظر تأیید مدیر سیستم</span> : <button className="small-button danger" disabled={busy === c.id} onClick={() => requestDeletion(c)}>درخواست حذف</button>}</td>}</tr>)}
       </tbody></table></div> : <div className="empty"><div>▧</div><b>تریلی‌ای در این بسته باقی نمانده است</b><p>تریلی‌های این بسته حذف شده‌اند.</p></div>}
     </div>}
 
-    {(isAdmin || isAccountant) && requests.length > 0 && <div className="panel"><div className="panel-head"><div><h2>سابقه درخواست‌های حذف</h2><p>{isAccountant ? 'درخواست‌های شما و نتیجه بررسی مدیر.' : 'همه درخواست‌ها و نتیجه آن‌ها.'}</p></div></div>
-      <div className="table-wrap"><table><thead><tr><th>پلاک</th><th>شماره</th>{isAdmin && <th>درخواست‌کننده</th>}<th>دلیل</th><th>تاریخ</th><th>وضعیت</th><th>توضیح مدیر</th></tr></thead><tbody>
-        {requests.map(r => <tr key={r.id}><td><PlateView value={r.tractor_plate} /></td><td>{r.case_number}</td>{isAdmin && <td>{r.requested_by_name}</td>}<td>{r.reason}</td><td>{r.date_jalali} {r.time}</td><td>{requestStatus[r.status]}</td><td>{r.decision_note || '—'}</td></tr>)}
+    {canSeeRequests && requests.length > 0 && <div className="panel"><div className="panel-head"><div><h2>سابقه درخواست‌های حذف</h2><p>{isAccountant ? 'درخواست‌های شما و نتیجه بررسی مدیر.' : 'همه درخواست‌ها و نتیجه آن‌ها.'}</p></div></div>
+      <div className="table-wrap"><table><thead><tr><th>پلاک</th><th>شماره</th>{(isAdmin || isOpsManager) && <th>درخواست‌کننده</th>}<th>دلیل</th><th>تاریخ</th><th>وضعیت</th><th>توضیح مدیر</th></tr></thead><tbody>
+        {requests.map(r => <tr key={r.id}><td><PlateView value={r.tractor_plate} /></td><td>{r.case_number}</td>{(isAdmin || isOpsManager) && <td>{r.requested_by_name}</td>}<td>{r.reason}</td><td>{r.date_jalali} {r.time}</td><td>{requestStatus[r.status]}</td><td>{r.decision_note || '—'}</td></tr>)}
       </tbody></table></div></div>}
   </section>;
 }

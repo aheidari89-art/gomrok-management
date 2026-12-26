@@ -99,7 +99,7 @@ def test_bank_report_excel_and_pdf_respect_filters(client, admin_headers):
     assert xlsx.status_code == 200, xlsx.text
     assert xlsx.headers['content-type'].startswith('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
     workbook = openpyxl.load_workbook(BytesIO(xlsx.content))
-    assert workbook.sheetnames == ['Accounts', 'BankLines']
+    assert workbook.sheetnames == ['Accounts', 'BankLines', 'Expenses']
     accounts_sheet = workbook['Accounts']
     headers = [cell.value for cell in accounts_sheet[1]]
     rows = list(accounts_sheet.iter_rows(min_row=2, values_only=True))
@@ -139,3 +139,54 @@ def test_bank_report_excel_and_pdf_respect_filters(client, admin_headers):
     assert empty_xlsx.status_code == 200
     empty_book = openpyxl.load_workbook(BytesIO(empty_xlsx.content))
     assert empty_book['Accounts'].max_row == 1 and empty_book['BankLines'].max_row == 1
+    assert empty_book['Expenses'].max_row == 1
+
+
+def test_bank_report_shows_truck_plate_owner_and_expense_details(client, admin_headers):
+    from test_accounting_bank_payment import add_expense, export_cases, make_bank, make_category, ready_case
+
+    owner = client.post('/api/owners', headers=admin_headers, json={'name': 'صاحب تریلی گزارش'}).json()
+    category = make_category(client, admin_headers, 'هزینه گزارش تریلی')
+    make_bank(client, admin_headers, 'حساب پرداخت جزئیات', opening=900000)
+    case = client.post('/api/cases', headers=admin_headers, json={
+        'tractor_plate': '77-707ج77', 'entry_at': '2026-11-08T10:00:00+03:30', 'cargo_owner_id': owner['id']}).json()
+    assert client.patch(f"/api/cases/{case['id']}", headers=admin_headers, json={
+        'cargo_owner_id': owner['id'], 'version': case['version']}).status_code == 200
+    add_expense(client, admin_headers, case['id'], category, 120000)
+    for version, target in ((2, 'IN_PROGRESS'), (3, 'READY_FOR_ACCOUNTING')):
+        body = {'version': version, 'target': target}
+        if target == 'READY_FOR_ACCOUNTING': body['no_pending_local_operations'] = True
+        assert client.post(f"/api/cases/{case['id']}/status", headers=admin_headers, json=body).status_code == 200
+    batch_id, batch_number = export_cases(client, admin_headers, [case])
+    _, accountant = make_accountant(client, admin_headers)
+    ack = client.post(f'/api/accounting/batches/{batch_id}/acknowledge', headers=accountant, json={
+        'notes': 'تأیید', 'payments': [{'case_id': case['id'], 'bank_account': 'حساب پرداخت جزئیات'}]})
+    assert ack.status_code == 200, ack.text
+
+    report = client.get('/api/reports/bank-accounts', headers=accountant,
+                        params={'bank_account': 'حساب پرداخت جزئیات'}).json()
+    payment = next(line for line in report['lines'] if line['reference'] == batch_number)
+    assert payment['tractor_plate'] == '77-707ج77'
+    assert payment['owner_name'] == 'صاحب تریلی گزارش'
+    assert len(report['expense_items']) == 1
+    item = report['expense_items'][0]
+    assert (item['tractor_plate'], item['owner_name'], item['category_name'], item['amount_rial']) == (
+        '77-707ج77', 'صاحب تریلی گزارش', 'هزینه گزارش تریلی', 120000)
+    assert item['expense_date_jalali'] and item['line_date_jalali']
+
+    xlsx = client.get('/api/reports/bank-accounts/export.xlsx', headers=accountant,
+                      params={'bank_account': 'حساب پرداخت جزئیات'})
+    assert xlsx.status_code == 200
+    book = openpyxl.load_workbook(BytesIO(xlsx.content))
+    line_headers = [cell.value for cell in book['BankLines'][1]]
+    line_row = dict(zip(line_headers, list(book['BankLines'].iter_rows(min_row=2, values_only=True))[0]))
+    assert (line_row['tractor_plate'], line_row['owner_name']) == ('77-707ج77', 'صاحب تریلی گزارش')
+    expense_headers = [cell.value for cell in book['Expenses'][1]]
+    expense_row = dict(zip(expense_headers, list(book['Expenses'].iter_rows(min_row=2, values_only=True))[0]))
+    assert (expense_row['category_name'], expense_row['amount_rial'], expense_row['tractor_plate'],
+            expense_row['owner_name']) == ('هزینه گزارش تریلی', 120000, '77-707ج77', 'صاحب تریلی گزارش')
+
+    pdf = client.get('/api/reports/bank-accounts/export.pdf', headers=accountant,
+                     params={'bank_account': 'حساب پرداخت جزئیات'})
+    assert pdf.status_code == 200
+    assert pdf.content.startswith(b'%PDF-') and pdf.content.rstrip().endswith(b'%%EOF')

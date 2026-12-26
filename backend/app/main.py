@@ -49,16 +49,26 @@ def _attach_service_log():
     logging.getLogger("gomrok").info("service log started")
 
 
+PLACEHOLDER_SECRET_MARKERS = ("change_this", "change_me", "replace_with", "change-me")
+
+
+def validate_production_settings() -> None:
+    """Refuse to start production with placeholder secrets, SQLite or wildcard CORS."""
+    if settings.environment.lower() != "production":
+        return
+    secret = settings.jwt_secret_key
+    if len(secret) < 48 or any(marker in secret.lower() for marker in PLACEHOLDER_SECRET_MARKERS):
+        raise RuntimeError("در محیط production باید JWT_SECRET_KEY قوی و اختصاصی تنظیم شود")
+    if settings.database_url.startswith("sqlite") and not settings.single_user_mode:
+        raise RuntimeError("در محیط production استفاده از PostgreSQL الزامی است")
+    if "*" in settings.cors_origin_list:
+        raise RuntimeError("CORS wildcard در محیط production مجاز نیست")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     from app.api.router import next_user_code
-    if settings.environment.lower() == "production":
-        if settings.jwt_secret_key.startswith("CHANGE_THIS") or len(settings.jwt_secret_key) < 48:
-            raise RuntimeError("در محیط production باید JWT_SECRET_KEY قوی و اختصاصی تنظیم شود")
-        if settings.database_url.startswith("sqlite") and not settings.single_user_mode:
-            raise RuntimeError("در محیط production استفاده از PostgreSQL الزامی است")
-        if "*" in settings.cors_origin_list:
-            raise RuntimeError("CORS wildcard در محیط production مجاز نیست")
+    validate_production_settings()
     Path(settings.upload_dir).mkdir(parents=True, exist_ok=True)
     Path(settings.export_dir).mkdir(parents=True, exist_ok=True)
     if settings.service_log_to_file:
@@ -105,9 +115,13 @@ async def lifespan(app: FastAPI):
         stop_backups.set()
 
 
+_api_docs_enabled = settings.environment.lower() != "production"
 app = FastAPI(title=settings.app_name, version=settings.app_version,
               description="API سامانه جامع مدیریت عملیات گمرکی و ترخیص تریلی",
-              docs_url="/docs", redoc_url="/redoc", lifespan=lifespan)
+              docs_url="/docs" if _api_docs_enabled else None,
+              redoc_url="/redoc" if _api_docs_enabled else None,
+              openapi_url="/openapi.json" if _api_docs_enabled else None,
+              lifespan=lifespan)
 
 _rate_limiter = SlidingWindowLimiter(settings.rate_limit_per_minute)
 _heavy_limiters = {name: SlidingWindowLimiter(settings.heavy_rate_limit_per_minute) for name in HEAVY_BUCKETS}
@@ -185,7 +199,10 @@ app.include_router(diagnostics_router, prefix="/api")
 
 @app.get("/")
 def root():
-    return {"name": settings.app_name, "version": settings.app_version, "docs": "/docs", "api": "/api"}
+    payload = {"name": settings.app_name, "version": settings.app_version, "api": "/api"}
+    if _api_docs_enabled:
+        payload["docs"] = "/docs"
+    return payload
 
 @app.get("/ready")
 def readiness():

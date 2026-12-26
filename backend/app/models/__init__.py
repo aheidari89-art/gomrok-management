@@ -79,6 +79,8 @@ class TruckCase(Base):
     cargo_description: Mapped[str | None] = mapped_column(Text, nullable=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(String(40), default="OPEN", index=True)
+    # True after the case's accounting batch is delivered to the desktop: read-only except for the operations manager.
+    sent_to_pc: Mapped[bool] = mapped_column(Boolean, default=False)
     created_by: Mapped[str] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
@@ -168,6 +170,8 @@ class BankLine(Base):
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     reference: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    # Truck case paid by this line; plain id so the statement survives a case deletion.
+    truck_case_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     debit_rial: Mapped[int] = mapped_column(BigInteger, default=0)
     credit_rial: Mapped[int] = mapped_column(BigInteger, default=0)
     title: Mapped[str | None] = mapped_column(String(160), nullable=True)
@@ -177,6 +181,19 @@ class BankLine(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
     version: Mapped[int] = mapped_column(Integer, default=1)
+
+
+class BankReconciliation(Base):
+    """One matched expense of a withdrawal bank line; a line can cover several expenses of one case."""
+    __tablename__ = "bank_reconciliations"
+    __table_args__ = (Index("ix_bank_reconciliations_line", "bank_line_id"),
+                      UniqueConstraint("expense_id", name="uq_bank_reconciliations_expense"))
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    bank_line_id: Mapped[str] = mapped_column(ForeignKey("bank_lines.id"))
+    expense_id: Mapped[str] = mapped_column(ForeignKey("expenses.id"))
+    match_type: Mapped[str] = mapped_column(String(10), default="AUTO")
+    matched_by: Mapped[str | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    matched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class Attachment(Base):
@@ -220,6 +237,7 @@ class ExportBatch(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     acknowledged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    acknowledged_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     idempotency_key: Mapped[str | None] = mapped_column(String(100), unique=True, index=True, nullable=True)
     archive_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
@@ -227,6 +245,11 @@ class ExportBatch(Base):
     # Accountant whose inbox receives this batch, and free-form tags (JSON list) for filtering.
     recipient_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     tags: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Sending an acknowledged batch to the desktop user; resent only by the operations manager.
+    transferred_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    transferred_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    pc_acknowledged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    pc_acknowledged_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
 
 
 class ExportBatchItem(Base):
@@ -267,6 +290,34 @@ class AppSetting(Base):
     __tablename__ = "app_settings"
     key: Mapped[str] = mapped_column(String(80), primary_key=True)
     value: Mapped[str] = mapped_column(Text)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class ReceivableFollowUp(Base):
+    """Collection follow-up for one case or one cargo owner: status, promise date and reminder.
+
+    target_type is CASE or OWNER. target_key is the case id, the owner id or 'none'.
+    Keys are plain ids so the follow-up survives a case or owner deletion.
+    """
+    __tablename__ = "receivable_followups"
+    target_type: Mapped[str] = mapped_column(String(10), primary_key=True)
+    target_key: Mapped[str] = mapped_column(String(36), primary_key=True)
+    status: Mapped[str] = mapped_column(String(20), default="NEW")
+    promise_date_jalali: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    reminder: Mapped[str | None] = mapped_column(Text, nullable=True)
+    updated_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class SavedSearchFilter(Base):
+    """Named global-search filters saved by one user."""
+    __tablename__ = "saved_search_filters"
+    __table_args__ = (UniqueConstraint("user_id", "name", name="uq_saved_search_filter_user_name"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(80))
+    filters_json: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 

@@ -1,3 +1,11 @@
+## 0.6.21
+- Oxin reports and tools now live in Gomrok: receivables aging with case and cargo-owner follow-up, case profit, the dashboard with period comparison and 12-month trend, bank statement import (Excel, CSV and PDF), bank reconciliation, data health checks, global search with saved filters, and the case breakdown by cargo type, owner, driver and plate. Every report has Excel and PDF output.
+- The case breakdown controls use two tidy rows: filters first, then the calculate, Excel and PDF buttons.
+- Transfer to PC and accounting batches gained bank account selection; acknowledging a batch creates the bank payment line with local wall time, so reports and date filters keep the right day and time on SQLite.
+- Production hardening: `/docs`, `/redoc` and `/openapi.json` are closed, placeholder JWT secrets such as `CHANGE_ME` are rejected, `start_windows.bat` catches `CHANGE_ME` values, and nginx keeps its security headers on the app shell.
+- The Windows backend bundle includes `pypdf` for PDF bank statement import.
+- Version 0.6.21.
+
 ## 0.6.20
 - The Windows desktop app now runs the multi-user layout by default, like the phone app: users and sessions, sync queue, daily transfer and phone imports are available. It connects to the central server (`http://localhost:8000/api` by default, the address can be changed and is remembered on the login screen) and has no local service or database, so it shares data and users with the phone. `GOMROK_EDITION=single` still starts the single-user edition with its own built-in service and database.
 - Document file names in the printed case summary and in the case documents list keep their direction, so the file extension stays at the end of the name.
