@@ -64,6 +64,20 @@ node ..\scripts\verify_windows_backend.cjs release\win-unpacked\resources\backen
 if errorlevel 1 exit /b 1
 node ..\scripts\verify_windows_installer.cjs release
 if errorlevel 1 exit /b 1
-echo Windows installer created under frontend\release.
+echo [STAGE] Copy Windows installer to dist
+cd /d "%~dp0.."
+set "INSTALLER="
+for %%F in ("frontend\release\Gomrok-Management-*-Setup.exe") do set "INSTALLER=%%~fF"
+if not defined INSTALLER (
+  echo [ERROR] Windows installer was not found under frontend\release.
+  exit /b 1
+)
+if not exist dist mkdir dist
+copy /y "%INSTALLER%" "dist\Gomrok-Management-Windows-Setup.exe" >nul
+if errorlevel 1 (
+  echo [ERROR] Could not copy the Windows installer to dist.
+  exit /b 1
+)
+echo Windows installer created under frontend\release and copied to dist\Gomrok-Management-Windows-Setup.exe.
 echo The installer bundles the local API and SQLite database. Runtime data is stored in the user's AppData folder.
 exit /b 0
