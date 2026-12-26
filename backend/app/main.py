@@ -4,6 +4,7 @@ from uuid import uuid4
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import select, text
@@ -26,6 +27,7 @@ from app.models import User
 from app.api.diagnostics import router as diagnostics_router
 from app.services.audit import current_device_id
 import logging
+import time
 import traceback
 from fastapi import Request
 from app.services.backup import start_auto_backup_loop
@@ -156,11 +158,12 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
 
 # Added before CORS, so CORS stays the outer layer and a 429 still carries CORS headers.
 app.add_middleware(RateLimitMiddleware)
+app.add_middleware(GZipMiddleware, minimum_size=1000)
 app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origin_list,
                    allow_credentials=True, allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
-                   allow_headers=["Authorization", "Content-Type", "If-Match", "X-Device-ID", "Idempotency-Key", "X-Local-Token"],
+                   allow_headers=["Authorization", "Content-Type", "If-Match", "X-Device-ID", "X-App-Version", "Idempotency-Key", "X-Local-Token"],
                    expose_headers=["Content-Disposition", "Retry-After", "X-Export-Batch-Id", "X-Export-Batch-Number",
-                                   "X-Export-SHA256", "X-Idempotent-Replay"])
+                                   "X-Export-SHA256", "X-Idempotent-Replay", "X-Response-Time-Ms"])
 
 _DEVICE_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,100}$")
 
@@ -173,6 +176,32 @@ async def device_context(request, call_next):
         return await call_next(request)
     finally:
         current_device_id.reset(token)
+
+
+@app.middleware("http")
+async def slow_request_monitor(request, call_next):
+    """Record API requests that are slower than the configured threshold in the error monitor."""
+    started = time.perf_counter()
+    response = await call_next(request)
+    elapsed_ms = (time.perf_counter() - started) * 1000
+    threshold = settings.slow_request_ms
+    if threshold > 0 and request.url.path.startswith("/api/") and elapsed_ms >= threshold:
+        try:
+            record_error(
+                "slow", "درخواست کند",
+                detail=f"{request.method} {request.url.path} in {int(round(elapsed_ms))} ms (status {response.status_code})",
+                path=request.url.path, method=request.method, status_code=response.status_code,
+                duration_ms=int(round(elapsed_ms)),
+                user=getattr(request.state, "auth_username", None),
+                user_id=getattr(request.state, "auth_user_id", None),
+                device_id=(request.headers.get("X-Device-ID") or "")[:100] or None,
+                app_version=(request.headers.get("X-App-Version") or settings.app_version)[:40],
+                user_agent=(request.headers.get("user-agent") or "")[:300] or None,
+                context={"query": str(request.url.query)[:500]},
+            )
+        except Exception:  # noqa: BLE001 - monitoring must never break a response
+            pass
+    return response
 
 @app.middleware("http")
 async def security_headers(request, call_next):

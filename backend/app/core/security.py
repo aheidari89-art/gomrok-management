@@ -5,7 +5,7 @@ import secrets
 import jwt
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError, VerificationError
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
@@ -57,6 +57,7 @@ def create_access_token(user: User, session_id: str) -> str:
 
 
 def get_current_user(
+    request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
     db: Session = Depends(get_db),
 ) -> User:
@@ -82,6 +83,10 @@ def get_current_user(
     user = db.get(User, payload["sub"])
     if not user or not user.is_active:
         raise HTTPException(status_code=401, detail="کاربر غیرفعال یا نامعتبر است")
+    # The slow-request monitor reads these strings after the endpoint finishes.
+    request.state.auth_user_id = user.id
+    request.state.auth_username = user.username
+    request.state.auth_role = user.role
     return user
 
 

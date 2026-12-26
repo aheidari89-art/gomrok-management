@@ -17,6 +17,7 @@ from app.core.config import settings
 from app.core.security import require_roles
 from app.db.session import get_db
 from app.models import User
+from app.services.errors import get_error_group
 
 router = APIRouter(prefix="/admin")
 admin_only = require_roles("ADMIN")
@@ -98,13 +99,9 @@ def _call_ai(log: str, context: str, token: str) -> dict:
         return json.loads(resp.read().decode("utf-8"))
 
 
-@router.post("/ai-diagnose")
-def ai_diagnose(data: DiagnoseIn, user: User = Depends(admin_only)):
-    token = _ai_token()
-    if not token:
-        raise HTTPException(400, "ابتدا کلید سرویس هوش مصنوعی را در بخش عیب‌یابی وارد کنید")
+def _ai_answer(log: str, context: str, token: str) -> dict:
     try:
-        result = _call_ai(data.log, data.context, token)
+        result = _call_ai(log, context, token)
     except urllib.error.HTTPError as exc:
         if exc.code == 401:
             raise HTTPException(400, "کلید سرویس هوش مصنوعی نادرست است")
@@ -119,3 +116,39 @@ def ai_diagnose(data: DiagnoseIn, user: User = Depends(admin_only)):
         raise HTTPException(502, "پاسخ سرویس هوش مصنوعی نامعتبر بود")
     return {"cause": str(result["cause"]), "severity": str(result.get("severity", "medium")),
             "steps": [str(s) for s in result.get("steps", [])][:20]}
+
+
+@router.post("/ai-diagnose")
+def ai_diagnose(data: DiagnoseIn, user: User = Depends(admin_only)):
+    token = _ai_token()
+    if not token:
+        raise HTTPException(400, "ابتدا کلید سرویس هوش مصنوعی را در بخش عیب‌یابی وارد کنید")
+    return _ai_answer(data.log, data.context, token)
+
+
+@router.post("/errors/{group_id}/ai-suggest")
+def ai_suggest_error(group_id: str, db: Session = Depends(get_db), user: User = Depends(admin_only)):
+    """Suggest a fix for one error group only after the admin explicitly asks; never edits code."""
+    token = _ai_token()
+    if not token:
+        raise HTTPException(400, "ابتدا کلید سرویس هوش مصنوعی را در بخش عیب‌یابی وارد کنید")
+    error = get_error_group(db, group_id, events_limit=5)
+    if not error:
+        raise HTTPException(404, "گروه خطا یافت نشد")
+    lines = [f"Source: {error['source']}", f"Message: {error['message']}", f"Path: {error['path']}",
+             f"Occurrences: {error['occurrence_count']}", f"First seen: {error['first_seen_at']}",
+             f"Last seen: {error['last_seen_at']}"]
+    for event in error["events"]:
+        lines.append("---")
+        lines.append(f"Ref: {event['ref']} | User: {event.get('user') or '-'} | Device: {event.get('device_id') or '-'}"
+                     f" | Version: {event.get('app_version') or '-'} | System: {event.get('system') or '-'}")
+        if event.get("method") or event.get("status_code") or event.get("duration_ms"):
+            lines.append(f"Request: {event.get('method') or ''} {event.get('path') or ''} status={event.get('status_code')} "
+                         f"duration_ms={event.get('duration_ms')}")
+        if event.get("detail"):
+            lines.append(str(event["detail"])[-4000:])
+        if event.get("sync_info"):
+            lines.append(f"Sync: {event['sync_info']}")
+    context = ("دیده‌بان خطای گامروک. علت احتمالی و مراحل پیشنهادی رفع را بده. "
+               "فقط پیشنهاد بده و هیچ کدی را تغییر نده.")
+    return {**_ai_answer("\n".join(lines)[:20000], context, token), "group_id": error["id"]}

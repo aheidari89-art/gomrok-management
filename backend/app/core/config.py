@@ -46,6 +46,10 @@ class Settings(BaseSettings):
     # Comma-separated IPs/CIDRs of reverse proxies allowed to name the client in
     # X-Forwarded-For / X-Real-IP. The Docker deployment sets the internal network.
     trusted_proxies: str = ""
+    # API requests slower than this are recorded in the error monitor. 0 disables slow-request capture.
+    slow_request_ms: int = 1500
+    # Short in-process cache for expensive report calculations; cleared after every commit.
+    report_cache_seconds: int = 15
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 

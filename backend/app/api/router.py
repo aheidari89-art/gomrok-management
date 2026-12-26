@@ -39,17 +39,18 @@ from app.db.session import get_db
 from app.models import (User, UserSession, Driver, CargoOwner, TruckCase, ExpenseCategory, Expense, Receipt,
                         BankAccount, BankLine, BankReconciliation, Attachment, ExportBatch, ExportBatchItem, CaseDeletionRequest, AuditLog,
                         ReceivableFollowUp, LoginThrottle, AppSetting, SavedSearchFilter, utcnow)
-from app.schemas import (ExportIn, DeletionRequestIn, DeletionDecisionIn, BackupSettingsIn, AuditRetentionIn, ClientErrorIn, LoginIn, UserCreate, UserUpdate, DriverIn, OwnerIn, CaseIn, CaseUpdate,
+from app.schemas import (ExportIn, DeletionRequestIn, DeletionDecisionIn, BackupSettingsIn, AuditRetentionIn, ClientErrorIn, ErrorResolveIn, LoginIn, UserCreate, UserUpdate, DriverIn, OwnerIn, CaseIn, CaseUpdate,
                          CategoryIn, ExpenseIn, ExpenseUpdate, ReceiptIn, ReceiptUpdate, BankIn, BankUpdate, BankLineIn, BankLineUpdate,
                          BankLineImportCommit, BankReconcileManualIn, StatusIn, AckIn, TransferSendIn, TransferAckIn, RefreshIn, DriverUpdate, OwnerUpdate,
                          PasswordChangeIn, ModulesIn, SingleUserLockIn, ReceivableFollowUpIn,
                          SearchFiltersIn, SavedSearchFilterIn)
 from app.services.jalali import (jalali_date, local_time, file_stamp, sql_bound, stored_jalali_date, stored_local,
                                   stored_local_time)
-from app.services.audit import log_action
+from app.services.audit import current_device_id, log_action
 from app.services.backup import (build_backup, get_backup_settings, save_backup_settings, list_backups,
                                  backup_folder, mirror_folder, save_backup_to_folder, last_auto_mirror_saved)
-from app.services.errors import record_error, recent_errors
+from app.services.errors import (error_group_dict, get_error_group, list_error_groups, record_error,
+                                 resolve_error_group)
 from app.services.audit_retention import get_retention, retention_status, save_retention
 from app.services.serials import next_case_number
 from app.services.reports_pdf import (build_bank_reconciliation_pdf, build_bank_report_pdf, build_case_breakdown_pdf,
@@ -70,6 +71,7 @@ from app.services.bank_reconcile import (auto_match_reconciliations, build_recon
 from app.services.health import check_data_health, fix_simple_health_issues
 from app.services.global_search import (SearchValidationError, delete_saved_filter, run_global_search,
                                         save_saved_filter, saved_filter_dict)
+from app.services.cache import report_cache
 
 router = APIRouter()
 log = logging.getLogger("gomrok")
@@ -573,14 +575,89 @@ def run_backup_to_folder(password: str | None = Query(default=None, max_length=2
     return {**result, "backups": list_backups(get_backup_settings(db))}
 
 
+def _error_monitor_query(
+        source: str | None = Query(default=None, pattern="^(server|app|sync|slow)$"),
+        status: str | None = Query(default=None, pattern="^(open|resolved|all)$"),
+        resolved: bool | None = Query(default=None),
+        q: str | None = Query(default=None, max_length=200),
+        user_name: str | None = Query(default=None, alias="user", max_length=80),
+        device_id: str | None = Query(default=None, max_length=100),
+        app_version: str | None = Query(default=None, max_length=40)) -> dict:
+    if resolved is not None and status is None:
+        status = "resolved" if resolved else "open"
+    return {"source": source, "status": status or "all", "q": q, "username": user_name,
+            "device_id": device_id, "app_version": app_version}
+
+
 @router.get("/admin/errors")
-def admin_errors(limit: int = Query(200, ge=1, le=500), user: User = Depends(require_roles(*ADMIN_ROLES))):
-    return recent_errors(limit)
+def admin_errors(filters: dict = Depends(_error_monitor_query), limit: int = Query(100, ge=1, le=500),
+                 db: Session = Depends(get_db), user: User = Depends(require_roles(*ADMIN_ROLES))):
+    """Grouped errors with filters (source, open/resolved, user/device/version/text)."""
+    return list_error_groups(db, **filters, limit=limit)
+
+
+@router.get("/admin/errors/export")
+def export_admin_errors(export_format: str = Query(default="csv", alias="format", pattern="^(csv|json)$"),
+                        filters: dict = Depends(_error_monitor_query), db: Session = Depends(get_db),
+                        user: User = Depends(require_roles(*ADMIN_ROLES))):
+    records = list_error_groups(db, **filters, limit=5000)
+    stamp = file_stamp()
+    if export_format == "json":
+        data = json.dumps(records, ensure_ascii=False, indent=1).encode("utf-8")
+        name, media = f"Gomrok-Errors-{stamp}.json", "application/json"
+    else:
+        buffer = io.StringIO()
+        writer = csv.writer(buffer)
+        writer.writerow(["اولین مشاهده", "آخرین مشاهده", "منبع", "کد پیگیری", "تعداد تکرار", "وضعیت",
+                         "آخرین کاربر", "دستگاه", "نسخه برنامه", "سیستم", "مسیر", "پیام", "یادداشت رفع"])
+        for item in records:
+            writer.writerow([item["first_seen_at"] or "", item["last_seen_at"] or "", item["source"],
+                             item["last_ref"] or "", item["occurrence_count"],
+                             "رفع شد" if item["resolved"] else "باز", item["last_user"] or "",
+                             item["last_device_id"] or "", item["last_app_version"] or "",
+                             item["last_system_info"] or "", item["path"] or "", item["message"],
+                             item["resolution_note"] or ""])
+        data = ("﻿" + buffer.getvalue()).encode("utf-8")
+        name, media = f"Gomrok-Errors-{stamp}.csv", "text/csv; charset=utf-8"
+    return StreamingResponse(io.BytesIO(data), media_type=media,
+                             headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+@router.get("/admin/errors/{group_id}")
+def admin_error_detail(group_id: str, events_limit: int = Query(100, ge=1, le=500),
+                       db: Session = Depends(get_db), user: User = Depends(require_roles(*ADMIN_ROLES))):
+    item = get_error_group(db, group_id, events_limit=events_limit)
+    if item is None:
+        raise HTTPException(404, "گروه خطا یافت نشد")
+    return item
+
+
+@router.post("/admin/errors/{group_id}/resolve")
+def resolve_admin_error(group_id: str, data: ErrorResolveIn | None = None, db: Session = Depends(get_db),
+                        user: User = Depends(require_roles(*ADMIN_ROLES))):
+    payload = data or ErrorResolveIn()
+    result = resolve_error_group(db, group_id, resolved=payload.resolved, actor_id=user.id, note=payload.note)
+    if result is None:
+        raise HTTPException(404, "گروه خطا یافت نشد")
+    group = result["group"]
+    log_action(db, user.id, "RESOLVE_ERROR" if payload.resolved else "REOPEN_ERROR", "ErrorGroup", group.id,
+               result["old"], result["new"])
+    db.commit()
+    db.refresh(group)
+    return error_group_dict(group)
 
 
 @router.post("/errors/client")
-def report_client_error(data: ClientErrorIn, user: User = Depends(get_current_user)):
-    ref = record_error("app", data.message, data.detail, data.path, user.username)
+def report_client_error(data: ClientErrorIn, request: Request, user: User = Depends(get_current_user)):
+    ref = record_error(
+        data.source, data.message, data.detail, data.path, user.username,
+        user_id=user.id,
+        system_info=data.system_info or (request.headers.get("user-agent") or "نامشخص")[:300],
+        device_id=data.device_id or request.headers.get("X-Device-ID") or current_device_id.get(),
+        app_version=data.app_version or request.headers.get("X-App-Version"),
+        user_agent=data.user_agent or request.headers.get("user-agent"),
+        sync_info=data.sync_info, context=data.context,
+    )
     return {"ref": ref}
 
 
@@ -1248,8 +1325,19 @@ def download_attachment(attachment_id: str, db: Session = Depends(get_db), user:
                         headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
 
 
+def _sync_utc_bound(db: Session, since: datetime) -> datetime:
+    """Comparison bound for created_at/updated_at columns (stored as UTC, naive on SQLite)."""
+    if db.get_bind().dialect.name == "sqlite":
+        value = since.astimezone(timezone.utc) if since.tzinfo is not None else since.replace(tzinfo=timezone.utc)
+        return value.replace(tzinfo=None)
+    return since if since.tzinfo is not None else since.replace(tzinfo=timezone.utc)
+
+
 @router.get("/sync/bootstrap")
-def sync_bootstrap(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def sync_bootstrap(since: datetime | None = Query(default=None), db: Session = Depends(get_db),
+                   user: User = Depends(get_current_user)):
+    now = utcnow()
+    bound = _sync_utc_bound(db, since) if since is not None else None
     case_stmt = select(TruckCase).options(joinedload(TruckCase.driver), joinedload(TruckCase.cargo_owner),
                                           joinedload(TruckCase.expenses), joinedload(TruckCase.attachments))
     if user.role == "RECORDER": case_stmt = case_stmt.where(TruckCase.created_by == user.id)
@@ -1257,25 +1345,43 @@ def sync_bootstrap(db: Session = Depends(get_db), user: User = Depends(get_curre
         # An accountant only receives the trailers that were sent to their own inbox.
         mine = select(ExportBatchItem.truck_case_id).join(ExportBatch, ExportBatch.id == ExportBatchItem.export_batch_id).where(ExportBatch.recipient_id == user.id)
         case_stmt = case_stmt.where(TruckCase.id.in_(mine))
-    if settings.single_user_mode:
-        # One database, one user, no device copy to keep in step: every unfinished trailer is always listed
-        # and the most recent finished ones fill the rest, instead of cutting the whole list at 500.
-        open_rows = db.scalars(case_stmt.where(TruckCase.status.in_(single_user.UNFINISHED_STATUSES))
-                               .order_by(TruckCase.entry_at.desc())).unique().all()
-        done_rows = db.scalars(case_stmt.where(TruckCase.status.notin_(single_user.UNFINISHED_STATUSES))
-                               .order_by(TruckCase.entry_at.desc()).limit(single_user.FINISHED_CASES_IN_LIST)).unique().all()
-        case_rows = sorted([*open_rows, *done_rows], key=lambda c: c.entry_at, reverse=True)
+    deleted_expense_ids: list[str] = []
+    if bound is not None:
+        # Incremental sync: rows whose business data changed after the device cursor.
+        changed_ids: set[str] = set(db.scalars(select(TruckCase.id).where(TruckCase.updated_at >= bound)).all())
+        changed_ids.update(db.scalars(select(Expense.truck_case_id).where(Expense.updated_at >= bound)).all())
+        changed_ids.update(db.scalars(select(Receipt.truck_case_id).where(Receipt.updated_at >= bound)).all())
+        changed_ids.update(db.scalars(select(Attachment.truck_case_id).where(Attachment.uploaded_at >= bound)).all())
+        deleted_expense_ids = list(db.scalars(select(Expense.id).where(Expense.is_deleted.is_(True),
+                                                                    Expense.updated_at >= bound)).all())
+        case_rows = (db.scalars(case_stmt.where(TruckCase.id.in_(changed_ids)).order_by(TruckCase.entry_at.desc()))
+                     .unique().all() if changed_ids else [])
+        driver_rows = db.scalars(select(Driver).where(Driver.updated_at >= bound).order_by(Driver.full_name)).all()
+        owner_rows = db.scalars(select(CargoOwner).where(CargoOwner.updated_at >= bound).order_by(CargoOwner.name)).all()
+        category_rows = db.scalars(select(ExpenseCategory).where(ExpenseCategory.is_active.is_(True),
+                                                                ExpenseCategory.updated_at >= bound)
+                                   .order_by(ExpenseCategory.sort_order)).all()
     else:
-        case_rows = db.scalars(case_stmt.order_by(TruckCase.entry_at.desc()).limit(500)).unique().all()
+        if settings.single_user_mode:
+            # One database, one user, no device copy to keep in step: every unfinished trailer is always listed
+            # and the most recent finished ones fill the rest, instead of cutting the whole list at 500.
+            open_rows = db.scalars(case_stmt.where(TruckCase.status.in_(single_user.UNFINISHED_STATUSES))
+                                   .order_by(TruckCase.entry_at.desc())).unique().all()
+            done_rows = db.scalars(case_stmt.where(TruckCase.status.notin_(single_user.UNFINISHED_STATUSES))
+                                   .order_by(TruckCase.entry_at.desc()).limit(single_user.FINISHED_CASES_IN_LIST)).unique().all()
+            case_rows = sorted([*open_rows, *done_rows], key=lambda c: c.entry_at, reverse=True)
+        else:
+            case_rows = db.scalars(case_stmt.order_by(TruckCase.entry_at.desc()).limit(500)).unique().all()
+        driver_rows = db.scalars(select(Driver).order_by(Driver.full_name)).all()
+        owner_rows = db.scalars(select(CargoOwner).order_by(CargoOwner.name)).all()
+        category_rows = db.scalars(select(ExpenseCategory).where(ExpenseCategory.is_active.is_(True))
+                                   .order_by(ExpenseCategory.sort_order)).all()
     case_ids = [c.id for c in case_rows]
     active_expenses = db.scalars(select(Expense).where(Expense.truck_case_id.in_(case_ids), Expense.is_deleted.is_(False))).all() if case_ids else []
     receipt_totals = dict(db.execute(select(Receipt.truck_case_id, func.sum(Receipt.amount_rial))
                                      .where(Receipt.truck_case_id.in_(case_ids), Receipt.is_deleted.is_(False))
                                      .group_by(Receipt.truck_case_id)).all()) if case_ids else {}
     attachment_rows = db.scalars(select(Attachment).where(Attachment.truck_case_id.in_(case_ids))).all() if case_ids else []
-    driver_rows = db.scalars(select(Driver).order_by(Driver.full_name)).all()
-    owner_rows = db.scalars(select(CargoOwner).order_by(CargoOwner.name)).all()
-    category_rows = db.scalars(select(ExpenseCategory).where(ExpenseCategory.is_active.is_(True)).order_by(ExpenseCategory.sort_order)).all()
     pending_delete_ids = set(db.scalars(select(CaseDeletionRequest.truck_case_id)
                                         .where(CaseDeletionRequest.status == "PENDING")).all()) if case_ids else set()
     case_items = []
@@ -1291,6 +1397,7 @@ def sync_bootstrap(db: Session = Depends(get_db), user: User = Depends(get_curre
         "cases": case_items,
         # Trailers removed after an approved deletion request, so devices drop their cached copy.
         "deleted_case_ids": list(db.scalars(select(CaseDeletionRequest.truck_case_id).where(CaseDeletionRequest.status == "APPROVED")).all()),
+        "deleted_expense_ids": deleted_expense_ids,
         "drivers": [driver_dict(x) for x in driver_rows],
         "owners": [owner_dict(x) for x in owner_rows],
         "categories": [category_dict(x) for x in category_rows],
@@ -1298,7 +1405,9 @@ def sync_bootstrap(db: Session = Depends(get_db), user: User = Depends(get_curre
         "attachments": [{"id": a.id, "truck_case_id": a.truck_case_id, "expense_id": a.expense_id,
                          "original_name": a.original_name, "content_type": a.content_type,
                          "size_bytes": a.size_bytes, "checksum": a.checksum, "uploaded_at": a.uploaded_at,
-                         "sync_status": a.sync_status} for a in attachment_rows]
+                         "sync_status": a.sync_status} for a in attachment_rows],
+        "incremental": bound is not None,
+        "server_time": now.isoformat(),
     }
 
 
@@ -2096,6 +2205,10 @@ def _dashboard_report(db: Session, user: User, period: str, anchor: datetime | N
     """Period cards with comparison to the previous month/year, a 12-month trend and open debt."""
     anchor_dt = anchor or utcnow()
     anchor_jalali = tuple(int(part) for part in (stored_jalali_date(anchor_dt) or "").split("/"))
+    cache_key = ("dashboard", user.id, user.role, period, anchor_jalali)
+    cached = report_cache.get(cache_key)
+    if cached is not None:
+        return cached
     start_day, end_day = dashboard_window(period, anchor_jalali)
     start_bound, end_bound = _day_start(db, start_day), _day_start(db, end_day)
     cases = _report_cases(db, user, None, None, [])
@@ -2109,9 +2222,16 @@ def _dashboard_report(db: Session, user: User, period: str, anchor: datetime | N
             model.occurred_at >= start_bound, model.occurred_at < end_bound)).all()
         return [{"at": moment, "amount_rial": int(amount or 0)} for moment, amount in rows]
 
-    open_debt = _receivables_aging_report(db, user, None)["totals"]["debt_rial"]
-    return build_dashboard([{"at": c.entry_at} for c in cases], events(Expense), events(Receipt),
-                           open_debt, period, anchor_jalali)
+    # Open debt uses the cases already loaded above instead of building the whole aging report again.
+    expense_totals = _expense_totals(db, case_ids)
+    receipt_totals = _receipt_totals(db, case_ids)
+    today = stored_local(utcnow()).date()
+    open_debt = sum(max(expense_totals.get(c.id, 0) - receipt_totals.get(c.id, 0), 0)
+                    for c in cases if stored_local(c.entry_at).date() <= today)
+    result = build_dashboard([{"at": c.entry_at} for c in cases], events(Expense), events(Receipt),
+                             open_debt, period, anchor_jalali)
+    report_cache.set(cache_key, result)
+    return result
 
 
 def _dashboard_query(period: str = Query(default="month", pattern="^(month|year)$"),

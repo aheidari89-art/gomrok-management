@@ -1,4 +1,6 @@
 import { getLocalDeviceId, isNativeAndroid } from '../platform/device';
+import { setSyncIdentity } from './session';
+import { APP_VERSION } from './version';
 const DESKTOP = (window as unknown as { gomrokDesktop?: { backendOrigin?: string; edition?: string } }).gomrokDesktop;
 // The single-user Windows edition uses its own built-in service and database. Every other build, including the
 // default Windows app, is a client of the central server like the phone app: localhost by default here, or the
@@ -26,6 +28,7 @@ export function setApiBase(value: string) {
   const v = normalizeApiBase(value);
   if (!v) return;
   API_BASE = v; localStorage.setItem(API_BASE_KEY, v);
+  setSyncIdentity(currentUser?.id || '', API_BASE);
 }
 // SECURITY: login state lives in memory only. Nothing about the session is written to disk, so every time the
 // app is opened (or the window is reloaded) the user must enter the username and password again.
@@ -43,7 +46,7 @@ export function setTokens(access: string, refresh: string) { token = access; ref
 export function setToken(value: string) { token = value; }
 /** The signed-in profile for this app run (memory only). */
 export function getSessionUser<T = any>(): T | null { return currentUser; }
-export function setSessionUser(user: any) { currentUser = user; }
+export function setSessionUser(user: any) { currentUser = user; setSyncIdentity(user?.id || '', API_BASE); }
 /** Called when the server rejects the session for good (refresh failed): the app returns to the login screen. */
 export function onSessionExpired(fn: (() => void) | null) { sessionExpiredHandler = fn; }
 export function hasToken() { return Boolean(token); }
@@ -58,7 +61,7 @@ export async function signInWithRefreshToken(refresh: string) {
   if (!response.ok) return null;
   const data = await response.json();
   setTokens(data.access_token, data.refresh_token);
-  if (data.user) currentUser = data.user;
+  if (data.user) { currentUser = data.user; setSyncIdentity(data.user.id || '', API_BASE); }
   return data.user || null;
 }
 /** Result of the last real probe. navigator.onLine is unreliable in the Android WebView: it stays true
@@ -72,7 +75,7 @@ export async function probeServer(timeoutMs = 4000): Promise<boolean> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch(`${API_BASE}/mode`, { headers: { 'X-Device-ID': deviceId() }, cache: 'no-store', signal: controller.signal });
+    const response = await fetch(`${API_BASE}/mode`, { headers: { 'X-Device-ID': deviceId(), 'X-App-Version': APP_VERSION }, cache: 'no-store', signal: controller.signal });
     // Any answer below 500 means the server is there, even when it refuses the request.
     serverUp = response.status < 500;
   } catch { serverUp = false; }
@@ -91,7 +94,7 @@ async function refreshAccessToken(): Promise<boolean> {
       });
       if (!response.ok) { setTokens('', ''); currentUser = null; sessionExpiredHandler?.(); return false; }
       const data = await response.json(); setTokens(data.access_token, data.refresh_token);
-      if (data.user) currentUser = data.user;
+      if (data.user) { currentUser = data.user; setSyncIdentity(data.user.id || '', API_BASE); }
       return true;
     } catch { return false; }
   })();
@@ -101,6 +104,7 @@ async function refreshAccessToken(): Promise<boolean> {
 async function request<T = any>(path: string, options: RequestInit = {}, allowRefresh = true): Promise<T> {
   const headers = new Headers(options.headers || {});
   headers.set('X-Device-ID', deviceId());
+  headers.set('X-App-Version', APP_VERSION);
   if (token) headers.set('Authorization', `Bearer ${token}`);
   if (options.body && !(options.body instanceof FormData) && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
   const response = await fetch(`${API_BASE}${path}`, { ...options, headers });
@@ -131,6 +135,7 @@ export async function login(username: string, password: string) {
     const result = await api<any>('/auth/login', { method: 'POST', body: JSON.stringify({ username, password }), signal: limit.signal });
     setTokens(result.access_token, result.refresh_token);
     currentUser = result.user;
+    setSyncIdentity(result.user?.id || '', API_BASE);
     return result.user;
   } finally { limit.cancel(); }
 }
@@ -152,10 +157,11 @@ export async function localSignIn() {
   const result = await api<any>('/auth/local-session', { method: 'POST', headers: secret ? { 'X-Local-Token': secret } : {} });
   setTokens(result.access_token, result.refresh_token);
   currentUser = result.user;
+  setSyncIdentity(result.user?.id || '', API_BASE);
   return result.user;
 }
 export async function logout() {
   try { if (token) await api('/auth/logout', { method: 'POST' }); } finally {
-    setTokens('', ''); currentUser = null;
+    setTokens('', ''); currentUser = null; setSyncIdentity('', API_BASE);
   }
 }

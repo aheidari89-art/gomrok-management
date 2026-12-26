@@ -1,6 +1,7 @@
 import { api, getSessionUser, serverReachable } from './api';
+import { clientErrorContext } from './errorContext';
 
-/** Unexpected app errors: shown to the user in plain words, kept on this device and sent to the server log for the admin. */
+/** Unexpected app errors: shown to the user in plain words, kept on this device and sent to the server monitor for the admin. */
 export type AppError = { at: string; message: string; detail?: string; path: string; ref?: string };
 const KEY = 'gm_error_log';
 type Listener = (e: AppError) => void;
@@ -16,14 +17,43 @@ export function friendlyMessage(raw: string): string {
   return raw || 'خطای ناشناخته رخ داد.';
 }
 
+function sendError(entry: AppError, raw: string, source: 'app' | 'sync' = 'app', syncInfo?: string) {
+  if (!serverReachable() || !getSessionUser()) return;
+  api('/errors/client', {
+    method: 'POST',
+    body: JSON.stringify({
+      message: raw.slice(0, 500),
+      detail: (entry.detail || '').slice(0, 4000),
+      path: entry.path.slice(0, 300),
+      source,
+      sync_info: syncInfo ? syncInfo.slice(0, 4000) : undefined,
+      ...clientErrorContext(),
+    }),
+  }).catch(() => {});
+}
+
 export function reportAppError(error: unknown) {
   const raw = error instanceof Error ? error.message : typeof error === 'string' ? error : JSON.stringify(error ?? '');
   const entry: AppError = { at: new Date().toISOString(), message: friendlyMessage(raw), detail: error instanceof Error ? error.stack : undefined, path: location.hash || location.pathname };
   const list = [entry, ...deviceErrors()].slice(0, 50);
   try { localStorage.setItem(KEY, JSON.stringify(list)); } catch { /* storage full */ }
   listeners.forEach(fn => fn(entry));
-  if (serverReachable() && getSessionUser())
-    api('/errors/client', { method: 'POST', body: JSON.stringify({ message: raw.slice(0, 500), detail: (entry.detail || '').slice(0, 4000), path: entry.path.slice(0, 300) }) }).catch(() => {});
+  sendError(entry, raw);
+}
+
+/** A failed sync queue item: sent as source=sync so the admin can filter sync errors separately. */
+export function reportSyncError(item: { id?: string; type?: string; attempts?: number; status?: string; error?: string; body?: any }, error: unknown) {
+  const anyError = error as any;
+  const raw = error instanceof Error ? error.message : typeof error === 'string' ? error : (anyError?.message || 'خطای همگام‌سازی');
+  const detail = anyError?.body ? JSON.stringify(anyError.body).slice(0, 2000) : (error instanceof Error ? error.stack : '');
+  const entry: AppError = { at: new Date().toISOString(), message: friendlyMessage(raw), detail, path: `/sync/${item.type || 'queue'}` };
+  const list = [entry, ...deviceErrors()].slice(0, 50);
+  try { localStorage.setItem(KEY, JSON.stringify(list)); } catch { /* storage full */ }
+  const syncInfo = JSON.stringify({
+    queue_id: item.id, type: item.type, attempts: item.attempts, status: item.status,
+    server_detail: item.body?.detail ?? anyError?.body?.detail ?? null, error: item.error ?? null,
+  });
+  sendError(entry, raw, 'sync', syncInfo);
 }
 
 let installed = false;

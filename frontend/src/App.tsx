@@ -9,7 +9,6 @@ import { standardizeImage } from './services/image';
 import { parseIranPlate, plateText } from './services/plate';
 import { PlateInput, PlateView } from './Plate';
 import { caseActions, caseNextStep } from './services/caseActions';
-import { ErrorsPanel } from './ErrorUi';
 import { type ModuleRules, canSeeModule, loadModuleRules, fetchModuleRules, AccountPage, ModulesPanel, BackupPanel, BackupSettingsPanel, AuditLogPanel, UserModulesEditor } from './AdminExtras';
 import { addQueue, allQueue, countPending, deleteLocal, getAllLocal, putLocal } from './offline/db';
 import { refreshLocalCache, syncPending, resolveConflict } from './offline/sync';
@@ -18,6 +17,7 @@ import ImportReviewPage from './ImportReviewPage';
 import AccountingInbox from './AccountingInbox';
 import TransferPage from './TransferPage';
 import DiagnosticsPage, { ConnectionDiagnostics, desktopBridge } from './DiagnosticsPage';
+import ErrorMonitorPage from './ErrorMonitorPage';
 import GlobalSearchPage from './GlobalSearchPage';
 import { createDevicePackage, downloadDevicePackage, encryptDevicePackage } from './transfer/device-package';
 import { isNativeAndroid } from './platform/device';
@@ -616,6 +616,7 @@ export default function App() {
         {user.role === 'ADMIN' && !singleUser && <NavButton active={view==='users'} onClick={()=>setView('users')} icon="users" short="کاربران">کاربران و نشست‌ها</NavButton>}
         <NavButton active={view==='account'} onClick={()=>setView('account')} icon="account" short="حساب من">{singleUser ? 'حساب من و قفل برنامه' : 'حساب من / تغییر رمز'}</NavButton>
         {user.role === 'ADMIN' && can('diagnostics') && <NavButton active={view==='diagnostics'} onClick={()=>setView('diagnostics')} icon="diagnostics" short="عیب‌یابی">عیب‌یابی</NavButton>}
+        {user.role === 'ADMIN' && <NavButton active={view==='errors'} onClick={()=>setView('errors')} icon="errors" short="خطاها">دیده‌بان خطا</NavButton>}
       </nav>
       <div className="sidebar-bottom"><div className="user-card"><div className="avatar">{user.full_name?.slice(0,1) || 'ک'}</div><div className="user-info"><b>{user.full_name}</b><small>{singleUser ? 'مالک · همه بخش‌ها' : `${roles[user.role] || user.role}${user.user_code ? ` · ${user.user_code}` : ''}`}</small></div></div>{(!singleUser || mode?.lock_enabled) && <button className="logout" onClick={signOut}>{singleUser ? 'قفل برنامه' : 'خروج از حساب'}</button>}</div>
     </aside>
@@ -676,6 +677,7 @@ export default function App() {
       {view==='settings' && <SettingsPage categories={categories} onSubmit={createCategory} onUpdate={updateCategory} user={user} />}
       {view==='users' && user.role === 'ADMIN' && <AdminUsersPage moduleRules={moduleRules} onModulesSaved={setModuleRules} />}
       {view==='diagnostics' && user.role === 'ADMIN' && <DiagnosticsPage />}
+      {view==='errors' && user.role === 'ADMIN' && <ErrorMonitorPage />}
       {view==='account' && <AccountPage user={user} mode={mode} onModeChange={setMode} />}
       <footer className="footer-note">واحد پول: ریال <span>•</span> تاریخ‌ها در نمایش به تقویم فارسی تبدیل می‌شوند <span>•</span> {singleUser ? 'همه اطلاعات در پایگاه داده اختصاصی همین رایانه ذخیره می‌شود؛ از بخش تنظیمات پشتیبان بگیرید.' : 'اطلاعات آفلاین تا زمان تأیید سرور فقط روی همین دستگاه در دسترس است.'}</footer>
     </main>
@@ -716,6 +718,7 @@ const NAV_ICON: Record<string, React.ReactNode> = {
   users: <><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c0-3.5 3-6 6.5-6s6.5 2.5 6.5 6"/><path d="M17 4.7a3.5 3.5 0 0 1 0 6.6"/><path d="M18.5 14.6c2 .8 3 2.8 3 5.4"/></>,
   account: <><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9"/><path d="M16 4h4v4"/></>,
   diagnostics: <><path d="M2 12h4l2-5 3 10 2-5h9"/></>,
+  errors: <><path d="M12 3l9 17H3z"/><path d="M12 9v5M12 17h.01"/></>,
   search: <><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></>,
 };
 function NavButton({ active, onClick, icon, short, children }: any) {
@@ -1416,7 +1419,6 @@ function AdminUsersPage({ moduleRules, onModulesSaved }: { moduleRules: ModuleRu
     <ModulesPanel rules={moduleRules} users={users} onSaved={onModulesSaved} />
     <BackupPanel />
     <BackupSettingsPanel />
-    <ErrorsPanel />
     <div className="panel"><div className="panel-head"><div><h2>نشست‌های فعال و غیرفعال</h2><p>نشست هر دستگاه همراه با آخرین فعالیت و امکان لغو دسترسی</p></div><b>{formatNumber(sessions.filter(s=>s.is_active).length)} فعال</b></div>
       {sessions.length ? <div className="table-wrap"><table><thead><tr><th>کاربر</th><th>دستگاه</th><th>نشانی IP</th><th>آخرین فعالیت</th><th>انقضا</th><th>وضعیت</th><th></th></tr></thead><tbody>{sessions.map(s=><tr key={s.id}><td>{s.full_name}<small className="block-muted">{s.username}</small></td><td>{s.device_id?.slice(0,12)||'نامشخص'}<small className="block-muted">{s.user_agent?.slice(0,42)||'—'}</small></td><td className="mono">{s.ip_address||'—'}</td><td>{dateText(s.last_used_at)}</td><td>{dateText(s.expires_at)}</td><td>{s.is_active?'فعال':'غیرفعال'}</td><td>{s.is_active&&<button className="small-button" onClick={()=>revoke(s.id)}>لغو نشست</button>}</td></tr>)}</tbody></table></div> : <EmptyState title="نشستی ثبت نشده است" text="پس از ورود کاربران، نشست‌های دستگاه در این قسمت نمایش داده می‌شود."/>}
     </div>

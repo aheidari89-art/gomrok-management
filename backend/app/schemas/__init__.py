@@ -75,6 +75,18 @@ class ClientErrorIn(BaseModel):
     message: str = Field(..., max_length=500)
     detail: str = Field("", max_length=4000)
     path: str = Field("", max_length=300)
+    source: str = Field(default="app", pattern="^(app|sync)$")
+    app_version: str | None = Field(default=None, max_length=40)
+    device_id: str | None = Field(default=None, max_length=100)
+    system_info: str | None = Field(default=None, max_length=300)
+    user_agent: str | None = Field(default=None, max_length=300)
+    sync_info: str | None = Field(default=None, max_length=4000)
+    context: str | None = Field(default=None, max_length=4000)
+
+
+class ErrorResolveIn(BaseModel):
+    resolved: bool = True
+    note: str | None = Field(default=None, max_length=500)
 
 
 class DriverIn(BaseModel):

@@ -337,3 +337,50 @@ class CaseDeletionRequest(Base):
     decision_note: Mapped[str | None] = mapped_column(Text, nullable=True)
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ErrorGroup(Base):
+    """One distinct error (server, app, sync or slow request) with all its occurrences grouped together."""
+    __tablename__ = "error_groups"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    fingerprint: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    source: Mapped[str] = mapped_column(String(20), index=True)
+    message: Mapped[str] = mapped_column(String(500))
+    path: Mapped[str] = mapped_column(String(300), default="")
+    occurrence_count: Mapped[int] = mapped_column(Integer, default=1)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    resolved_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    resolution_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Latest occurrence context for the admin list; every occurrence stays in ErrorEvent.
+    last_ref: Mapped[str | None] = mapped_column(String(20), nullable=True, index=True)
+    last_user: Mapped[str | None] = mapped_column(String(80), nullable=True, index=True)
+    last_user_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    last_device_id: Mapped[str | None] = mapped_column(String(100), nullable=True, index=True)
+    last_app_version: Mapped[str | None] = mapped_column(String(40), nullable=True, index=True)
+    last_system_info: Mapped[str | None] = mapped_column(String(300), nullable=True)
+
+
+class ErrorEvent(Base):
+    """One occurrence of an error with its tracking code, user, device, version and request context."""
+    __tablename__ = "error_events"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    ref: Mapped[str] = mapped_column(String(20), unique=True, index=True)
+    group_id: Mapped[str] = mapped_column(ForeignKey("error_groups.id", ondelete="CASCADE"), index=True)
+    source: Mapped[str] = mapped_column(String(20), index=True)
+    message: Mapped[str] = mapped_column(String(500))
+    detail: Mapped[str | None] = mapped_column(Text, nullable=True)
+    path: Mapped[str] = mapped_column(String(300), default="")
+    method: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    status_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    user_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    username: Mapped[str | None] = mapped_column(String(80), nullable=True, index=True)
+    system_info: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    device_id: Mapped[str | None] = mapped_column(String(100), nullable=True, index=True)
+    app_version: Mapped[str | None] = mapped_column(String(40), nullable=True, index=True)
+    user_agent: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    sync_info: Mapped[str | None] = mapped_column(Text, nullable=True)
+    context_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
