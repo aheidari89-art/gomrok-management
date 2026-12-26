@@ -410,6 +410,28 @@ def _stamp_head(url: str) -> None:
         log.warning("could not stamp new system database", exc_info=True)
 
 
+def upgrade_tenant_databases() -> None:
+    """Migrate every registered system database to the current Alembic head.
+
+    Docker migrates the main database before the API starts; new systems are stamped at head.
+    When a later release adds a migration, this brings the older tenant databases forward.
+    """
+    from alembic import command
+    from alembic.config import Config
+
+    backend_root = Path(__file__).resolve().parents[2]
+    with SessionLocal() as db:
+        rows = list(db.scalars(select(AppSystem).where(AppSystem.is_default.is_(False))))
+    for row in rows:
+        if not row.database_url:
+            continue
+        config = Config(str(backend_root / "alembic.ini"))
+        config.set_main_option("script_location", str(backend_root / "migrations"))
+        config.attributes["database_url"] = row.database_url
+        log.info("upgrading database of system %s", row.slug)
+        command.upgrade(config, "head")
+
+
 def initialize_tenant_database(url: str, admin: dict) -> None:
     """Create every table in a fresh system database and add its first ADMIN account."""
     from app.db.schema_guards import apply_development_guards

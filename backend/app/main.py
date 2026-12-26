@@ -8,6 +8,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import select, text
+from sqlalchemy.engine import make_url
 
 from app.api.router import router
 from app.core.client_ip import client_ip
@@ -67,6 +68,14 @@ def validate_production_settings() -> None:
         raise RuntimeError("در محیط production استفاده از PostgreSQL الزامی است")
     if "*" in settings.cors_origin_list:
         raise RuntimeError("CORS wildcard در محیط production مجاز نیست")
+    try:
+        db_password = make_url(settings.database_url).password or ""
+    except Exception:  # noqa: BLE001 - the database connection will report an invalid URL
+        db_password = ""
+    if any(marker in db_password.lower() for marker in PLACEHOLDER_SECRET_MARKERS):
+        raise RuntimeError("در محیط production باید POSTGRES_PASSWORD قوی و اختصاصی تنظیم شود")
+    if any(marker in settings.bootstrap_admin_password.lower() for marker in PLACEHOLDER_SECRET_MARKERS):
+        raise RuntimeError("در محیط production باید BOOTSTRAP_ADMIN_PASSWORD را از مقدار نمونه تغییر دهید")
 
 
 @asynccontextmanager
@@ -92,6 +101,9 @@ async def lifespan(app: FastAPI):
         from app.db.schema_guards import apply_development_guards
         apply_development_guards(engine)
     ensure_default_system()
+    if env_name not in {"test", "development"}:
+        from app.services.tenancy import upgrade_tenant_databases
+        upgrade_tenant_databases()
     with SessionLocal() as db:
         bootstrap_username = settings.bootstrap_admin_username.strip().lower()
         if not bootstrap_username or len(bootstrap_username) > 80:

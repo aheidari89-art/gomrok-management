@@ -34,6 +34,21 @@ def test_production_accepts_random_secret_and_requires_postgres(monkeypatch):
         validate_production_settings()
 
 
+def test_production_rejects_placeholder_database_password(monkeypatch):
+    production_settings(monkeypatch, 'a' * 48)
+    monkeypatch.setattr(settings, 'database_url',
+                        'postgresql+psycopg://gomrok:CHANGE_ME_STRONG_DB_PASSWORD@db:5432/gomrok')
+    with pytest.raises(RuntimeError, match='POSTGRES_PASSWORD'):
+        validate_production_settings()
+
+
+def test_production_rejects_placeholder_admin_password(monkeypatch):
+    production_settings(monkeypatch, 'a' * 48)
+    monkeypatch.setattr(settings, 'bootstrap_admin_password', 'CHANGE_ME_INITIAL_ADMIN_PASSWORD')
+    with pytest.raises(RuntimeError, match='BOOTSTRAP_ADMIN_PASSWORD'):
+        validate_production_settings()
+
+
 def test_production_hides_api_docs():
     env = {**os.environ, 'ENVIRONMENT': 'production', 'JWT_SECRET_KEY': 'x' * 64,
            'DATABASE_URL': 'postgresql+psycopg://gomrok:secret@127.0.0.1:1/gomrok',

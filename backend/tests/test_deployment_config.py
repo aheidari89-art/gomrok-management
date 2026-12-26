@@ -30,6 +30,12 @@ def test_compose_can_set_the_rate_limit_for_the_deployment_check():
     assert "RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-600}" in text
 
 
+def test_nginx_proxies_readiness_to_the_api():
+    text = NGINX.read_text(encoding="utf-8")
+    assert "location = /ready" in text
+    assert "proxy_pass http://api:8000/ready;" in text
+
+
 def test_uvicorn_trusts_proxy_headers_only_from_the_same_list():
     # "*" would let any container that reaches the API name its own client
     # address, so a caller could mint a fresh rate-limit bucket.

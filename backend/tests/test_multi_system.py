@@ -68,6 +68,15 @@ def test_system_has_its_own_database_and_users(client, admin_headers):
     assert cross.status_code == 200 and cross.json()[0]["declaration_number"] == "TENANT-1"
 
 
+def test_tenant_database_is_stamped_and_migrates_to_head(client, admin_headers):
+    from app.services.tenancy import upgrade_tenant_databases
+
+    system, admin_username = _new_system(client, admin_headers)
+    tenant_headers = _tenant_headers(client, system, admin_username)
+    upgrade_tenant_databases()
+    assert client.get("/api/users", headers=tenant_headers).status_code == 200
+
+
 def test_users_belong_to_one_system_only(client, admin_headers):
     system, admin_username = _new_system(client, admin_headers)
     tenant_headers = _tenant_headers(client, system, admin_username)
