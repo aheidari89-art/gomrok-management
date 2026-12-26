@@ -596,7 +596,6 @@ export default function App() {
     return <LoginScreen onSubmit={handleLogin} error={loginError} online={online} mode={mode} autoError={autoError} onRetry={() => setAutoError('')} biometricReady={bioReady} biometricBusy={bioBusy} onBiometric={handleBiometricLogin} />;
   }
 
-  const isManager = user.role === 'ADMIN' || user.role === 'OPERATIONS_MANAGER';
   return <div className="app-shell">
     <aside className="sidebar">
       <div className="brand"><div className="brand-mark">گ</div><div><b>مدیریت عملیات گمرکی</b><small>Gomrok Management</small></div></div>

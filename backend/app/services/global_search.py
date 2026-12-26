@@ -17,6 +17,7 @@ from app.models import (BankAccount, BankLine, Expense, Receipt, SavedSearchFilt
                         TruckCase, User, utcnow)
 from app.services.jalali import (gregorian_to_jalali, jalali_to_gregorian, stored_jalali_date,
                                  stored_local, stored_local_time)
+from app.services.normalization import latin_digits, normalize_search_text
 
 MAX_RESULTS = 400
 
@@ -51,21 +52,8 @@ RECEIPT_TYPE_LABELS = {
     "TRANSFER": "انتقال بانکی",
 }
 
-_DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
-
-
 class SearchValidationError(ValueError):
     """A user-facing search filter validation error."""
-
-
-def _clean_digits(value: str | None) -> str:
-    return (value or "").translate(_DIGITS)
-
-
-def normalize_search_text(value: str | None) -> str:
-    text = _clean_digits(value).replace("ي", "ی").replace("ك", "ک").replace("ة", "ه").casefold()
-    return " ".join(text.split())
-
 
 _ZERO_WIDTH = "\u200b\u200c\u200d\u200e\u200f\ufeff"
 
@@ -79,7 +67,7 @@ def normalize_jalali_filter_date(value: str | None, label: str) -> str | None:
     """Return a normalized 1405/08/01 Jalali date or None for an empty value."""
     if value is None:
         return None
-    text = _clean_digits(str(value)).strip().replace("-", "/")
+    text = latin_digits(str(value)).strip().replace("-", "/")
     if not text:
         return None
     parts = text.split("/")

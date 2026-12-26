@@ -1,6 +1,8 @@
 """Case breakdown report: group visible cases by cargo type, owner, driver or plate."""
 from __future__ import annotations
 
+from app.services.normalization import normalize_search_text
+
 # key -> (dimension label, label used when the case has no value in this dimension)
 BREAKDOWN_DIMENSIONS: dict[str, tuple[str, str]] = {
     "cargo_type": ("نوع محموله", "بدون نوع محموله"),
@@ -9,12 +11,6 @@ BREAKDOWN_DIMENSIONS: dict[str, tuple[str, str]] = {
     "tractor_plate": ("تریلی (پلاک)", "بدون پلاک"),
 }
 BREAKDOWN_DIMENSION_PATTERN = "^(" + "|".join(BREAKDOWN_DIMENSIONS) + ")$"
-_DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
-
-
-def _normalize(value: object) -> str:
-    text = str(value or "").translate(_DIGITS).replace("ي", "ی").replace("ك", "ک").replace("ة", "ه").casefold()
-    return " ".join(text.split())
 
 
 def build_case_breakdown(cases: list[dict], dimension: str, query: str | None = None,
@@ -23,12 +19,12 @@ def build_case_breakdown(cases: list[dict], dimension: str, query: str | None = 
     if dimension not in BREAKDOWN_DIMENSIONS:
         raise ValueError(f"unknown breakdown dimension: {dimension}")
     dimension_label, missing_label = BREAKDOWN_DIMENSIONS[dimension]
-    needle = _normalize(query)
+    needle = normalize_search_text(str(query or ""))
     buckets: dict[str, dict[str, int]] = {}
     for row in cases:
         raw = row.get(dimension)
         label = (str(raw).strip() if raw is not None else "") or missing_label
-        if needle and needle not in _normalize(label):
+        if needle and needle not in normalize_search_text(label):
             continue
         bucket = buckets.setdefault(label, {"case_count": 0, "expenses_rial": 0, "receipts_rial": 0})
         bucket["case_count"] += 1

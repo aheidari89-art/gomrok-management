@@ -16,10 +16,9 @@ from openpyxl.utils.datetime import from_excel
 from pypdf import PdfReader
 
 from app.services.jalali import app_tz, gregorian_to_jalali, jalali_to_gregorian, stored_local
+from app.services.normalization import latin_digits as normalize_digits
 
 SUPPORTED_BANK_IMPORT_FORMATS = {".xlsx": "xlsx", ".csv": "csv", ".pdf": "pdf"}
-
-_DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
 
 HEADER_ALIASES: dict[str, tuple[str, ...]] = {
     "date": ("تاریخ", "تاریخ تراکنش", "تاریخ عملیات", "تاریخ سند", "تاریخ ثبت",
@@ -42,10 +41,6 @@ PDF_TIME = re.compile(r"(?<!\d)(\d{1,2}:\d{2}(?::\d{2})?)(?!\d)")
 
 class BankImportError(ValueError):
     """A file-level problem that should be shown to the user."""
-
-
-def normalize_digits(value) -> str:
-    return str(value).translate(_DIGITS)
 
 
 def _clean_text(value) -> str:

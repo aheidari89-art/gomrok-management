@@ -20,7 +20,7 @@ def _days_apart(left: datetime, right: datetime) -> int:
     return abs((stored_naive(left).date() - stored_naive(right).date()).days)
 
 
-def _payment_case_number(title: str | None, description: str | None) -> str | None:
+def payment_case_number(title: str | None, description: str | None) -> str | None:
     """Read the case number from bank lines created by a trailer payment acknowledgement."""
     prefix, marker = "پرداخت هزینه تریلی ", " - بسته "
     description = description or ""
@@ -32,7 +32,7 @@ def _payment_case_number(title: str | None, description: str | None) -> str | No
 def _source_case_ids(db: Session, lines: list[BankLine]) -> dict[str, str]:
     """Case linked to each bank line, directly or through an older payment description."""
     numbers = {number for line in lines if not line.truck_case_id
-               and (number := _payment_case_number(line.title, line.description))}
+               and (number := payment_case_number(line.title, line.description))}
     by_number = ({case.case_number: case.id for case in db.scalars(
         select(TruckCase).where(TruckCase.case_number.in_(numbers))).all()} if numbers else {})
     result: dict[str, str] = {}
@@ -40,7 +40,7 @@ def _source_case_ids(db: Session, lines: list[BankLine]) -> dict[str, str]:
         if line.truck_case_id:
             result[line.id] = line.truck_case_id
         else:
-            number = _payment_case_number(line.title, line.description)
+            number = payment_case_number(line.title, line.description)
             if number in by_number:
                 result[line.id] = by_number[number]
     return result
@@ -223,7 +223,7 @@ def build_reconciliation_report(db: Session, bank_account: str | None = None,
         link = links[0] if expense_items else None
         source_case_id = source_cases.get(line.id)
         source_case = cases.get(source_case_id) if source_case_id else None
-        case_number = source_case.case_number if source_case else _payment_case_number(line.title, line.description)
+        case_number = source_case.case_number if source_case else payment_case_number(line.title, line.description)
         suggested_ids = [expense.id for expense in _suggest_match(
             line, unmatched_by_amount, unmatched_by_case, source_case_id)] if not expense_items else []
         matched = bool(expense_items)

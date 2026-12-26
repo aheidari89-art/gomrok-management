@@ -203,8 +203,8 @@ def test_bank_reconciliation_date_filter_and_exports(client, admin_headers):
     category = make_category(client, admin_headers, 'هزینه خروجی مغایرت')
     case = add_case(client, admin_headers, '33-333ب33')
     matched_expense = add_expense(client, admin_headers, case['id'], category, 500000, '2026-12-01T10:00:00+03:30')
-    unmatched_expense = add_expense(client, admin_headers, case['id'], category, 700000, '2026-12-02T10:00:00+03:30')
-    line = add_line(client, admin_headers, 500000, '2026-12-01T12:00:00+03:30', description='خرید تجهیزات')
+    add_expense(client, admin_headers, case['id'], category, 700000, '2026-12-02T10:00:00+03:30')
+    add_line(client, admin_headers, 500000, '2026-12-01T12:00:00+03:30', description='خرید تجهیزات')
     add_line(client, admin_headers, 900000, '2026-12-02T12:00:00+03:30', description='پرداخت بدون هزینه')
     assert client.post('/api/reports/bank-reconciliation/auto-match', headers=admin_headers).json()['matched_count'] == 1
     preview = report(client, admin_headers)

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from datetime import date
 
+from app.services.normalization import normalize_search_text
 from app.services.receivables_followup import (FOLLOWUP_LABELS, NO_OWNER_KEY, attach_followups,
                                                status_options)
 
@@ -22,12 +23,9 @@ BUCKETS: tuple[tuple[str, str, int | None], ...] = (
 BUCKET_COLUMNS: tuple[str, ...] = tuple(key for key, _label, _end in BUCKETS)
 BUCKET_LABELS: dict[str, str] = {key: label for key, label, _end in BUCKETS}
 
-_DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
-
-
 def _search_text(value: str | None) -> str:
     """Normalize digits, Arabic/Persian letters and separators for plate and case number search."""
-    text = (value or "").translate(_DIGITS).replace("ي", "ی").replace("ك", "ک").casefold()
+    text = normalize_search_text(value)
     return "".join(ch for ch in text if not ch.isspace() and ch not in "-–—_")
 
 

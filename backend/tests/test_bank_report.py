@@ -143,7 +143,7 @@ def test_bank_report_excel_and_pdf_respect_filters(client, admin_headers):
 
 
 def test_bank_report_shows_truck_plate_owner_and_expense_details(client, admin_headers):
-    from test_accounting_bank_payment import add_expense, export_cases, make_bank, make_category, ready_case
+    from test_accounting_bank_payment import add_expense, export_cases, make_bank, make_category
 
     owner = client.post('/api/owners', headers=admin_headers, json={'name': 'صاحب تریلی گزارش'}).json()
     category = make_category(client, admin_headers, 'هزینه گزارش تریلی')

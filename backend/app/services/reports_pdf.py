@@ -246,15 +246,6 @@ def _money(value) -> str:
     return f"منفی {abs(amount):,} ریال" if amount < 0 else f"{amount:,} ریال"
 
 
-def _text_join(values, sep="، ") -> str:
-    items = []
-    for value in values:
-        text = "" if value is None else str(value).strip()
-        if text and text not in items:
-            items.append(text)
-    return sep.join(items) or "—"
-
-
 class _DashboardTrendChart(Flowable):
     """Twelve-month expense/receipt bar chart drawn directly on the report canvas."""
 

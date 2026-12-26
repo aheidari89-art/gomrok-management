@@ -416,19 +416,10 @@ class ReceivableFollowUpIn(BaseModel):
     @field_validator("promise_date_jalali")
     @classmethod
     def valid_promise_date(cls, value):
-        if value is None:
-            return None
-        digits = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
-        text = value.translate(digits).strip().replace("-", "/")
-        if not text:
-            return None
-        parts = text.split("/")
-        if len(parts) != 3 or not all(p.isdigit() for p in parts):
-            raise ValueError("تاریخ قول پرداخت باید به شکل ۱۴۰۵/۱۰/۰۵ باشد")
-        jy, jm, jd = (int(p) for p in parts)
-        if not (1300 <= jy <= 1500 and 1 <= jm <= 12 and 1 <= jd <= 31):
-            raise ValueError("تاریخ قول پرداخت معتبر نیست")
-        return f"{jy:04d}/{jm:02d}/{jd:02d}"
+        try:
+            return normalize_jalali_filter_date(value, "تاریخ قول پرداخت")
+        except SearchValidationError as exc:
+            raise ValueError(str(exc)) from exc
 
     @field_validator("reminder")
     @classmethod

@@ -65,7 +65,8 @@ from app.services.dashboard import CARD_SPECS, build_dashboard, dashboard_window
 from app.services.bank_import import (SUPPORTED_BANK_IMPORT_FORMATS, BankImportError, parse_statement,
                                      row_fingerprint)
 from app.services.bank_reconcile import (auto_match_reconciliations, build_reconciliation_report,
-                                         manual_match_reconciliation, unmatch_reconciliation)
+                                         manual_match_reconciliation, payment_case_number,
+                                         unmatch_reconciliation)
 from app.services.health import check_data_health, fix_simple_health_issues
 from app.services.global_search import (SearchValidationError, delete_saved_filter, run_global_search,
                                         save_saved_filter, saved_filter_dict)
@@ -1503,18 +1504,30 @@ def _report_range_label(from_date: datetime | None, to_date: datetime | None) ->
     return "همه تاریخ‌ها"
 
 
-def _payment_case_number(title: str | None, description: str | None) -> str | None:
-    """Older payment lines have no case id; read the case number from their description."""
-    prefix, marker = "پرداخت هزینه تریلی ", " - بسته "
-    description = description or ""
-    if title != "پرداخت هزینه تریلی" or not description.startswith(prefix) or marker not in description:
-        return None
-    return description[len(prefix):description.index(marker)]
+XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def _report_prepared_at() -> str:
+    now = utcnow()
+    return f"{jalali_date(now)} {local_time(now)}"
+
+
+def _pdf_response(pdf: bytes, filename: str) -> StreamingResponse:
+    return StreamingResponse(io.BytesIO(pdf), media_type="application/pdf",
+                             headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+def _xlsx_response(wb: Workbook, filename: str) -> StreamingResponse:
+    output = io.BytesIO()
+    wb.save(output)
+    output.seek(0)
+    return StreamingResponse(output, media_type=XLSX_MEDIA_TYPE,
+                             headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
 
 def _is_trailer_payment_line(line: BankLine) -> bool:
     """True for bank lines made by a trailer expense acknowledgement, old or new."""
-    return bool(line.truck_case_id) or _payment_case_number(line.title, line.description) is not None
+    return bool(line.truck_case_id) or payment_case_number(line.title, line.description) is not None
 
 
 def _block_trailer_payment_edit(user: User, line: BankLine) -> None:
@@ -1572,7 +1585,7 @@ def _bank_report(db: Session, from_date: datetime | None, to_date: datetime | No
     # Payment lines made by batch acknowledgement carry plate, owner and expense details.
     case_ids = {cid for cid in line_case_ids.values() if cid}
     case_numbers = {number for line in lines
-                    if not line_case_ids[line["id"]] and (number := _payment_case_number(line["title"], line["description"]))}
+                    if not line_case_ids[line["id"]] and (number := payment_case_number(line["title"], line["description"]))}
     conditions = []
     if case_ids: conditions.append(TruckCase.id.in_(case_ids))
     if case_numbers: conditions.append(TruckCase.case_number.in_(case_numbers))
@@ -1584,7 +1597,7 @@ def _bank_report(db: Session, from_date: datetime | None, to_date: datetime | No
     expense_items = []
     for line in lines:
         case = (cases_by_id.get(line_case_ids[line["id"]] or "")
-                or cases_by_number.get(_payment_case_number(line["title"], line["description"]) or ""))
+                or cases_by_number.get(payment_case_number(line["title"], line["description"]) or ""))
         if not case:
             line.update({"case_number": None, "tractor_plate": None, "owner_name": None})
             continue
@@ -1666,10 +1679,8 @@ def export_bank_report_xlsx(from_date: datetime | None = None, to_date: datetime
     _format_report_sheet(ws)
     _format_report_sheet(lines_ws)
     _format_report_sheet(expenses_ws)
-    output = io.BytesIO(); wb.save(output); output.seek(0)
     filename = f"Gomrok-bank-accounts-{file_stamp()}.xlsx"
-    return StreamingResponse(output, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                             headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+    return _xlsx_response(wb, filename)
 
 
 @router.get("/reports/bank-accounts/export.pdf")
@@ -1679,12 +1690,10 @@ def export_bank_report_pdf(from_date: datetime | None = None, to_date: datetime 
     report = _bank_report(db, from_date, to_date, bank_account)
     if not report["accounts"]:
         raise HTTPException(404, "حساب بانکی برای گزارش یافت نشد")
-    now = utcnow()
-    prepared_at = f"{jalali_date(now)} {local_time(now)}"
+    prepared_at = _report_prepared_at()
     pdf = build_bank_report_pdf(report, _report_range_label(from_date, to_date), bank_account or "همه حساب‌ها", prepared_at)
     filename = f"Gomrok-bank-accounts-{file_stamp()}.pdf"
-    return StreamingResponse(io.BytesIO(pdf), media_type="application/pdf",
-                             headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+    return _pdf_response(pdf, filename)
 
 
 @router.get("/reports/bank-reconciliation")
@@ -1759,10 +1768,8 @@ def export_bank_reconciliation_xlsx(from_date: datetime | None = None, to_date: 
                            item["amount_rial"], safe_excel_text(item["description"])])
     for sheet in (ws, lines_ws, matched_ws, without_ws):
         _format_report_sheet(sheet)
-    output = io.BytesIO(); wb.save(output); output.seek(0)
     filename = f"Gomrok-bank-reconciliation-{file_stamp()}.xlsx"
-    return StreamingResponse(output, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                             headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+    return _xlsx_response(wb, filename)
 
 
 @router.get("/reports/bank-reconciliation/export.pdf")
@@ -1772,13 +1779,11 @@ def export_bank_reconciliation_pdf(from_date: datetime | None = None, to_date: d
     report = build_reconciliation_report(db, bank_account, from_date, to_date)
     if not report["available_accounts"]:
         raise HTTPException(404, "حساب بانکی برای گزارش یافت نشد")
-    now = utcnow()
-    prepared_at = f"{jalali_date(now)} {local_time(now)}"
+    prepared_at = _report_prepared_at()
     pdf = build_bank_reconciliation_pdf(report, _report_range_label(from_date, to_date),
                                         bank_account or "همه حساب‌ها", prepared_at)
     filename = f"Gomrok-bank-reconciliation-{file_stamp()}.pdf"
-    return StreamingResponse(io.BytesIO(pdf), media_type="application/pdf",
-                             headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+    return _pdf_response(pdf, filename)
 
 
 @router.get("/reports/data-health")
@@ -1808,22 +1813,18 @@ def export_data_health_xlsx(db: Session = Depends(get_db),
                           safe_excel_text(issue["reference"]), safe_excel_text(issue["message"])])
     for sheet in (summary_ws, issues_ws):
         _format_report_sheet(sheet)
-    output = io.BytesIO(); wb.save(output); output.seek(0)
     filename = f"Gomrok-data-health-{file_stamp()}.xlsx"
-    return StreamingResponse(output, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                             headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+    return _xlsx_response(wb, filename)
 
 
 @router.get("/reports/data-health/export.pdf")
 def export_data_health_pdf(db: Session = Depends(get_db),
                            user: User = Depends(require_roles(*FOLLOWUP_ROLES))):
     report = check_data_health(db)
-    now = utcnow()
-    prepared_at = f"{jalali_date(now)} {local_time(now)}"
+    prepared_at = _report_prepared_at()
     pdf = build_data_health_pdf(report, prepared_at)
     filename = f"Gomrok-data-health-{file_stamp()}.pdf"
-    return StreamingResponse(io.BytesIO(pdf), media_type="application/pdf",
-                             headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+    return _pdf_response(pdf, filename)
 
 
 FOLLOWUP_EXCEL_HEADERS = ("followup_status", "followup_label", "promise_date_jalali", "reminder")
@@ -1887,7 +1888,7 @@ def _receivables_aging_report(db: Session, user: User, as_of: datetime | None, o
                                    _followup_map(db, TARGET_CASE, case_ids), _followup_map(db, TARGET_OWNER))
 
 
-AGING_BUCKET_PATTERN = "^(d0_30|d31_60|d61_90|d91_plus)$"
+AGING_BUCKET_PATTERN = "^(" + "|".join(BUCKET_COLUMNS) + ")$"
 
 
 def _aging_query(as_of: datetime | None = None,
@@ -1934,22 +1935,18 @@ def export_receivables_aging_xlsx(filters: dict = Depends(_aging_query), db: Ses
                          "TRUE" if row["overdue"] else "FALSE", *_followup_excel_row(row)])
     _format_report_sheet(owners_ws)
     _format_report_sheet(cases_ws)
-    output = io.BytesIO(); wb.save(output); output.seek(0)
     filename = f"Gomrok-receivables-aging-{file_stamp()}.xlsx"
-    return StreamingResponse(output, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                             headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+    return _xlsx_response(wb, filename)
 
 
 @router.get("/reports/receivables-aging/export.pdf")
 def export_receivables_aging_pdf(filters: dict = Depends(_aging_query), db: Session = Depends(get_db),
                                  user: User = Depends(get_current_user)):
     aging = _receivables_aging_report(db, user, **filters)
-    now = utcnow()
-    prepared_at = f"{jalali_date(now)} {local_time(now)}"
+    prepared_at = _report_prepared_at()
     pdf = build_receivables_aging_pdf(aging, aging["as_of_jalali"], prepared_at)
     filename = f"Gomrok-receivables-aging-{file_stamp()}.pdf"
-    return StreamingResponse(io.BytesIO(pdf), media_type="application/pdf",
-                             headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+    return _pdf_response(pdf, filename)
 
 
 def _case_profit_report(db: Session, user: User, from_date: datetime | None, to_date: datetime | None,
@@ -2004,10 +2001,8 @@ def export_case_profit_xlsx(from_date: datetime | None = None, to_date: datetime
                totals["expenses_rial"], totals["receipts_rial"], totals["balance_rial"],
                totals["margin_percent"], None, None, *([None] * len(FOLLOWUP_EXCEL_HEADERS))])
     _format_report_sheet(ws)
-    output = io.BytesIO(); wb.save(output); output.seek(0)
     filename = f"Gomrok-case-profit-{file_stamp()}.xlsx"
-    return StreamingResponse(output, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                             headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+    return _xlsx_response(wb, filename)
 
 
 @router.get("/reports/case-profit/export.pdf")
@@ -2015,13 +2010,11 @@ def export_case_profit_pdf(from_date: datetime | None = None, to_date: datetime 
                            owner_id: str | None = Query(default=None, max_length=36),
                            db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     report = _case_profit_report(db, user, from_date, to_date, owner_id)
-    now = utcnow()
-    prepared_at = f"{jalali_date(now)} {local_time(now)}"
+    prepared_at = _report_prepared_at()
     owner_label = report["filters"]["owner_name"] or "همه صاحبان بار"
     pdf = build_case_profit_pdf(report, report["range_label"], owner_label, prepared_at)
     filename = f"Gomrok-case-profit-{file_stamp()}.pdf"
-    return StreamingResponse(io.BytesIO(pdf), media_type="application/pdf",
-                             headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+    return _pdf_response(pdf, filename)
 
 
 def _breakdown_query(
@@ -2077,24 +2070,18 @@ def export_case_breakdown_xlsx(filters: dict = Depends(_breakdown_query),
         ws.append(["جمع", totals["case_count"], totals["expenses_rial"], totals["receipts_rial"],
                    totals["balance_rial"], totals["avg_expense_rial"]])
         _format_report_sheet(ws)
-    output = io.BytesIO()
-    wb.save(output)
-    output.seek(0)
     filename = f"Gomrok-case-breakdown-{file_stamp()}.xlsx"
-    return StreamingResponse(output, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                             headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+    return _xlsx_response(wb, filename)
 
 
 @router.get("/reports/case-breakdown/export.pdf")
 def export_case_breakdown_pdf(filters: dict = Depends(_breakdown_query),
                               db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     report = _case_breakdown_report(db, user, **filters)
-    now = utcnow()
-    prepared_at = f"{jalali_date(now)} {local_time(now)}"
+    prepared_at = _report_prepared_at()
     pdf = build_case_breakdown_pdf(report, prepared_at)
     filename = f"Gomrok-case-breakdown-{file_stamp()}.pdf"
-    return StreamingResponse(io.BytesIO(pdf), media_type="application/pdf",
-                             headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+    return _pdf_response(pdf, filename)
 
 
 def _day_start(db: Session, day) -> datetime:
@@ -2138,7 +2125,7 @@ def report_dashboard(filters: dict = Depends(_dashboard_query), db: Session = De
     return _dashboard_report(db, user, **filters)
 
 
-def _dashboard_xlsx(report: dict) -> io.BytesIO:
+def _dashboard_xlsx(report: dict) -> Workbook:
     """Dashboard workbook: cards comparison, period ranges and 12-month trend with a bar chart."""
     current_label, previous_label = report["current"]["label"], report["previous"]["label"]
     wb = Workbook()
@@ -2196,8 +2183,7 @@ def _dashboard_xlsx(report: dict) -> io.BytesIO:
             row[6].number_format = '0.0"%"'
     for (cell,) in trend_ws.iter_rows(min_row=2, min_col=3, max_col=3):
         cell.number_format = "#,##0"
-    output = io.BytesIO(); wb.save(output); output.seek(0)
-    return output
+    return wb
 
 
 @router.get("/reports/dashboard/export.xlsx")
@@ -2205,21 +2191,17 @@ def export_dashboard_xlsx(filters: dict = Depends(_dashboard_query), db: Session
                           user: User = Depends(get_current_user)):
     report = _dashboard_report(db, user, **filters)
     filename = f"Gomrok-dashboard-{file_stamp()}.xlsx"
-    return StreamingResponse(_dashboard_xlsx(report),
-                             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                             headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+    return _xlsx_response(_dashboard_xlsx(report), filename)
 
 
 @router.get("/reports/dashboard/export.pdf")
 def export_dashboard_pdf(filters: dict = Depends(_dashboard_query), db: Session = Depends(get_db),
                          user: User = Depends(get_current_user)):
     report = _dashboard_report(db, user, **filters)
-    now = utcnow()
-    prepared_at = f"{jalali_date(now)} {local_time(now)}"
+    prepared_at = _report_prepared_at()
     pdf = build_dashboard_pdf(report, prepared_at)
     filename = f"Gomrok-dashboard-{file_stamp()}.pdf"
-    return StreamingResponse(io.BytesIO(pdf), media_type="application/pdf",
-                             headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+    return _pdf_response(pdf, filename)
 
 
 def _save_followup(db: Session, user: User, target_type: str, target_key: str, data: ReceivableFollowUpIn,
@@ -2272,12 +2254,10 @@ def export_report_pdf(from_date: datetime | None = None, to_date: datetime | Non
     expenses = _case_expenses(db, [c.id for c in cases])
     items = [_report_case_item(c, expenses.get(c.id, [])) for c in cases]
     range_label = _report_range_label(from_date, to_date)
-    now = utcnow()
-    prepared_at = f"{jalali_date(now)} {local_time(now)}"
+    prepared_at = _report_prepared_at()
     pdf = build_cases_report_pdf(items, range_label, prepared_at)
     filename = f"Gomrok-cases-{file_stamp()}.pdf"
-    return StreamingResponse(io.BytesIO(pdf), media_type="application/pdf",
-                             headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+    return _pdf_response(pdf, filename)
 
 
 def _format_report_sheet(ws) -> None:
@@ -2330,10 +2310,8 @@ def export_report_xlsx(report_type: str = Query(default="expenses", pattern="^(c
             ws.append([e.id, e.client_uuid, c.id, safe_excel_text(c.case_number), safe_excel_text(c.tractor_plate), safe_excel_text(e.category_name_snapshot),
                        e.expense_type_snapshot, e.amount_rial, stored_jalali_date(e.occurred_at), stored_local_time(e.occurred_at), safe_excel_text(e.description), e.created_by])
         _format_report_sheet(ws)
-    output = io.BytesIO(); wb.save(output); output.seek(0)
     filename = f"Gomrok-{report_type}-{file_stamp()}.xlsx"
-    return StreamingResponse(output, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                             headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+    return _xlsx_response(wb, filename)
 
 
 @router.get("/accounting/batches")

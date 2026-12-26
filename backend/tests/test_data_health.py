@@ -76,8 +76,8 @@ def test_data_health_finds_issues_and_fixes_simple_ones(client, admin_headers):
     make_bank(client, admin_headers)
     category = make_category(client, admin_headers)
     case = make_case(client, admin_headers, tractor_plate='66-666ب66')
-    expense = add_expense(client, admin_headers, case['id'], category, 100000,
-                          '2026-12-01T10:00:00+03:30', bank_account='حساب تعریف‌نشده')
+    add_expense(client, admin_headers, case['id'], category, 100000,
+                '2026-12-01T10:00:00+03:30', bank_account='حساب تعریف‌نشده')
     duplicate = add_expense(client, admin_headers, case['id'], category, 100000,
                             '2026-12-01T10:05:00+03:30', bank_account='حساب تعریف‌نشده')
     line_negative = add_line(client, admin_headers, 150000, '2026-12-01T11:00:00+03:30')

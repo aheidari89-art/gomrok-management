@@ -1,6 +1,6 @@
 """0.6.3: track sending acknowledged batches to the desktop user and their acknowledgement."""
 from alembic import op
-from app.db.schema_guards import BATCH_COLUMNS, ensure_batch_columns
+from app.db.schema_guards import ensure_batch_columns
 
 revision = "0013_batch_transfer_to_pc"
 down_revision = "0012_bank_line_case"
