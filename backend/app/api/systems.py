@@ -14,6 +14,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.api.router import next_user_code
 from app.core.security import hash_password, require_roles
 from app.db.session import SessionLocal
 from app.models import AppSystem, SystemMembership, User, UserSession, utcnow
@@ -68,34 +69,6 @@ def _role(value: str | None, fallback: str = "RECORDER") -> str:
     return role
 
 
-def _next_user_code(db: Session) -> str:
-    codes = db.scalars(select(User.user_code).where(User.user_code.is_not(None))).all()
-    numbers = [int(code[2:]) for code in codes if code and code.startswith("U-") and code[2:].isdigit()]
-    return f"U-{(max(numbers) + 1 if numbers else 1):04d}"
-
-
-def _upsert_membership(db: Session, system_id: str, user: User, role: str | None = None) -> SystemMembership:
-    username = user.username.strip().lower()
-    item = db.scalar(select(SystemMembership).where(
-        SystemMembership.system_id == system_id, SystemMembership.user_id == user.id))
-    duplicate = db.scalar(select(SystemMembership).where(
-        SystemMembership.system_id == system_id, func.lower(SystemMembership.username) == username,
-        SystemMembership.user_id != user.id))
-    if duplicate is not None:
-        raise HTTPException(409, "این نام کاربری در همین سیستم به حساب دیگری تعلق دارد")
-    if item is None:
-        item = SystemMembership(id=str(uuid4()), system_id=system_id, user_id=user.id, username=username,
-                                full_name=user.full_name, role=role or user.role, is_active=True)
-        db.add(item)
-    else:
-        item.username = username
-        item.full_name = user.full_name
-        item.role = role or user.role
-        item.is_active = bool(user.is_active)
-        item.updated_at = utcnow()
-    return item
-
-
 def _audit(db: Session, actor: User, action: str, entity_id: str, old_value=None, new_value=None) -> None:
     log_action(db, actor.id, action, "System", entity_id, old_value, new_value)
 
@@ -110,6 +83,64 @@ def _revoke_sessions(db: Session, user_id: str) -> None:
 def _require_username_free(username: str, system_id: str | None) -> None:
     if tenancy.username_used_by_other_system(username, system_id):
         raise HTTPException(409, "این نام کاربری در سیستم دیگری ثبت شده است؛ هر کاربر فقط به یک سیستم تعلق دارد")
+
+
+def _is_default_system(target: AppSystem) -> bool:
+    return bool(target.is_default or target.id == tenancy.DEFAULT_SYSTEM_ID)
+
+
+def _save_user_account(db: Session, username: str, password: str | None, full_name: str,
+                       role_override: str | None) -> User:
+    """Create or update an account in the database that stores the target system's users."""
+    user = db.scalar(select(User).where(func.lower(User.username) == username))
+    if user is None:
+        if not password:
+            raise HTTPException(422, "برای کاربر جدید رمز عبور را وارد کنید")
+        if len(full_name) < 2:
+            raise HTTPException(422, "نام کامل کاربر جدید را وارد کنید")
+        user = User(id=str(uuid4()), username=username, password_hash=hash_password(password),
+                    full_name=full_name, role=role_override or "RECORDER", is_active=True,
+                    user_code=next_user_code(db), allowed_modules=None)
+        db.add(user)
+        db.flush()
+        return user
+    new_role = role_override or user.role
+    if user.role == "ADMIN" and user.is_active and new_role != "ADMIN":
+        admins = db.scalar(select(func.count()).select_from(User).where(
+            User.role == "ADMIN", User.is_active.is_(True))) or 0
+        if admins <= 1:
+            raise HTTPException(409, "حداقل یک مدیر فعال باید در این سیستم باقی بماند")
+    revoked = False
+    if full_name:
+        if len(full_name) < 2:
+            raise HTTPException(422, "نام کامل کاربر نباید کوتاه باشد")
+        user.full_name = full_name
+    if new_role != user.role:
+        user.role = new_role
+        revoked = True
+    if password:
+        user.password_hash = hash_password(password)
+        revoked = True
+    if not user.is_active:
+        user.is_active = True
+        revoked = True
+    if revoked:
+        _revoke_sessions(db, user.id)
+    return user
+
+
+def _deactivate_user_account(db: Session, user: User | None, *, require_existing: bool = False) -> None:
+    if user is None:
+        if require_existing:
+            raise HTTPException(404, "کاربر یافت نشد")
+        return
+    if user.role == "ADMIN" and user.is_active:
+        admins = db.scalar(select(func.count()).select_from(User).where(
+            User.role == "ADMIN", User.is_active.is_(True))) or 0
+        if admins <= 1:
+            raise HTTPException(409, "حداقل یک مدیر فعال باید در این سیستم باقی بماند")
+    user.is_active = False
+    _revoke_sessions(db, user.id)
 
 
 @router.get("/auth/systems")
@@ -237,90 +268,19 @@ def _save_member_user(ctrl: Session, target: AppSystem, actor: User, data: Syste
         raise HTTPException(422, "رمز عبور نمی‌تواند خالی باشد")
     full_name = (data.full_name or "").strip()
 
-    if target.is_default or target.id == tenancy.DEFAULT_SYSTEM_ID:
-        user = ctrl.scalar(select(User).where(func.lower(User.username) == username))
-        if user is None:
-            if not password:
-                raise HTTPException(422, "برای کاربر جدید رمز عبور را وارد کنید")
-            if len(full_name) < 2:
-                raise HTTPException(422, "نام کامل کاربر جدید را وارد کنید")
-            user = User(id=str(uuid4()), username=username, password_hash=hash_password(password),
-                        full_name=full_name, role=role_override or "RECORDER", is_active=True,
-                        user_code=_next_user_code(ctrl), allowed_modules=None)
-            ctrl.add(user)
-            ctrl.flush()
-        else:
-            new_role = role_override or user.role
-            if user.role == "ADMIN" and user.is_active and new_role != "ADMIN":
-                admins = ctrl.scalar(select(func.count()).select_from(User).where(
-                    User.role == "ADMIN", User.is_active.is_(True))) or 0
-                if admins <= 1:
-                    raise HTTPException(409, "حداقل یک مدیر فعال باید در سامانه باقی بماند")
-            revoked = False
-            if full_name:
-                if len(full_name) < 2:
-                    raise HTTPException(422, "نام کامل کاربر نباید کوتاه باشد")
-                user.full_name = full_name
-            if new_role != user.role:
-                user.role = new_role
-                revoked = True
-            if password:
-                user.password_hash = hash_password(password)
-                revoked = True
-            if not user.is_active:
-                user.is_active = True
-                revoked = True
-            if revoked:
-                _revoke_sessions(ctrl, user.id)
-        membership = _upsert_membership(ctrl, target.id, user, role_override or user.role)
-        _audit(ctrl, actor, "SAVE_SYSTEM_MEMBER", target.id, new_value=_member_dict(membership))
-        ctrl.commit()
-        ctrl.refresh(membership)
-        return membership
-
-    factory = tenancy.session_factory_for_system_id(target.id)
-    with factory() as tenant_db:
-        user = tenant_db.scalar(select(User).where(func.lower(User.username) == username))
-        if user is None:
-            if not password:
-                raise HTTPException(422, "برای کاربر جدید رمز عبور را وارد کنید")
-            if len(full_name) < 2:
-                raise HTTPException(422, "نام کامل کاربر جدید را وارد کنید")
-            user = User(id=str(uuid4()), username=username, password_hash=hash_password(password),
-                        full_name=full_name, role=role_override or "RECORDER", is_active=True,
-                        user_code=_next_user_code(tenant_db), allowed_modules=None)
-            tenant_db.add(user)
-        else:
-            new_role = role_override or user.role
-            if user.role == "ADMIN" and user.is_active and new_role != "ADMIN":
-                admins = tenant_db.scalar(select(func.count()).select_from(User).where(
-                    User.role == "ADMIN", User.is_active.is_(True))) or 0
-                if admins <= 1:
-                    raise HTTPException(409, "حداقل یک مدیر فعال باید در این سیستم باقی بماند")
-            revoked = False
-            if full_name:
-                if len(full_name) < 2:
-                    raise HTTPException(422, "نام کامل کاربر نباید کوتاه باشد")
-                user.full_name = full_name
-            if new_role != user.role:
-                user.role = new_role
-                revoked = True
-            if password:
-                user.password_hash = hash_password(password)
-                revoked = True
-            if not user.is_active:
-                user.is_active = True
-                revoked = True
-            if revoked:
-                _revoke_sessions(tenant_db, user.id)
-        tenant_db.flush()
-        tenant_db.commit()
-        tenant_db.refresh(user)
-        membership = _upsert_membership(ctrl, target.id, user, role_override or user.role)
-        _audit(ctrl, actor, "SAVE_SYSTEM_MEMBER", target.id, new_value=_member_dict(membership))
-        ctrl.commit()
-        ctrl.refresh(membership)
-        return membership
+    if _is_default_system(target):
+        user = _save_user_account(ctrl, username, password, full_name, role_override)
+    else:
+        factory = tenancy.session_factory_for_system_id(target.id)
+        with factory() as tenant_db:
+            user = _save_user_account(tenant_db, username, password, full_name, role_override)
+            tenant_db.commit()
+            tenant_db.refresh(user)
+    membership = tenancy.upsert_membership(ctrl, target.id, user, role_override or user.role)
+    _audit(ctrl, actor, "SAVE_SYSTEM_MEMBER", target.id, new_value=_member_dict(membership))
+    ctrl.commit()
+    ctrl.refresh(membership)
+    return membership
 
 
 @router.post("/systems/{system_id}/members", status_code=201)
@@ -344,17 +304,8 @@ def remove_system_member(system_id: str, user_id: str, ctrl: Session = Depends(g
         raise HTTPException(404, "عضویت کاربر یافت نشد")
     old = _member_dict(membership)
 
-    if target.is_default or target.id == tenancy.DEFAULT_SYSTEM_ID:
-        user = ctrl.get(User, user_id)
-        if user is None:
-            raise HTTPException(404, "کاربر یافت نشد")
-        if user.role == "ADMIN" and user.is_active:
-            admins = ctrl.scalar(select(func.count()).select_from(User).where(
-                User.role == "ADMIN", User.is_active.is_(True))) or 0
-            if admins <= 1:
-                raise HTTPException(409, "حداقل یک مدیر فعال باید در سامانه باقی بماند")
-        user.is_active = False
-        _revoke_sessions(ctrl, user.id)
+    if _is_default_system(target):
+        _deactivate_user_account(ctrl, ctrl.get(User, user_id), require_existing=True)
         ctrl.delete(membership)
         _audit(ctrl, actor, "REMOVE_SYSTEM_MEMBER", target.id, old_value=old, new_value={"removed": True})
         ctrl.commit()
@@ -362,16 +313,8 @@ def remove_system_member(system_id: str, user_id: str, ctrl: Session = Depends(g
 
     factory = tenancy.session_factory_for_system_id(target.id)
     with factory() as tenant_db:
-        user = tenant_db.get(User, user_id)
-        if user is not None:
-            if user.role == "ADMIN" and user.is_active:
-                admins = tenant_db.scalar(select(func.count()).select_from(User).where(
-                    User.role == "ADMIN", User.is_active.is_(True))) or 0
-                if admins <= 1:
-                    raise HTTPException(409, "حداقل یک مدیر فعال باید در این سیستم باقی بماند")
-            user.is_active = False
-            _revoke_sessions(tenant_db, user.id)
-            tenant_db.commit()
+        _deactivate_user_account(tenant_db, tenant_db.get(User, user_id))
+        tenant_db.commit()
     ctrl.delete(membership)
     _audit(ctrl, actor, "REMOVE_SYSTEM_MEMBER", target.id, old_value=old, new_value={"removed": True})
     ctrl.commit()

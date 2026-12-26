@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from './services/api';
+import { ROLE_LABELS } from './types';
 
 type SystemRow = {
   id: string; slug: string; name: string; is_active: boolean; is_default: boolean;
@@ -8,10 +9,6 @@ type SystemRow = {
 type MemberRow = {
   id: string; system_id: string; user_id: string; username: string; full_name: string;
   role: string; is_active: boolean;
-};
-
-const ROLE_NAMES: Record<string, string> = {
-  ADMIN: 'مدیر سیستم', OPERATIONS_MANAGER: 'مدیر عملیات', RECORDER: 'ثبت‌کننده', ACCOUNTING: 'حسابداری',
 };
 
 export default function SystemsPage() {
@@ -202,7 +199,7 @@ export default function SystemsPage() {
             </label>
             <label>نقش
               <select name="role" defaultValue="RECORDER">
-                {Object.entries(ROLE_NAMES).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+                {Object.entries(ROLE_LABELS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
               </select>
             </label>
             <div className="form-actions">
@@ -221,7 +218,7 @@ export default function SystemsPage() {
                     <tr key={member.id}>
                       <td>{member.full_name}</td>
                       <td dir="ltr">{member.username}</td>
-                      <td>{ROLE_NAMES[member.role] || member.role}</td>
+                      <td>{ROLE_LABELS[member.role as keyof typeof ROLE_LABELS] || member.role}</td>
                       <td>{member.is_active ? 'فعال' : 'غیرفعال'}</td>
                       <td>
                         <button type="button" className="small-button danger" disabled={busy === member.user_id}

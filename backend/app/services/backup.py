@@ -111,26 +111,19 @@ def build_backup(db, include_documents: bool = True, password: str | None = None
     with zf:
         systems_meta: list[dict] = []
         if default_scope:
-            from app.services.tenancy import default_system_info, tenant_upload_dir
+            from app.services.tenancy import default_system_info
             main_system = default_system_info()
             counts = _backup_tables(zf, db, "")
-            files = _backup_files(zf, Path(tenant_upload_dir(db)), "documents/") if include_documents else 0
+            files = _backup_files(zf, Path(settings.upload_dir), "documents/") if include_documents else 0
             systems_meta.append({"slug": main_system["slug"], "name": main_system["name"], "is_default": True,
                                  "is_active": True, "tables": counts, "files": files})
             systems_meta.extend(_backup_tenant_systems(zf, db, include_documents))
         else:
-            from app.services.tenancy import tenant_upload_dir
             slug = str(db.info.get("system_slug") or "system")
             system_name = str(db.info.get("system_name") or slug)
             counts = _backup_tables(zf, db, "")
-            files = 0
-            if include_documents:
-                folder = Path(settings.systems_dir) / slug
-                if folder.is_dir():
-                    # Keep the tenant layout: documents/, exports/, accounting_inbox/.
-                    files = _backup_files(zf, folder, "")
-                else:
-                    files = _backup_files(zf, Path(tenant_upload_dir(db)), "documents/")
+            # The tenant folder keeps its layout: documents/, exports/, accounting_inbox/.
+            files = _backup_files(zf, Path(settings.systems_dir) / slug, "") if include_documents else 0
             systems_meta.append({"slug": slug, "name": system_name, "is_default": False, "is_active": True,
                                  "tables": counts, "files": files})
         now = utcnow()

@@ -13,6 +13,7 @@ import { type ModuleRules, canSeeModule, loadModuleRules, fetchModuleRules, Acco
 import { addQueue, allQueue, clearOfflineData, countPending, deleteLocal, getAllLocal, putLocal } from './offline/db';
 import { refreshLocalCache, syncPending, resolveConflict } from './offline/sync';
 import type { Bank, BankLine, BankLineImportPreview, BankReconciliationExpense, BankReconciliationLine, BankReconciliationReport, Category, Driver, Expense, Owner, QueueItem, Receipt, TruckCase, User } from './types';
+import { ROLE_LABELS } from './types';
 import ImportReviewPage from './ImportReviewPage';
 import AccountingInbox from './AccountingInbox';
 import TransferPage from './TransferPage';
@@ -45,7 +46,6 @@ function saveReportBlob(blob: Blob, filename: string) {
 const caseBalance = (c: TruckCase) => c.balance_rial ?? ((c.total_expenses_rial || (c.expenses || []).reduce((s, e) => s + e.amount_rial, 0)) - (c.total_receipts_rial || 0));
 const isAllowedDocument = (file: File) => { const ext = file.name.toLowerCase().split('.').pop(); return ['jpg','jpeg','png','pdf'].includes(ext || '') && ['image/jpeg','image/png','application/pdf',''].includes(file.type); };
 const dateText = (value?: string) => formatJalaliDateTime(value);
-const roles: Record<string,string> = { ADMIN: 'مدیر سیستم', OPERATIONS_MANAGER: 'مدیر عملیات', RECORDER: 'ثبت‌کننده', ACCOUNTING: 'حسابداری' };
 const statusNames: Record<string,string> = { OPEN: 'باز', IN_PROGRESS: 'در حال ترخیص', READY_FOR_ACCOUNTING: 'آماده حسابداری', EXPORTED: 'ارسال‌شده', CLOSED: 'بسته‌شده' };
 const STALLED_AFTER_DAYS = 7;
 const fallbackBreakdownDimensions = [{ key: 'cargo_type', label: 'نوع محموله' }, { key: 'cargo_owner', label: 'صاحب بار' }, { key: 'driver_name', label: 'راننده' }, { key: 'tractor_plate', label: 'تریلی (پلاک)' }];
@@ -643,7 +643,7 @@ export default function App() {
         {user.role === 'ADMIN' && can('diagnostics') && <NavButton active={view==='diagnostics'} onClick={()=>setView('diagnostics')} icon="diagnostics" short="عیب‌یابی">عیب‌یابی</NavButton>}
         {user.role === 'ADMIN' && <NavButton active={view==='errors'} onClick={()=>setView('errors')} icon="errors" short="خطاها">دیده‌بان خطا</NavButton>}
       </nav>
-      <div className="sidebar-bottom"><div className="user-card"><div className="avatar">{user.full_name?.slice(0,1) || 'ک'}</div><div className="user-info"><b>{user.full_name}</b><small>{singleUser ? 'مالک · همه بخش‌ها' : `${roles[user.role] || user.role}${user.user_code ? ` · ${user.user_code}` : ''}`}</small></div></div>{(!singleUser || mode?.lock_enabled) && <button className="logout" onClick={signOut}>{singleUser ? 'قفل برنامه' : 'خروج از حساب'}</button>}</div>
+      <div className="sidebar-bottom"><div className="user-card"><div className="avatar">{user.full_name?.slice(0,1) || 'ک'}</div><div className="user-info"><b>{user.full_name}</b><small>{singleUser ? 'مالک · همه بخش‌ها' : `${ROLE_LABELS[user.role] || user.role}${user.user_code ? ` · ${user.user_code}` : ''}`}</small></div></div>{(!singleUser || mode?.lock_enabled) && <button className="logout" onClick={signOut}>{singleUser ? 'قفل برنامه' : 'خروج از حساب'}</button>}</div>
     </aside>
     <main className="main-area">
       {updateInfo && !updateFlow && (
@@ -1442,18 +1442,17 @@ function AdminUsersPage({ moduleRules, onModulesSaved }: { moduleRules: ModuleRu
     if (!password) { setMessage('رمز جدید را وارد کنید.'); return; }
     await update(id, { password }); setPasswords(old => ({ ...old, [id]: '' }));
   }
-  const roleLabels: Record<string,string> = { ADMIN: 'مدیر سیستم', OPERATIONS_MANAGER: 'مدیر عملیات', RECORDER: 'ثبت‌کننده', ACCOUNTING: 'حسابداری' };
   return <section className="content"><PageTitle title="مدیریت کاربران و نشست‌ها" subtitle="ایجاد کاربر، تعیین نقش، غیرفعال‌سازی حساب، بازنشانی رمز و لغو نشست دستگاه‌ها" action={<button className="secondary" onClick={reload} disabled={loading}>بازخوانی</button>}/>
     {message && <div className="notice" role="status"><span>{message}</span><button onClick={()=>setMessage('')}>×</button></div>}
     <form className="panel form-panel" onSubmit={create}><h2>ایجاد کاربر جدید</h2><div className="form-grid">
       <Field label="نام کاربری *"><input name="username" required minLength={3} maxLength={80} autoComplete="off"/></Field>
       <Field label="نام و نام خانوادگی *"><input name="full_name" required minLength={2}/></Field>
       <Field label="شماره موبایل"><input name="mobile" inputMode="tel"/></Field>
-      <Field label="نقش *"><select name="role"><option value="RECORDER">ثبت‌کننده</option><option value="OPERATIONS_MANAGER">مدیر عملیات</option><option value="ACCOUNTING">حسابداری</option><option value="ADMIN">مدیر سیستم</option></select></Field>
+      <Field label="نقش *"><select name="role" defaultValue="RECORDER">{['RECORDER','OPERATIONS_MANAGER','ACCOUNTING','ADMIN'].map(key=><option key={key} value={key}>{ROLE_LABELS[key as keyof typeof ROLE_LABELS]}</option>)}</select></Field>
       <Field label="رمز اولیه *"><input name="password" type="password" required autoComplete="new-password"/></Field>
     </div><div className="form-footer"><span className="muted">رمز عبور به‌صورت هش‌شده ذخیره می‌شود.</span><button className="primary" type="submit">ایجاد کاربر</button></div></form>
     <div className="panel"><div className="panel-head"><div><h2>کاربران سامانه</h2><p>{formatNumber(users.length)} حساب کاربری</p></div></div>
-      {users.length ? <div className="table-wrap"><table><thead><tr><th>شناسه</th><th>کاربر</th><th>نام کاربری</th><th>نقش</th><th>وضعیت</th><th>بخش‌های قابل مشاهده</th><th>تعیین / تغییر رمز</th></tr></thead><tbody>{users.map(u=><tr key={u.id}><td className="mono">{u.user_code || u.id.slice(0,8)}</td><td>{u.full_name}</td><td className="mono">{u.username}</td><td><select aria-label={`نقش ${u.full_name}`} value={u.role} onChange={e=>update(u.id,{role:e.target.value})}>{Object.entries(roleLabels).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></td><td><button className={u.is_active?'small-button':'secondary small-button'} onClick={()=>update(u.id,{is_active:!u.is_active})}>{u.is_active?'فعال · غیرفعال‌سازی':'غیرفعال · فعال‌سازی'}</button></td><td><UserModulesEditor value={u.allowed_modules ?? null} onSave={(m)=>update(u.id,{allowed_modules:m})} /></td><td><div className="inline-actions"><input type="password" placeholder="رمز جدید" value={passwords[u.id]||''} onChange={e=>setPasswords(old=>({...old,[u.id]:e.target.value}))}/><button className="small-button" onClick={()=>resetPassword(u.id)}>ثبت</button></div></td></tr>)}</tbody></table></div> : <EmptyState title="کاربری یافت نشد" text="برای شروع، یک حساب جدید ایجاد کنید."/>}
+      {users.length ? <div className="table-wrap"><table><thead><tr><th>شناسه</th><th>کاربر</th><th>نام کاربری</th><th>نقش</th><th>وضعیت</th><th>بخش‌های قابل مشاهده</th><th>تعیین / تغییر رمز</th></tr></thead><tbody>{users.map(u=><tr key={u.id}><td className="mono">{u.user_code || u.id.slice(0,8)}</td><td>{u.full_name}</td><td className="mono">{u.username}</td><td><select aria-label={`نقش ${u.full_name}`} value={u.role} onChange={e=>update(u.id,{role:e.target.value})}>{Object.entries(ROLE_LABELS).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></td><td><button className={u.is_active?'small-button':'secondary small-button'} onClick={()=>update(u.id,{is_active:!u.is_active})}>{u.is_active?'فعال · غیرفعال‌سازی':'غیرفعال · فعال‌سازی'}</button></td><td><UserModulesEditor value={u.allowed_modules ?? null} onSave={(m)=>update(u.id,{allowed_modules:m})} /></td><td><div className="inline-actions"><input type="password" placeholder="رمز جدید" value={passwords[u.id]||''} onChange={e=>setPasswords(old=>({...old,[u.id]:e.target.value}))}/><button className="small-button" onClick={()=>resetPassword(u.id)}>ثبت</button></div></td></tr>)}</tbody></table></div> : <EmptyState title="کاربری یافت نشد" text="برای شروع، یک حساب جدید ایجاد کنید."/>}
     </div>
     <ModulesPanel rules={moduleRules} users={users} onSaved={onModulesSaved} />
     <BackupPanel />

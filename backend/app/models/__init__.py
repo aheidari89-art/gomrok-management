@@ -380,8 +380,7 @@ class SystemMembership(Base):
     """Which users belong to a system and with which role (snapshot of the tenant user account)."""
     __tablename__ = "system_memberships"
     __table_args__ = (UniqueConstraint("system_id", "user_id", name="uq_system_memberships_user"),
-                      UniqueConstraint("system_id", "username", name="uq_system_memberships_username"),
-                      Index("ix_system_memberships_system", "system_id"))
+                      UniqueConstraint("system_id", "username", name="uq_system_memberships_username"))
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     system_id: Mapped[str] = mapped_column(ForeignKey("systems.id", ondelete="CASCADE"), index=True)
     user_id: Mapped[str] = mapped_column(String(36), index=True)

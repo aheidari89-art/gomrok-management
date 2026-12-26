@@ -1,4 +1,7 @@
 export type Role = 'ADMIN' | 'OPERATIONS_MANAGER' | 'RECORDER' | 'ACCOUNTING';
+export const ROLE_LABELS: Record<Role, string> = {
+  ADMIN: 'مدیر سیستم', OPERATIONS_MANAGER: 'مدیر عملیات', RECORDER: 'ثبت‌کننده', ACCOUNTING: 'حسابداری',
+};
 export type DashboardCard = { value: number; previous: number | null; delta_percent: number | null };
 export type DashboardTrendMonth = { key: string; label: string; case_count: number; expenses_rial: number; receipts_rial: number };
 export type DashboardReport = { period: 'month' | 'year'; anchor_jalali: string; current: { label: string; from_jalali: string; to_jalali: string }; previous: { label: string; from_jalali: string; to_jalali: string }; cards: { case_count: DashboardCard; expenses_rial: DashboardCard; receipts_rial: DashboardCard; balance_rial: DashboardCard; open_debt_rial: DashboardCard }; trend: DashboardTrendMonth[] };

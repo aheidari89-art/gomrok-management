@@ -40,7 +40,6 @@ def upgrade():
             sa.UniqueConstraint("system_id", "username", name="uq_system_memberships_username"),
         )
         op.create_index("ix_system_memberships_system_id", "system_memberships", ["system_id"])
-        op.create_index("ix_system_memberships_system", "system_memberships", ["system_id"])
         op.create_index("ix_system_memberships_user_id", "system_memberships", ["user_id"])
 
 

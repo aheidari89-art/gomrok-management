@@ -137,6 +137,31 @@ def username_used_by_other_system(username: str, system_id: str | None = None) -
     return False
 
 
+def upsert_membership(db: Session, system_id: str, user: User, role: str | None = None, *,
+                      active: bool = True) -> SystemMembership:
+    """Create or update one user's registry row in a system (the caller commits)."""
+    username = user.username.strip().lower()
+    item = db.scalar(select(SystemMembership).where(
+        SystemMembership.system_id == system_id, SystemMembership.user_id == user.id))
+    duplicate = db.scalar(select(SystemMembership).where(
+        SystemMembership.system_id == system_id, func.lower(SystemMembership.username) == username,
+        SystemMembership.user_id != user.id))
+    if duplicate is not None:
+        raise HTTPException(409, "این نام کاربری در همین سیستم به حساب دیگری تعلق دارد")
+    if item is None:
+        item = SystemMembership(id=str(uuid4()), system_id=system_id, user_id=user.id,
+                                username=username, full_name=user.full_name, role=role or user.role,
+                                is_active=bool(active and user.is_active))
+        db.add(item)
+    else:
+        item.username = username
+        item.full_name = user.full_name
+        item.role = role or user.role
+        item.is_active = bool(active and user.is_active)
+        item.updated_at = utcnow()
+    return item
+
+
 def sync_membership(system_id: str | None, user: User, *, active: bool = True) -> None:
     """Keep the registry membership row aligned with the user row of a system (best effort).
 
@@ -154,24 +179,7 @@ def sync_membership(system_id: str | None, user: User, *, active: bool = True) -
             if other is not None:
                 log.warning("username %s already belongs to another system; membership not copied", username)
                 return
-            item = db.scalar(select(SystemMembership).where(
-                SystemMembership.system_id == system_id, SystemMembership.user_id == user.id))
-            duplicate = db.scalar(select(SystemMembership).where(
-                SystemMembership.system_id == system_id, func.lower(SystemMembership.username) == username,
-                SystemMembership.user_id != user.id))
-            if duplicate is not None:
-                return
-            if item is None:
-                item = SystemMembership(id=str(uuid4()), system_id=system_id, user_id=user.id,
-                                        username=username, full_name=user.full_name, role=user.role,
-                                        is_active=bool(active and user.is_active))
-                db.add(item)
-            else:
-                item.username = username
-                item.full_name = user.full_name
-                item.role = user.role
-                item.is_active = bool(active and user.is_active)
-                item.updated_at = utcnow()
+            upsert_membership(db, system_id, user, active=active)
             db.commit()
     except Exception:  # noqa: BLE001 - keep user management working even if the registry write fails
         log.warning("could not sync system membership for user %s", user.id, exc_info=True)
@@ -354,15 +362,20 @@ def validate_system_slug(raw: str | None, name: str) -> str:
     return value
 
 
-def system_exists_by_slug(db: Session, slug: str, exclude_id: str | None = None) -> bool:
-    stmt = select(AppSystem.id).where(func.lower(AppSystem.slug) == slug.lower())
-    if exclude_id:
-        stmt = stmt.where(AppSystem.id != exclude_id)
-    return db.scalar(stmt) is not None
+def system_exists_by_slug(db: Session, slug: str) -> bool:
+    return db.scalar(select(AppSystem.id).where(func.lower(AppSystem.slug) == slug.lower())) is not None
 
 
 def _quote_identifier(connection, value: str) -> str:
     return connection.dialect.identifier_preparer.quote_identifier(value)
+
+
+def _drop_postgres_database(connection, name: str) -> None:
+    db_ident = _quote_identifier(connection, name)
+    try:
+        connection.execute(text(f"DROP DATABASE IF EXISTS {db_ident} WITH (FORCE)"))
+    except Exception:  # noqa: BLE001 - PostgreSQL older than 13 has no WITH (FORCE)
+        connection.execute(text(f"DROP DATABASE IF EXISTS {db_ident}"))
 
 
 def _grant_tenant_database_access(connection, admin_url, base, new_db: str) -> None:
@@ -429,7 +442,7 @@ def target_database_url(slug: str) -> str:
                 except Exception as exc:  # noqa: BLE001
                     log.exception("granting access to new database %s failed", new_db)
                     try:
-                        connection.execute(text(f"DROP DATABASE IF EXISTS {db_ident} WITH (FORCE)"))
+                        _drop_postgres_database(connection, new_db)
                     except Exception:  # noqa: BLE001
                         log.warning("could not drop failed tenant database %s", new_db, exc_info=True)
                     raise HTTPException(500, "دسترسی کاربر برنامه به دیتابیس سیستم جدید تنظیم نشد؛ نقش PostgreSQL و SYSTEMS_ADMIN_DATABASE_URL را بررسی کنید") from exc
@@ -444,16 +457,20 @@ def target_database_url(slug: str) -> str:
     raise HTTPException(409, "این نوع پایگاه داده برای چند سیستم پشتیبانی نمی‌شود")
 
 
-def _stamp_head(url: str) -> None:
-    # A new tenant database has the full schema from create_all; without this stamp the next
-    # API start would try to run every historical migration on tables that already exist.
-    from alembic import command
+def _alembic_config(url: str):
     from alembic.config import Config
     backend_root = Path(__file__).resolve().parents[2]
     config = Config(str(backend_root / "alembic.ini"))
     config.set_main_option("script_location", str(backend_root / "migrations"))
     config.attributes["database_url"] = url
-    command.stamp(config, "head")
+    return config
+
+
+def _stamp_head(url: str) -> None:
+    # A new tenant database has the full schema from create_all; without this stamp the next
+    # API start would try to run every historical migration on tables that already exist.
+    from alembic import command
+    command.stamp(_alembic_config(url), "head")
 
 
 def upgrade_tenant_databases() -> None:
@@ -463,19 +480,13 @@ def upgrade_tenant_databases() -> None:
     When a later release adds a migration, this brings the older tenant databases forward.
     """
     from alembic import command
-    from alembic.config import Config
-
-    backend_root = Path(__file__).resolve().parents[2]
     with SessionLocal() as db:
         rows = list(db.scalars(select(AppSystem).where(AppSystem.is_default.is_(False))))
     for row in rows:
         if not row.database_url:
             continue
-        config = Config(str(backend_root / "alembic.ini"))
-        config.set_main_option("script_location", str(backend_root / "migrations"))
-        config.attributes["database_url"] = row.database_url
         log.info("upgrading database of system %s", row.slug)
-        command.upgrade(config, "head")
+        command.upgrade(_alembic_config(row.database_url), "head")
 
 
 def initialize_tenant_database(url: str, admin: dict) -> None:
@@ -521,11 +532,7 @@ def cleanup_new_database(url: str) -> None:
             candidate_engine = create_engine(candidate, isolation_level="AUTOCOMMIT", pool_pre_ping=True)
             try:
                 with candidate_engine.connect() as connection:
-                    db_ident = _quote_identifier(connection, target_db)
-                    try:
-                        connection.execute(text(f"DROP DATABASE IF EXISTS {db_ident} WITH (FORCE)"))
-                    except Exception:  # noqa: BLE001 - PostgreSQL older than 13 has no WITH (FORCE)
-                        connection.execute(text(f"DROP DATABASE IF EXISTS {db_ident}"))
+                    _drop_postgres_database(connection, target_db)
                 return
             except Exception:  # noqa: BLE001
                 log.warning("cleanup could not drop database %s through %s", target_db, candidate.host, exc_info=True)

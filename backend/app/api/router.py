@@ -368,8 +368,6 @@ def single_user_lock(data: SingleUserLockIn, db: Session = Depends(get_db), user
 def login(data: LoginIn, request: Request):
     client_ip = resolve_client_ip(request)
     slug = (data.system or request.headers.get("X-System") or "").strip().lower()
-    if settings.single_user_mode:
-        slug = ""
     with tenant_context(slug or None, request) as (db, system):
         if settings.single_user_mode:
             owner = single_user.get_owner(db)
@@ -413,8 +411,6 @@ def login(data: LoginIn, request: Request):
 @router.post("/auth/refresh")
 def refresh_auth(data: RefreshIn, request: Request):
     slug = (data.system or request.headers.get("X-System") or "").strip().lower()
-    if settings.single_user_mode:
-        slug = ""
     with tenant_context(slug or None, request) as (db, system):
         session = db.scalar(select(UserSession).where(UserSession.refresh_token_hash == refresh_token_hash(data.refresh_token)))
         if not session or session.revoked_at is not None:

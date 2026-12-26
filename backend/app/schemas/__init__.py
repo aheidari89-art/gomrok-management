@@ -22,7 +22,6 @@ class RefreshIn(BaseModel):
 class SystemCreateIn(BaseModel):
     name: str = Field(min_length=2, max_length=160)
     slug: str | None = Field(default=None, max_length=40)
-    admin_user_id: str | None = Field(default=None, max_length=36)
     admin_username: str | None = Field(default=None, max_length=80)
     admin_password: str | None = Field(default=None, max_length=200)
     admin_full_name: str | None = Field(default=None, max_length=160)
@@ -47,13 +46,12 @@ class SystemUpdateIn(BaseModel):
 
 
 class SystemMemberIn(BaseModel):
-    user_id: str | None = Field(default=None, max_length=36)
     role: str | None = Field(default=None, max_length=30)
     username: str | None = Field(default=None, max_length=80)
     password: str | None = Field(default=None, max_length=200)
     full_name: str | None = Field(default=None, max_length=160)
 
-    @field_validator("user_id", "role", "username", "full_name")
+    @field_validator("role", "username", "full_name")
     @classmethod
     def clean_member_text(cls, value):
         if value is None:
