@@ -1,4 +1,5 @@
 ## 0.6.21
+- Bank accounts and receivables aging PDF exports are much faster on large data: Persian text shaping and widths are cached, ASCII values skip reshaping, short table cells draw directly, and the report canvas skips redundant bidi work. On the 2,000-case SQLite baseline, the bank accounts PDF went from over 20 seconds (over 120 seconds in a separate run) to about 8.7 seconds, and the receivables aging PDF from over 20 seconds to about 4.0 seconds.
 - Oxin reports and tools now live in Gomrok: receivables aging with case and cargo-owner follow-up, case profit, the dashboard with period comparison and 12-month trend, bank statement import (Excel, CSV and PDF), bank reconciliation, data health checks, global search with saved filters, and the case breakdown by cargo type, owner, driver and plate. Every report has Excel and PDF output.
 - The case breakdown controls use two tidy rows: filters first, then the calculate, Excel and PDF buttons.
 - Transfer to PC and accounting batches gained bank account selection; acknowledging a batch creates the bank payment line with local wall time, so reports and date filters keep the right day and time on SQLite.

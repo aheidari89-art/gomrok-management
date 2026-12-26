@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+from functools import lru_cache
 from pathlib import Path
 from xml.sax.saxutils import escape
 
@@ -14,7 +15,8 @@ from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import mm
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
-from reportlab.platypus import PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from reportlab.pdfgen.canvas import Canvas
+from reportlab.platypus import PageBreak, SimpleDocTemplate, Spacer, Table, TableStyle
 from reportlab.platypus.flowables import Flowable
 
 from app.services.dashboard import CARD_SPECS
@@ -46,14 +48,41 @@ def _register_fonts() -> None:
     _FONTS_REGISTERED = True
 
 
-def fa(value) -> str:
-    """Shape and reorder Persian text so ReportLab draws it right to left."""
-    text = "" if value is None else str(value).replace("\r", " ").replace("\n", " ")
-    text = escape(text)
+class _FastReshaperConfig:
+    """Pre-read config flags so reshaping does not parse configparser values for every cell."""
+
+    _KEYS = ("delete_harakat", "delete_tatweel", "support_zwj", "shift_harakat_position",
+             "use_unshaped_instead_of_isolated", "support_ligatures")
+
+    def __init__(self, source):
+        self._values = {key: source.getboolean(key) for key in self._KEYS}
+
+    def getboolean(self, key):
+        return self._values.get(key, False)
+
+
+_SHAPER = arabic_reshaper.ArabicReshaper()
+_SHAPER.configuration = _FastReshaperConfig(_SHAPER.configuration)
+
+
+@lru_cache(maxsize=16384)
+def _shape_text(text: str, ltr: bool) -> str:
+    if text.isascii():
+        return text
     try:
-        return get_display(arabic_reshaper.reshape(text))
+        shaped = _SHAPER.reshape(text)
+        return shaped if ltr else get_display(shaped)
     except Exception:
         return text
+
+
+def _normalize_text(value) -> str:
+    return "" if value is None else str(value).replace("\r", " ").replace("\n", " ")
+
+
+def fa(value) -> str:
+    """Shape and reorder Persian text so ReportLab draws it right to left."""
+    return _shape_text(escape(_normalize_text(value)), False)
 
 
 def _styles() -> dict[str, ParagraphStyle]:
@@ -74,14 +103,58 @@ def _styles() -> dict[str, ParagraphStyle]:
     }
 
 
-def _wrap_rtl_lines(text: str, font_name: str, font_size: float, max_width: float) -> list[str]:
+@lru_cache(maxsize=16384)
+def _plain_string_width(text: str, font_name: str, font_size: float) -> float:
+    return pdfmetrics.stringWidth(text, font_name, font_size)
+
+
+class _FastCanvas(Canvas):
+    """Canvas for already-shaped report text: skip ReportLab bidi shaping and width lookups."""
+
+    def drawString(self, x, y, text, mode=None, charSpace=0, direction=None, wordSpace=None, shaping=False):
+        if direction is not None or shaping or mode is not None or charSpace or wordSpace:
+            return super().drawString(x, y, text, mode=mode, charSpace=charSpace, direction=direction,
+                                      wordSpace=wordSpace, shaping=shaping)
+        text = str(text)
+        t = self.beginText(x, y)
+        t.textLine(text)
+        self.drawText(t)
+
+    def drawRightString(self, x, y, text, mode=None, charSpace=0, direction=None, wordSpace=None, shaping=False):
+        if direction is not None or shaping or mode is not None or charSpace or wordSpace:
+            return super().drawRightString(x, y, text, mode=mode, charSpace=charSpace, direction=direction,
+                                           wordSpace=wordSpace, shaping=shaping)
+        text = str(text)
+        width = _plain_string_width(text, self._fontname, self._fontsize)
+        t = self.beginText(x - width, y)
+        t.textLine(text)
+        self.drawText(t)
+
+    def drawCentredString(self, x, y, text, mode=None, charSpace=0, direction=None, wordSpace=None, shaping=False):
+        if direction is not None or shaping or mode is not None or charSpace or wordSpace:
+            return super().drawCentredString(x, y, text, mode=mode, charSpace=charSpace, direction=direction,
+                                             wordSpace=wordSpace, shaping=shaping)
+        text = str(text)
+        width = _plain_string_width(text, self._fontname, self._fontsize)
+        t = self.beginText(x - 0.5 * width, y)
+        t.textLine(text)
+        self.drawText(t)
+
+
+@lru_cache(maxsize=16384)
+def _text_width(text: str, font_name: str, font_size: float, ltr: bool) -> float:
+    return pdfmetrics.stringWidth(_shape_text(text, ltr), font_name, font_size)
+
+
+@lru_cache(maxsize=8192)
+def _wrap_lines(text: str, font_name: str, font_size: float, max_width: float, ltr: bool) -> tuple[str, ...]:
     """Split logical text into lines by measured shaped width, keeping Persian word order."""
     words = text.split()
     if not words:
-        return [""]
+        return ("",)
 
     def width(value: str) -> float:
-        return pdfmetrics.stringWidth(fa(value), font_name, font_size)
+        return _text_width(value, font_name, font_size, ltr)
 
     lines: list[str] = []
     current = ""
@@ -107,17 +180,19 @@ def _wrap_rtl_lines(text: str, font_name: str, font_size: float, max_width: floa
         current = chunk
     if current:
         lines.append(current)
-    return lines
+    return tuple(lines)
 
 
 class _RtlText(Flowable):
-    """Paragraph-like flowable that wraps Persian text before shaping each line for ReportLab."""
+    """Compact RTL text flowable that draws cached, shaped lines directly on the canvas."""
 
-    def __init__(self, text, style: ParagraphStyle):
+    def __init__(self, text, style: ParagraphStyle, ltr: bool = False):
         super().__init__()
-        self.raw = "" if text is None else str(text).replace("\r", " ").replace("\n", " ")
+        self.raw = _normalize_text(text)
         self.style = style
-        self._lines: list[tuple[Paragraph, float]] = []
+        self.ltr = ltr
+        self._lines: tuple[str, ...] = ()
+        self._wrap_width: float | None = None
         self.width = 0.0
         self.height = 0.0
         self.spaceBefore = getattr(style, "spaceBefore", 0) or 0
@@ -125,46 +200,42 @@ class _RtlText(Flowable):
 
     def wrap(self, avail_width, avail_height):
         self.width = max(1.0, avail_width)
-        lines = _wrap_rtl_lines(self.raw, self.style.fontName, self.style.fontSize, self.width - 0.5)
-        self._lines = []
-        height = 0.0
-        for line in lines:
-            paragraph = Paragraph(fa(line), self.style)
-            _width, line_height = paragraph.wrap(self.width, max(avail_height, 1))
-            self._lines.append((paragraph, line_height))
-            height += line_height
-        self.height = height
+        wrap_width = round(max(self.width - 0.5, 0.5), 2)
+        if self._wrap_width != wrap_width:
+            logical = _wrap_lines(self.raw, self.style.fontName, self.style.fontSize, wrap_width, self.ltr)
+            self._lines = tuple(_shape_text(line, self.ltr) for line in logical)
+            self._wrap_width = wrap_width
+            self.height = len(self._lines) * self.style.leading
         return self.width, self.height
 
     def draw(self):
-        y = self.height
-        for paragraph, line_height in self._lines:
-            y -= line_height
-            paragraph.drawOn(self.canv, 0, y)
+        canvas = self.canv
+        canvas.setFillColor(self.style.textColor)
+        canvas.setFont(self.style.fontName, self.style.fontSize)
+        ascent = pdfmetrics.getAscent(self.style.fontName, self.style.fontSize)
+        y = self.height - ascent
+        for line in self._lines:
+            canvas.drawRightString(self.width, y, line)
+            y -= self.style.leading
 
 
 def _para(text, style: ParagraphStyle) -> Flowable:
     return _RtlText(text, style)
 
 
-def _ltr_para(text, style: ParagraphStyle) -> Paragraph:
+def _ltr_para(text, style: ParagraphStyle) -> Flowable:
     """Keep mixed Latin/digit identifiers (plates, case numbers) in their written order."""
-    raw = "" if text is None else str(text).replace("\r", " ").replace("\n", " ")
-    try:
-        raw = arabic_reshaper.reshape(escape(raw))
-    except Exception:
-        raw = escape(raw)
-    return Paragraph(raw, style)
+    return _RtlText(text, style, ltr=True)
 
 
 FOLLOWUP_PDF_HEADERS = ("وضعیت پیگیری", "تاریخ قول پرداخت", "یادآور")
 
 
-def _followup_header(styles) -> list[Paragraph]:
+def _followup_header(styles) -> list[Flowable]:
     return [_para(label, styles["header"]) for label in FOLLOWUP_PDF_HEADERS]
 
 
-def _followup_cells(row: dict, styles) -> list[Paragraph]:
+def _followup_cells(row: dict, styles) -> list[Flowable]:
     return [_para(row.get("followup_label") or "—", styles["cell"]),
             _para(row.get("promise_date_jalali") or "—", styles["cell"]),
             _para(row.get("reminder") or "—", styles["cell"])]
@@ -256,10 +327,30 @@ class _DashboardTrendChart(Flowable):
             canv.drawCentredString(center, base_y - 14.2, fa(f"{int(month.get('case_count') or 0):,} پرونده"))
 
 
+def _plain_table_cell(cell, row_index: int, max_width: float):
+    """Return pre-shaped text for regular/header cells so ReportLab can draw them directly."""
+    if not isinstance(cell, _RtlText):
+        return cell
+    style = cell.style
+    is_header = row_index == 0
+    if not is_header and style.fontName != "Vazirmatn":
+        return cell
+    if style.fontSize != 8 or style.leading != 12:
+        return cell
+    wrap_width = round(max(max_width - 0.5, 0.5), 2)
+    logical = _wrap_lines(cell.raw, style.fontName, style.fontSize, wrap_width, cell.ltr)
+    return "\n".join(_shape_text(line, cell.ltr) for line in logical)
+
+
 def _rtl_table(logical_rows: list[list], logical_widths: list[float], header_bg: str | None = None) -> Table:
     """A table whose first logical column sits on the right side of the page."""
-    data = [list(reversed(row)) for row in logical_rows]
-    table = Table(data, colWidths=list(reversed(logical_widths)), repeatRows=1)
+    widths = list(logical_widths)
+    data = []
+    for row_index, row in enumerate(logical_rows):
+        converted = [_plain_table_cell(cell, row_index, widths[col_index] - 8)
+                     for col_index, cell in enumerate(row)]
+        data.append(list(reversed(converted)))
+    table = Table(data, colWidths=list(reversed(widths)), repeatRows=1)
     commands = [
         ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#9CA3AF")),
         ("VALIGN", (0, 0), (-1, -1), "TOP"),
@@ -267,9 +358,15 @@ def _rtl_table(logical_rows: list[list], logical_widths: list[float], header_bg:
         ("RIGHTPADDING", (0, 0), (-1, -1), 4),
         ("TOPPADDING", (0, 0), (-1, -1), 3),
         ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+        ("FONTNAME", (0, 0), (-1, 0), "Vazirmatn-Bold"),
+        ("FONTNAME", (0, 1), (-1, -1), "Vazirmatn"),
+        ("FONTSIZE", (0, 0), (-1, -1), 8),
+        ("LEADING", (0, 0), (-1, -1), 12),
+        ("ALIGN", (0, 0), (-1, -1), "RIGHT"),
     ]
     if header_bg:
         commands.append(("BACKGROUND", (0, 0), (-1, 0), colors.HexColor(header_bg)))
+        commands.append(("TEXTCOLOR", (0, 0), (-1, 0), colors.white))
     table.setStyle(TableStyle(commands))
     return table
 
@@ -355,7 +452,7 @@ def build_cases_report_pdf(cases: list[dict], range_label: str, prepared_at: str
             styles["totals"],
         ))
 
-    doc.build(story, onFirstPage=_footer, onLaterPages=_footer)
+    doc.build(story, onFirstPage=_footer, onLaterPages=_footer, canvasmaker=_FastCanvas)
     return buffer.getvalue()
 
 
@@ -472,7 +569,7 @@ def build_bank_report_pdf(report: dict, range_label: str, account_label: str, pr
                                 header_bg="#1E3A8A"))
     else:
         story.append(_para("برای تراکنش‌های این بازه جزئیات هزینه‌ای ثبت نشده است.", styles["body"]))
-    doc.build(story, onFirstPage=_footer, onLaterPages=_footer)
+    doc.build(story, onFirstPage=_footer, onLaterPages=_footer, canvasmaker=_FastCanvas)
     return buffer.getvalue()
 
 
@@ -598,7 +695,7 @@ def build_bank_reconciliation_pdf(report: dict, range_label: str, account_label:
                                 header_bg="#1E3A8A"))
     else:
         story.append(_para("همه هزینه‌های این بازه خط بانکی دارند.", styles["body"]))
-    doc.build(story, onFirstPage=_footer, onLaterPages=_footer)
+    doc.build(story, onFirstPage=_footer, onLaterPages=_footer, canvasmaker=_FastCanvas)
     return buffer.getvalue()
 
 
@@ -649,7 +746,7 @@ def build_data_health_pdf(report: dict, prepared_at: str) -> bytes:
                                 header_bg="#1E3A8A"))
     else:
         story.append(_para("مشکلی پیدا نشد؛ داده‌ها سالم است.", styles["body"]))
-    doc.build(story, onFirstPage=_footer, onLaterPages=_footer)
+    doc.build(story, onFirstPage=_footer, onLaterPages=_footer, canvasmaker=_FastCanvas)
     return buffer.getvalue()
 
 
@@ -753,7 +850,7 @@ def build_receivables_aging_pdf(report: dict, as_of_label: str, prepared_at: str
                                 header_bg="#1E3A8A"))
     else:
         story.append(_para("پرونده بدهکاری وجود ندارد.", styles["body"]))
-    doc.build(story, onFirstPage=_footer, onLaterPages=_footer)
+    doc.build(story, onFirstPage=_footer, onLaterPages=_footer, canvasmaker=_FastCanvas)
     return buffer.getvalue()
 
 
@@ -843,7 +940,7 @@ def build_dashboard_pdf(report: dict, prepared_at: str) -> bytes:
                                 header_bg="#1E3A8A"))
     else:
         story.append(_para("داده‌ای برای نمودار روند وجود ندارد.", styles["body"]))
-    doc.build(story, onFirstPage=_footer, onLaterPages=_footer)
+    doc.build(story, onFirstPage=_footer, onLaterPages=_footer, canvasmaker=_FastCanvas)
     return buffer.getvalue()
 
 
@@ -920,7 +1017,7 @@ def build_case_profit_pdf(report: dict, range_label: str, owner_label: str, prep
                                 header_bg="#1E3A8A"))
     else:
         story.append(_para("در این بازه پرونده‌ای وجود ندارد.", styles["body"]))
-    doc.build(story, onFirstPage=_footer, onLaterPages=_footer)
+    doc.build(story, onFirstPage=_footer, onLaterPages=_footer, canvasmaker=_FastCanvas)
     return buffer.getvalue()
 
 
@@ -985,5 +1082,5 @@ def build_case_breakdown_pdf(report: dict, prepared_at: str) -> bytes:
                                 header_bg="#1E3A8A"))
     else:
         story.append(_para("پرونده‌ای برای این تفکیک پیدا نشد.", styles["body"]))
-    doc.build(story, onFirstPage=_footer, onLaterPages=_footer)
+    doc.build(story, onFirstPage=_footer, onLaterPages=_footer, canvasmaker=_FastCanvas)
     return buffer.getvalue()
