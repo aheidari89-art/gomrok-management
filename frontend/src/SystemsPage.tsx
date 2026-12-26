@@ -114,7 +114,7 @@ export default function SystemsPage() {
   const selected = systems.find((item) => item.id === selectedId) || null;
 
   return (
-    <section className="content">
+    <section className="content systems-page">
       <div className="page-title">
         <div>
           <h1>سیستم‌ها و سازمان‌ها</h1>
@@ -132,14 +132,14 @@ export default function SystemsPage() {
               <input name="name" required minLength={2} maxLength={160} placeholder="مثلاً شرکت ساختمانی آقای حیدری" />
             </label>
             <label>شناسه انگلیسی (اختیاری)
-              <input name="slug" dir="ltr" maxLength={40} placeholder="مثلاً building" pattern="[a-z0-9][a-z0-9_-]{0,39}" />
+              <input name="slug" dir="ltr" maxLength={40} placeholder="مثلاً building" pattern="[a-z0-9][a-z0-9_\-]{0,39}" />
               <small>در صورت خالی گذاشتن، شناسه خودکار ساخته می‌شود. برای ورود، همین سیستم در صفحه ورود انتخاب می‌شود.</small>
             </label>
             <label>نام کامل مدیر این سیستم *
               <input name="admin_full_name" required minLength={2} maxLength={160} placeholder="مثلاً آقای حیدری" />
             </label>
             <label>نام کاربری مدیر این سیستم *
-              <input name="admin_username" dir="ltr" required minLength={3} maxLength={80} placeholder="heydari-admin" pattern="[a-z0-9_-]{3,80}" />
+              <input name="admin_username" dir="ltr" required minLength={3} maxLength={80} placeholder="heydari-admin" pattern="[a-z0-9_\-]{3,80}" />
               <small>این نام کاربری فقط در همین سیستم ثبت می‌شود و در سیستم دیگری قابل استفاده نیست.</small>
             </label>
             <label>رمز عبور مدیر این سیستم *
@@ -161,7 +161,7 @@ export default function SystemsPage() {
                 <thead><tr><th>نام سیستم</th><th>شناسه</th><th>دیتابیس</th><th>کاربران</th><th>وضعیت</th><th></th></tr></thead>
                 <tbody>
                   {systems.map((system) => (
-                    <tr key={system.id}>
+                    <tr key={system.id} className={system.id === selectedId ? 'selected-row' : undefined}>
                       <td>{system.name}{system.is_default && <small className="block-muted">سیستم اصلی</small>}</td>
                       <td className="mono" dir="ltr">{system.slug}</td>
                       <td>{system.database_type === 'postgresql' ? 'PostgreSQL' : system.database_type === 'sqlite' ? 'SQLite' : system.database_type || '—'}</td>
@@ -190,12 +190,12 @@ export default function SystemsPage() {
           <div className="panel-head">
             <div><h2>کاربران «{selected.name}»</h2><p>حساب‌های کاربری این سیستم فقط در دیتابیس همین سیستم ساخته می‌شوند و با سیستم‌های دیگر مشترک نیستند.</p></div>
           </div>
-          <form className="form-grid" onSubmit={saveMember} style={{ marginBottom: 14 }}>
+          <form className="form-grid members-form" onSubmit={saveMember} style={{ marginBottom: 14 }}>
             <label>نام کامل {selected.is_default ? '' : 'کاربر جدید'}
               <input name="full_name" maxLength={160} placeholder="نام و نام خانوادگی" />
             </label>
             <label>نام کاربری *
-              <input name="username" dir="ltr" required minLength={3} maxLength={80} placeholder="username" pattern="[a-z0-9_-]{3,80}" />
+              <input name="username" dir="ltr" required minLength={3} maxLength={80} placeholder="username" pattern="[a-z0-9_\-]{3,80}" />
             </label>
             <label>رمز عبور
               <input name="password" type="password" autoComplete="new-password" placeholder="برای کاربر جدید الزامی است" />
@@ -205,7 +205,7 @@ export default function SystemsPage() {
                 {Object.entries(ROLE_NAMES).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
               </select>
             </label>
-            <div style={{ alignSelf: 'end' }}>
+            <div className="form-actions">
               <button className="primary" type="submit" disabled={busy === 'member'}>
                 {busy === 'member' ? 'در حال ذخیره…' : 'ساخت / ویرایش کاربر'}
               </button>

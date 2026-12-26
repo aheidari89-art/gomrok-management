@@ -114,7 +114,9 @@ export default function App() {
   const singleUser = Boolean(mode?.single_user);
   const refreshMode = useCallback(async () => { const m = await fetchMode(); setMode(m); return m; }, []);
   useEffect(() => { refreshMode().finally(() => setModeLoading(false)); }, [refreshMode]);
-  useEffect(() => { fetchSystems().then(setSystems).catch(() => undefined); }, []);
+  // Reload the public system list whenever the login screen is shown, so a system created
+  // during the previous admin session is selectable right after logout.
+  useEffect(() => { if (!user) fetchSystems().then(setSystems).catch(() => undefined); }, [user]);
   const handleServerChange = useCallback(async (url: string) => {
     setApiBase(url);
     try { setSystems(await fetchSystems()); } catch { setSystems([]); }
