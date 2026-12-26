@@ -30,6 +30,17 @@ def test_compose_can_set_the_rate_limit_for_the_deployment_check():
     assert "RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-600}" in text
 
 
+def test_docker_backup_and_compose_cover_every_system_database_and_file():
+    script = (ROOT / "deployment" / "backup" / "backup_once.sh").read_text(encoding="utf-8")
+    restore = (ROOT / "deployment" / "backup" / "restore_backup.sh").read_text(encoding="utf-8")
+    compose = COMPOSE.read_text(encoding="utf-8")
+    assert "tenant-${tenant_db}-${stamp}.sql.gz.enc" in script
+    assert "systems-${stamp}.tar.gz.enc" in script
+    assert "/systems" in script and "tar -czf" in script
+    assert "tenant-*-${stamp}.sql.gz.enc" in restore and "/systems" in restore
+    assert "systems:/systems" in compose
+
+
 def test_nginx_proxies_readiness_to_the_api():
     text = NGINX.read_text(encoding="utf-8")
     assert "location = /ready" in text

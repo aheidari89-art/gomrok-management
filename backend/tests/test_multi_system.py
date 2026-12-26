@@ -169,6 +169,70 @@ def test_unknown_system_login_is_rejected(client):
     assert response.status_code == 404
 
 
+def test_automatic_backup_includes_tenant_database_and_files(client, admin_headers, tmp_path):
+    import io
+    import json
+    import zipfile
+
+    from app.db.session import SessionLocal
+    from app.services.backup import run_auto_backup_once
+
+    system, admin_username = _new_system(client, admin_headers)
+    tenant_headers = _tenant_headers(client, system, admin_username)
+    make_case(client, tenant_headers, tractor_plate="66-666ب66", declaration_number="TENANT-BACKUP")
+    marker = b"%PDF-1.4 tenant-backup-document"
+    uploaded = client.post("/api/cases", headers=tenant_headers,
+                           json={"tractor_plate": "55-555ب55", "entry_at": "2026-11-08T10:00:00+03:30",
+                                 "declaration_number": "TENANT-FILE"})
+    assert uploaded.status_code == 201, uploaded.text
+    case_id = uploaded.json()["id"]
+    document = client.post(f"/api/cases/{case_id}/attachments", headers=tenant_headers,
+                           files={"file": ("tenant.pdf", marker, "application/pdf")})
+    assert document.status_code == 201, document.text
+    export_dir = Path(settings.systems_dir) / system["slug"] / "exports"
+    export_dir.mkdir(parents=True, exist_ok=True)
+    (export_dir / "tenant-export.zip").write_bytes(b"tenant-export")
+
+    folder = str(tmp_path / "backups")
+    settings_response = client.put("/api/settings/backup", headers=admin_headers, json={
+        "auto_enabled": True, "interval_hours": 24, "keep_count": 3, "folder": folder,
+        "include_documents": True})
+    assert settings_response.status_code == 200, settings_response.text
+
+    result = run_auto_backup_once(SessionLocal)
+    assert result is not None and result["folder"] == str((tmp_path / "backups").resolve())
+    archive = Path(folder) / result["name"]
+    with zipfile.ZipFile(archive) as zf:
+        names = set(zf.namelist())
+        info = json.loads(zf.read("backup-info.json"))
+        assert f"systems/{system['slug']}/data/truck_cases.json" in names
+        tenant_data = json.loads(zf.read(f"systems/{system['slug']}/data/truck_cases.json"))
+        main_data = json.loads(zf.read("data/truck_cases.json"))
+        assert {row["declaration_number"] for row in tenant_data} == {"TENANT-BACKUP", "TENANT-FILE"}
+        assert info["system_count"] == 2
+        assert not any(row["declaration_number"] == "TENANT-BACKUP" for row in main_data)
+        assert f"systems/{system['slug']}/exports/tenant-export.zip" in names
+        document_files = [name for name in names
+                          if name.startswith(f"systems/{system['slug']}/documents/") and name.endswith(".pdf")]
+        assert document_files and zf.read(document_files[0]) == marker
+        assert info["backup_scope"] == "all_systems"
+        assert {item["slug"] for item in info["systems"]} == {"default", system["slug"]}
+
+    # A tenant admin's own download must contain only that tenant system.
+    own = client.get("/api/admin/backup", headers=tenant_headers)
+    assert own.status_code == 200, own.text
+    with zipfile.ZipFile(io.BytesIO(own.content)) as tenant_zip:
+        own_names = set(tenant_zip.namelist())
+        own_cases = json.loads(tenant_zip.read("data/truck_cases.json"))
+        own_info = json.loads(tenant_zip.read("backup-info.json"))
+        assert {row["declaration_number"] for row in own_cases} == {"TENANT-BACKUP", "TENANT-FILE"}
+        assert own_info["backup_scope"] == "single_system"
+        assert not any(name.startswith("systems/") for name in own_names)
+        assert "exports/tenant-export.zip" in own_names
+        own_docs = [name for name in own_names if name.startswith("documents/") and name.endswith(".pdf")]
+        assert own_docs and tenant_zip.read(own_docs[0]) == marker
+
+
 def test_tenant_documents_live_in_the_system_folder(client, admin_headers):
     system, admin_username = _new_system(client, admin_headers)
     tenant_headers = _tenant_headers(client, system, admin_username)

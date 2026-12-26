@@ -12,7 +12,7 @@ COPY backend/alembic.ini ./alembic.ini
 # Volume mount points must exist and belong to appuser before the named volumes are first
 # created; Docker copies this ownership into a new empty volume.
 RUN useradd --create-home --uid 10001 appuser \
- && mkdir -p /app/var/documents /app/var/exports /app/var/systems /app/var/logs /app/var/config \
+ && mkdir -p /app/var/documents /app/var/exports /app/var/systems /app/var/logs /app/var/config /app/var/backups \
  && chown -R appuser:appuser /app
 USER appuser
 EXPOSE 8000
