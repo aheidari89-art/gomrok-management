@@ -45,18 +45,18 @@
 - فرم ثبت و ویرایش واریزی در مرورگر واقعی آزموده شد: ساخت، ویرایش و به‌روز شدن جمع واریزی‌ها.
 - PostgreSQL واقعی، Docker Compose، نصب‌کننده ویندوز و گوشی اندرویدی در این محیط آزمون نشدند؛ بنابراین این‌ها آزمون موفق محسوب نمی‌شوند.
 
-جزئیات: `docs/testing.md` و `docs/known_limitations.md`.
+جزئیات: `docs/testing.md` و `docs/known_limitations.md`. نتیجهٔ اسکن وابستگی‌ها و برنامهٔ تست نفوذ بیرونی پیش از انتشار عمومی در `docs/pentest.md` آمده است.
 
 ## اجرای توسعه در ویندوز
 
-پیش‌نیازها: Python 3.11+، Node.js 20+ و npm.
+پیش‌نیازها: Python 3.11+، Node.js 22+ و npm.
 
 1. ZIP را استخراج کنید.
 2. `scripts/start_dev_windows.bat` را اجرا کنید.
 3. API: `http://127.0.0.1:8000`؛ Swagger: `http://127.0.0.1:8000/docs`؛ فرانت‌اند Vite: `http://127.0.0.1:5173`.
 4. حساب فقط‌برای‌توسعه: `admin` / `admin`. این رمز را در محیط عملیاتی استفاده نکنید.
 
-برای ساخت EXE مستقل ویندوز، `scripts/build_windows.bat` را روی Windows 10/11 با Python 3.11+، Node.js 20+ و npm اجرا کنید. این نسخه سرویس FastAPI و SQLite محلی را همراه Electron بسته‌بندی می‌کند؛ داده‌ها در AppData کاربر نگهداری می‌شوند. برای APK آزمایشی، Android Studio، Android SDK و JDK 17 را نصب و `scripts/build_android_debug.bat` را اجرا کنید؛ آدرس API مرکزی (HTTPS یا نشانی LAN قابل دسترس) از شما پرسیده می‌شود. خروجی debug در `frontend/android/app/build/outputs/apk/debug/app-debug.apk` قرار می‌گیرد. بسته 0.6.21 ساخته شد و API بسته‌بندی‌شده روی دیتابیس موقت آزمایش شد؛ نصب‌کننده روی دستگاه واقعی و رابط Electron هنوز آزمایش نشده‌اند. جزئیات در `docs/desktop-packaging.md` و نتایج در `docs/testing.md` است.
+برای ساخت EXE مستقل ویندوز، `scripts/build_windows.bat` را روی Windows 10/11 با Python 3.11+، Node.js 22+ و npm اجرا کنید. این نسخه سرویس FastAPI و SQLite محلی را همراه Electron بسته‌بندی می‌کند؛ داده‌ها در AppData کاربر نگهداری می‌شوند. برای APK آزمایشی، Android Studio، Android SDK و JDK 21 را نصب و `scripts/build_android_debug.bat` را اجرا کنید؛ آدرس API مرکزی (HTTPS یا نشانی LAN قابل دسترس) از شما پرسیده می‌شود. خروجی debug در `frontend/android/app/build/outputs/apk/debug/app-debug.apk` قرار می‌گیرد. بسته 0.6.21 ساخته شد و API بسته‌بندی‌شده روی دیتابیس موقت آزمایش شد؛ نصب‌کننده روی دستگاه واقعی و رابط Electron هنوز آزمایش نشده‌اند. جزئیات در `docs/desktop-packaging.md` و نتایج در `docs/testing.md` است.
 
 ## اجرای تست‌ها
 
@@ -138,4 +138,4 @@ bash scripts/test_all.sh && (cd frontend && npm run build)
 
 خروجی‌های موفق در پوشه `dist` قرار می‌گیرند. در صورت شکست، مرحله ناموفق، راهکار پیشنهادی و مسیر لاگ در پنجره و فایل `build-logs\windows-failure-report.txt` یا `build-logs\android-failure-report.txt` نمایش داده می‌شود. جزئیات کامل نیز در `windows-build.log` و `android-build.log` است.
 
-پیش‌نیاز مشترک Node.js 20+ و npm است. ویندوز به Python 3.11+ و اندروید به JDK 17 و Android SDK نیاز دارد. برای دریافت وابستگی‌ها و Gradle باید اینترنت در دسترس باشد. APK تولیدی debug است؛ برای انتشار عمومی باید کلید امضای release تنظیم شود.
+پیش‌نیاز مشترک Node.js 22+ و npm است. ویندوز به Python 3.11+ و اندروید به JDK 21 و Android SDK نیاز دارد. برای دریافت وابستگی‌ها و Gradle باید اینترنت در دسترس باشد. APK تولیدی debug است؛ برای انتشار عمومی باید کلید امضای release تنظیم شود.
