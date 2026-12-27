@@ -124,9 +124,9 @@ def localize_text(text: str, labels: dict[str, str] | None) -> str:
 
 
 @contextmanager
-def use_labels(labels: dict[str, str] | None):
-    """Temporarily localize text built by PDF/report helpers in this context."""
-    token = _current_labels.set(labels)
+def use_labels(db: Session):
+    """Temporarily localize text built by PDF/report helpers with this system's labels."""
+    token = _current_labels.set(load_labels(db))
     try:
         yield
     finally:

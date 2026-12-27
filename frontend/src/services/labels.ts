@@ -4,7 +4,6 @@ export type LabelItem = { key: string; value: string; default_value: string; cus
 export type LabelSet = { labels: Record<string, string>; defaults: Record<string, string>; items: LabelItem[] };
 
 const CACHE_PREFIX = 'gm_system_labels:';
-let current: LabelSet | null = null;
 let pattern: RegExp | null = null;
 let replacements: Record<string, string> = {};
 
@@ -12,9 +11,9 @@ function escapeRegExp(value: string) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function rebuild() {
-  if (!current) { pattern = null; replacements = {}; return; }
-  const { labels, defaults } = current;
+function rebuild(data: LabelSet | null) {
+  if (!data) { pattern = null; replacements = {}; return; }
+  const { labels, defaults } = data;
   const pairs = Object.keys(defaults)
     .filter(key => labels[key] && labels[key] !== defaults[key])
     .map(key => [defaults[key], labels[key]] as const);
@@ -47,8 +46,7 @@ export function trHtml(text: string): string {
 }
 
 export function setActiveLabels(data: LabelSet | null, slug?: string) {
-  current = data;
-  rebuild();
+  rebuild(data);
   if (!data) return;
   try { localStorage.setItem(`${CACHE_PREFIX}${slug || getSystemSlug() || 'default'}`, JSON.stringify(data)); } catch { /* storage unavailable */ }
 }

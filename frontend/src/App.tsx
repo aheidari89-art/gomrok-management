@@ -47,7 +47,7 @@ const BackupPanel = lazy(() => import('./AdminExtras').then(m => ({ default: m.B
 const BackupSettingsPanel = lazy(() => import('./AdminExtras').then(m => ({ default: m.BackupSettingsPanel })));
 const AuditLogPanel = lazy(() => import('./AdminExtras').then(m => ({ default: m.AuditLogPanel })));
 const UserModulesEditor = lazy(() => import('./AdminExtras').then(m => ({ default: m.UserModulesEditor })));
-function PageLoading() { return <div className="content"><div className="panel"><p className="muted">{tr('در حال بارگذاری صفحه…')}</p></div></div>; }
+function PageLoading() { return <div className="content"><div className="panel"><p className="muted">در حال بارگذاری صفحه…</p></div></div>; }
 const caseBalance = (c: TruckCase) => c.balance_rial ?? ((c.total_expenses_rial || (c.expenses || []).reduce((s, e) => s + e.amount_rial, 0)) - (c.total_receipts_rial || 0));
 const isAllowedDocument = (file: File) => { const ext = file.name.toLowerCase().split('.').pop(); return ['jpg','jpeg','png','pdf'].includes(ext || '') && ['image/jpeg','image/png','application/pdf',''].includes(file.type); };
 const statusNames: Record<string,string> = { OPEN: 'باز', IN_PROGRESS: 'در حال ترخیص', READY_FOR_ACCOUNTING: 'آماده حسابداری', EXPORTED: 'ارسال‌شده', CLOSED: 'بسته‌شده' };
@@ -890,7 +890,7 @@ function DashCard({ title, icon, card, kind = 'money', signed = false }: { title
     <strong className={signed && card.value < 0 ? 'amount-due' : undefined}>{show(card.value)}</strong>
     <div className="dash-card-foot">
       {card.previous !== null
-        ? <>            <span>{tr('دوره قبل')}: {show(card.previous)}</span>{delta !== null ? <span className={`dash-delta ${direction}`}>{delta > 0 ? '▲' : delta < 0 ? '▼' : '•'} {percentNumber(Math.abs(delta))}٪</span> : <span className="dash-delta flat">بدون مقایسه (دوره قبل صفر)</span>}</>
+        ? <>            <span>دوره قبل: {show(card.previous)}</span>{delta !== null ? <span className={`dash-delta ${direction}`}>{delta > 0 ? '▲' : delta < 0 ? '▼' : '•'} {percentNumber(Math.abs(delta))}٪</span> : <span className="dash-delta flat">بدون مقایسه (دوره قبل صفر)</span>}</>
         : <span>مانده فعلی مطالبات باز؛ بدون مقایسه دوره قبل</span>}
     </div>
   </div>;
@@ -995,7 +995,7 @@ function CaseDetails({ selected, onTransition, user, onUpload, onEditCase, onEdi
       const url = URL.createObjectURL(blob); const a = document.createElement('a');
       a.href = url; a.download = doc.filename || doc.original_name || 'document'; a.target = '_blank';
       document.body.appendChild(a); a.click(); a.remove(); window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
-    } catch (error: any) { alert(tr(`دریافت سند انجام نشد: ${error.message}`)); }
+    } catch (error: any) { alert(`دریافت سند انجام نشد: ${error.message}`); }
   }
   const expenses: Expense[] = selected.expenses || [];
   // A case sent to the desktop in a batch is read-only for everyone except the operations manager.
@@ -1006,7 +1006,7 @@ function CaseDetails({ selected, onTransition, user, onUpload, onEditCase, onEdi
   const canEditCaseInfo = !sentLocked && !['EXPORTED','CLOSED'].includes(selected.status) && (isManagerRole(user) || user.role === 'ACCOUNTING' || selected.status !== 'READY_FOR_ACCOUNTING');
   async function requestSentDeletion() {
     const text = sentDeleteReason.trim();
-    if (text.length < 3) { alert(tr('دلیل حذف را بنویسید (حداقل ۳ نویسه).')); return; }
+    if (text.length < 3) { alert('دلیل حذف را بنویسید (حداقل ۳ نویسه).'); return; }
     if (!confirm(tr(`درخواست حذف پرونده ${selected.case_number} برای تأیید مدیر سیستم ثبت شود؟`))) return;
     setSentDeleteBusy(true);
     try {
@@ -1211,7 +1211,7 @@ function BankImportPanel({ banks, onDone }: { banks: Bank[]; onDone: (message: s
   async function loadPreview(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!account) { alert(tr('حساب بانکی را انتخاب کنید.')); return; }
-    if (!file) { alert(tr('فایل صورت‌حساب را انتخاب کنید.')); return; }
+    if (!file) { alert('فایل صورت‌حساب را انتخاب کنید.'); return; }
     const body = new FormData();
     body.append('bank_account', account);
     body.append('file', file);
@@ -1228,7 +1228,7 @@ function BankImportPanel({ banks, onDone }: { banks: Bank[]; onDone: (message: s
     const rows = preview.rows.filter(row => row.valid && selected[row.row]).map(row => ({
       occurred_at: row.occurred_at, description: row.description, reference: row.reference, title: row.title,
       debit_rial: row.debit_rial, credit_rial: row.credit_rial }));
-    if (!rows.length) { alert(tr('ردیف معتبری برای ایمپورت انتخاب نشده است.')); return; }
+    if (!rows.length) { alert('ردیف معتبری برای ایمپورت انتخاب نشده است.'); return; }
     setSaving(true);
     try {
       const result = await api<{ imported_count: number; duplicate_count: number }>('/bank-lines/import', {
@@ -1322,7 +1322,7 @@ function BanksPage({ onNotice, user }: any) {
     } catch (err: any) { alert(tr(err.message)); } finally { setSaving(false); }
   }
   async function removeLine(line: BankLine) {
-    if (!confirm(tr('این ردیف صورتحساب حذف شود؟'))) return;
+    if (!confirm('این ردیف صورتحساب حذف شود؟')) return;
     try { await api(`/bank-lines/${line.id}`, { method: 'DELETE' }); await reload(); onNotice('ردیف صورتحساب حذف شد.'); }
     catch (err: any) { alert(tr(err.message)); }
   }
@@ -1401,7 +1401,7 @@ function SyncPage({ items, onRefresh, onSync, onResolve, online }: any) {
   return <section className="content"><PageTitle title="صف همگام‌سازی" subtitle="عملیات در انتظار، ناموفق و متعارض؛ هیچ مورد ناموفقی خودکار حذف نمی‌شود." action={<button className="primary" onClick={onSync} disabled={!online||!hasToken()}>تلاش مجدد برای همگام‌سازی</button>}/>
     <div className="stats-grid"><Stat title="در صف" value={items.length} icon="↻"/><Stat title="ناموفق" value={failed.length} icon="!"/><Stat title="دارای تعارض" value={conflicts.length} icon="⚑"/><Stat title="وضعیت اینترنت" value={online?1:0} icon="◉"/></div>
     <div className="panel"><div className="panel-head"><div><h2>جزئیات عملیات محلی</h2><p>برای بررسی خطا، نوع عملیات و پیام سرور را مشاهده کنید.</p></div><button className="text-button" onClick={onRefresh}>بازخوانی</button></div>
-      {items.length?<div className="table-wrap"><table><thead><tr><th>نوع عملیات</th><th>شناسه</th><th>وضعیت</th><th>تعداد تلاش</th><th>زمان ایجاد</th><th>پیام</th><th>اقدام</th></tr></thead><tbody>{items.map((x:QueueItem)=><tr key={x.id}><td>{x.type}</td><td className="mono">{x.id.slice(0,12)}</td><td><span className={`status ${x.status==='CONFLICT'?'status-IN_PROGRESS':x.status==='FAILED'?'status-READY_FOR_ACCOUNTING':''}`}>{x.status==='PENDING'?'در انتظار':x.status==='SYNCING'?'در حال ارسال':x.status==='FAILED'?'ناموفق':'تعارض'}</span></td><td>{x.attempts}</td><td>{dateText(x.created_at)}</td><td className="error-cell">{tr(x.error || '—')}</td><td>{x.status==='CONFLICT' ? <div className="inline-actions">{x.type==='UPDATE_CASE' ? <><button className="small-button" onClick={()=>onResolve(x,'SERVER')}>پذیرش نسخه سرور</button><button className="small-button" onClick={()=>onResolve(x,'REAPPLY')}>ارسال مجدد تغییر من</button></> : <button className="small-button" onClick={()=>onResolve(x,'SERVER')}>بررسی با سرور</button>}<button className="small-button" onClick={()=>{ if (confirm(tr('این عملیات و عملیات وابسته به آن از صف کنار گذاشته شود؟ اطلاعات در سرور تغییر نمی‌کند.'))) onResolve(x,'DISCARD'); }}>کنار گذاشتن</button></div> : x.blocked_by ? <small className="block-muted">منتظر رفع مورد قبلی</small> : '—'}</td></tr>)}</tbody></table></div>:<EmptyState title="صف همگام‌سازی خالی است" text="هیچ عملیات معوقی روی این دستگاه وجود ندارد."/>}
+      {items.length?<div className="table-wrap"><table><thead><tr><th>نوع عملیات</th><th>شناسه</th><th>وضعیت</th><th>تعداد تلاش</th><th>زمان ایجاد</th><th>پیام</th><th>اقدام</th></tr></thead><tbody>{items.map((x:QueueItem)=><tr key={x.id}><td>{x.type}</td><td className="mono">{x.id.slice(0,12)}</td><td><span className={`status ${x.status==='CONFLICT'?'status-IN_PROGRESS':x.status==='FAILED'?'status-READY_FOR_ACCOUNTING':''}`}>{x.status==='PENDING'?'در انتظار':x.status==='SYNCING'?'در حال ارسال':x.status==='FAILED'?'ناموفق':'تعارض'}</span></td><td>{x.attempts}</td><td>{dateText(x.created_at)}</td><td className="error-cell">{tr(x.error || '—')}</td><td>{x.status==='CONFLICT' ? <div className="inline-actions">{x.type==='UPDATE_CASE' ? <><button className="small-button" onClick={()=>onResolve(x,'SERVER')}>پذیرش نسخه سرور</button><button className="small-button" onClick={()=>onResolve(x,'REAPPLY')}>ارسال مجدد تغییر من</button></> : <button className="small-button" onClick={()=>onResolve(x,'SERVER')}>بررسی با سرور</button>}<button className="small-button" onClick={()=>{ if (confirm('این عملیات و عملیات وابسته به آن از صف کنار گذاشته شود؟ اطلاعات در سرور تغییر نمی‌کند.')) onResolve(x,'DISCARD'); }}>کنار گذاشتن</button></div> : x.blocked_by ? <small className="block-muted">منتظر رفع مورد قبلی</small> : '—'}</td></tr>)}</tbody></table></div>:<EmptyState title="صف همگام‌سازی خالی است" text="هیچ عملیات معوقی روی این دستگاه وجود ندارد."/>}
     </div>
     {conflicts.length>0&&<div className="warning">{formatNumber(conflicts.length)} {tr("تعارض شناسایی شده است. فقط عملیات وابسته به همان پرونده/هزینه متوقف می‌شوند و بقیه صف ارسال می‌شود. برای هر تعارض «بررسی با سرور» یا «کنار گذاشتن» را انتخاب کنید.")}</div>}{items.some((x:QueueItem)=>!x.owner_user_id) && <div className="warning">برخی عملیات از نسخه قبلی هستند و شناسه مالک کاربری ندارند. برای جلوگیری از ثبت مالی به نام کاربر اشتباه، ارسال خودکار آن‌ها متوقف شده است. این موارد را حذف نکنید؛ ابتدا مالک صحیح را از روی سوابق دستگاه تعیین کنید.</div>}
   </section>;
@@ -1436,7 +1436,7 @@ function AdminUsersPage({ moduleRules, onModulesSaved }: { moduleRules: ModuleRu
     catch (error: any) { setMessage(error.message); }
   }
   async function revoke(id: string) {
-    if (!confirm(tr('نشست انتخاب‌شده لغو شود؟'))) return;
+    if (!confirm('نشست انتخاب‌شده لغو شود؟')) return;
     try { await api(`/auth/sessions/${id}`, { method: 'DELETE' }); setMessage('نشست لغو شد.'); await reload(); }
     catch (error: any) { setMessage(error.message); }
   }

@@ -173,7 +173,7 @@ export default function GlobalSearchPage({ onOpenCase, onOpenBanks }: {
   async function deleteSaved() {
     const item = saved.find(entry => entry.id === selectedSaved);
     if (!item) { setMessage('یک فیلتر ذخیره‌شده انتخاب کنید.'); return; }
-    if (!confirm(tr(`فیلتر «${item.name}» حذف شود؟`))) return;
+    if (!confirm(`فیلتر «${item.name}» حذف شود؟`)) return;
     setSaving(true);
     setMessage('');
     try {

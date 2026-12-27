@@ -51,7 +51,7 @@ function printBankReport(report: any, account: string, fromDate: string, toDate:
   <h2>جزئیات هزینه‌ها (${formatNumber(expenseItems.length)} مورد)</h2>
   ${expenseItems.length ? `<table><thead><tr><th>ردیف</th><th>تاریخ پرداخت</th><th>حساب</th><th>شماره پرونده</th><th>پلاک تریلی</th><th>صاحب تریلی</th><th>عنوان هزینه</th><th>نوع</th><th>تاریخ هزینه</th><th>توضیح</th><th>مبلغ</th></tr></thead><tbody>${expenseRows}</tbody></table>` : '<p>برای تراکنش‌های این بازه جزئیات هزینه‌ای ثبت نشده است.</p>'}
   </body></html>`;
-  printHtmlDocument(trHtml(html), tr('چاپ گزارش بانکی ممکن نشد.'));
+  printHtmlDocument(trHtml(html), 'چاپ گزارش بانکی ممکن نشد.');
 }
 
 function FollowUpCell({ row }: { row: Partial<FollowUpFields> }) {
@@ -128,7 +128,7 @@ function BankReconciliationPanel() {
     return query;
   }
   async function fetchReport(query = params()) {
-    if (!hasToken()) { alert(tr('برای دریافت گزارش مغایرت‌گیری از سرور وارد حساب کاربری شوید.')); return; }
+    if (!hasToken()) { alert('برای دریافت گزارش مغایرت‌گیری از سرور وارد حساب کاربری شوید.'); return; }
     setLoading(true);
     try {
       setReport(await api<BankReconciliationReport>(`/reports/bank-reconciliation?${query}`));
@@ -137,7 +137,7 @@ function BankReconciliationPanel() {
   }
   useEffect(() => { if (hasToken()) void fetchReport(); }, []);
   async function runAutoMatch() {
-    if (!hasToken()) { alert(tr('برای تطبیق خودکار از سرور وارد حساب کاربری شوید.')); return; }
+    if (!hasToken()) { alert('برای تطبیق خودکار از سرور وارد حساب کاربری شوید.'); return; }
     setBusy('auto'); setMessage('');
     try {
       const result = await api<{ matched_count: number; unmatched_count: number }>(
@@ -170,7 +170,7 @@ function BankReconciliationPanel() {
     } catch (error: any) { alert(tr(error.message)); } finally { setBusy(''); }
   }
   async function unmatchLine(line: BankReconciliationLine) {
-    if (!confirm(tr('تطبیق این ردیف بانکی حذف شود؟'))) return;
+    if (!confirm('تطبیق این ردیف بانکی حذف شود؟')) return;
     setBusy(`unmatch-${line.id}`); setMessage('');
     try {
       await api(`/reports/bank-reconciliation/match/${line.id}`, { method: 'DELETE' });
@@ -179,7 +179,7 @@ function BankReconciliationPanel() {
     } catch (error: any) { alert(tr(error.message)); } finally { setBusy(''); }
   }
   async function download(format: 'xlsx' | 'pdf') {
-    if (!hasToken()) { alert(tr('برای دریافت خروجی از سرور وارد حساب کاربری شوید.')); return; }
+    if (!hasToken()) { alert('برای دریافت خروجی از سرور وارد حساب کاربری شوید.'); return; }
     setBusy(format);
     try {
       saveReportBlob(await api<Blob>(`/reports/bank-reconciliation/export.${format}?${params()}`),
@@ -244,7 +244,7 @@ function DataHealthPanel({ user }: { user: User }) {
   const [busy, setBusy] = useState('');
   const [message, setMessage] = useState('');
   async function runCheck(showAlert = true) {
-    if (!hasToken()) { if (showAlert) alert(tr('برای بررسی سلامت داده از سرور وارد حساب کاربری شوید.')); return; }
+    if (!hasToken()) { if (showAlert) alert('برای بررسی سلامت داده از سرور وارد حساب کاربری شوید.'); return; }
     setLoading(true);
     try { setReport(await api<DataHealthReport>('/reports/data-health')); }
     catch (error: any) { alert(tr(error.message)); } finally { setLoading(false); }
@@ -267,7 +267,7 @@ function DataHealthPanel({ user }: { user: User }) {
     } catch (error: any) { alert(tr(error.message)); } finally { setBusy(''); }
   }
   async function download(format: 'xlsx' | 'pdf') {
-    if (!hasToken()) { alert(tr('برای دریافت خروجی از سرور وارد حساب کاربری شوید.')); return; }
+    if (!hasToken()) { alert('برای دریافت خروجی از سرور وارد حساب کاربری شوید.'); return; }
     setBusy(format);
     try { saveReportBlob(await api<Blob>(`/reports/data-health/export.${format}`), `Gomrok-data-health.${format}`); }
     catch (error: any) { alert(tr(error.message)); } finally { setBusy(''); }
@@ -284,7 +284,7 @@ function DataHealthPanel({ user }: { user: User }) {
     {message && <p className="muted" role="status">{message}</p>}
     {report ? <>
       <p className="muted" style={{ marginBottom: 8 }}>زمان بررسی: {report.checked_at_jalali} · مجموع موارد: {formatNumber(report.summary.total_count)} · قابل اصلاح خودکار: {formatNumber(report.summary.fixable_count)}{foundKinds.length ? ` · ${foundKinds.map(item => `${item.label}: ${formatNumber(item.count)}`).join(' · ')}` : ''}</p>
-      {report.issues.length ? <VirtualTable rows={report.issues} rowKey={(issue, index) => `${issue.kind}-${issue.entity_id}-${index}`} className="report-table" colSpan={5} ariaLabel={tr('فهرست مشکلات سلامت داده')}
+      {report.issues.length ? <VirtualTable rows={report.issues} rowKey={(issue, index) => `${issue.kind}-${issue.entity_id}-${index}`} className="report-table" colSpan={5} ariaLabel="فهرست مشکلات سلامت داده"
         columns={<><th>نوع مشکل</th><th>بخش</th><th>مرجع</th><th>توضیح</th><th>اصلاح خودکار</th></>}
         renderRow={(issue, index) => <tr key={`${issue.kind}-${issue.entity_id}-${index}`}>
           <td><span className="amount-due">{issue.kind_label}</span></td>
@@ -373,7 +373,7 @@ function ReportsPage({ user }: { user: User }) {
     return params;
   }
   async function runReport() {
-    if (!hasToken()) { alert(tr('برای دریافت گزارش از سرور وارد حساب کاربری شوید.')); return; }
+    if (!hasToken()) { alert('برای دریافت گزارش از سرور وارد حساب کاربری شوید.'); return; }
     setLoading(true);
     try {
       const params = new URLSearchParams({ group_by: groupBy });
@@ -408,19 +408,19 @@ function ReportsPage({ user }: { user: User }) {
     catch(e:any) { alert(tr(e.message)); } finally { setBankLoading(false); }
   }
   async function downloadBankReport(format: 'xlsx' | 'pdf') {
-    if (!hasToken()) { alert(tr('برای دریافت گزارش از سرور وارد حساب کاربری شوید.')); return; }
+    if (!hasToken()) { alert('برای دریافت گزارش از سرور وارد حساب کاربری شوید.'); return; }
     setBankDownloading(format);
     try { saveReportBlob(await api<Blob>(`/reports/bank-accounts/export.${format}?${bankReportParams()}`), `Gomrok-bank-accounts-report.${format}`); }
     catch(e:any) { alert(tr(e.message)); } finally { setBankDownloading(''); }
   }
   async function runAging() {
-    if (!hasToken()) { alert(tr('برای دریافت گزارش از سرور وارد حساب کاربری شوید.')); return; }
+    if (!hasToken()) { alert('برای دریافت گزارش از سرور وارد حساب کاربری شوید.'); return; }
     setAgingLoading(true);
     try { setAgingReport(await api<ReceivablesAging>(`/reports/receivables-aging?${agingParams()}`)); }
     catch(e:any) { alert(tr(e.message)); } finally { setAgingLoading(false); }
   }
   async function downloadAging(format: 'xlsx' | 'pdf') {
-    if (!hasToken()) { alert(tr('برای دریافت گزارش از سرور وارد حساب کاربری شوید.')); return; }
+    if (!hasToken()) { alert('برای دریافت گزارش از سرور وارد حساب کاربری شوید.'); return; }
     setAgingDownloading(format);
     try { saveReportBlob(await api<Blob>(`/reports/receivables-aging/export.${format}?${agingParams()}`), `Gomrok-receivables-aging.${format}`); }
     catch(e:any) { alert(tr(e.message)); } finally { setAgingDownloading(''); }
@@ -441,25 +441,25 @@ function ReportsPage({ user }: { user: User }) {
     } catch(e:any) { alert(tr(e.message)); } finally { setFollowSaving(false); }
   }
   async function runCaseProfit() {
-    if (!hasToken()) { alert(tr('برای دریافت گزارش از سرور وارد حساب کاربری شوید.')); return; }
+    if (!hasToken()) { alert('برای دریافت گزارش از سرور وارد حساب کاربری شوید.'); return; }
     setProfitLoading(true);
     try { setCaseProfit(await api<CaseProfitReport>(`/reports/case-profit?${profitParams()}`)); }
     catch(e:any) { alert(tr(e.message)); } finally { setProfitLoading(false); }
   }
   async function downloadCaseProfit(format: 'xlsx' | 'pdf') {
-    if (!hasToken()) { alert(tr('برای دریافت گزارش از سرور وارد حساب کاربری شوید.')); return; }
+    if (!hasToken()) { alert('برای دریافت گزارش از سرور وارد حساب کاربری شوید.'); return; }
     setProfitDownloading(format);
     try { saveReportBlob(await api<Blob>(`/reports/case-profit/export.${format}?${profitParams()}`), `Gomrok-case-profit.${format}`); }
     catch(e:any) { alert(tr(e.message)); } finally { setProfitDownloading(''); }
   }
   async function runCaseBreakdown() {
-    if (!hasToken()) { alert(tr('برای دریافت گزارش از سرور وارد حساب کاربری شوید.')); return; }
+    if (!hasToken()) { alert('برای دریافت گزارش از سرور وارد حساب کاربری شوید.'); return; }
     setBreakdownLoading(true);
     try { setCaseBreakdown(await api<CaseBreakdownReport>(`/reports/case-breakdown?${breakdownParams()}`)); }
     catch(e:any) { alert(tr(e.message)); } finally { setBreakdownLoading(false); }
   }
   async function downloadCaseBreakdown(format: 'xlsx' | 'pdf') {
-    if (!hasToken()) { alert(tr('برای دریافت گزارش از سرور وارد حساب کاربری شوید.')); return; }
+    if (!hasToken()) { alert('برای دریافت گزارش از سرور وارد حساب کاربری شوید.'); return; }
     setBreakdownDownloading(format);
     try {
       saveReportBlob(await api<Blob>(`/reports/case-breakdown/export.${format}?${breakdownParams()}`), `Gomrok-case-breakdown.${format}`);
@@ -478,7 +478,7 @@ function ReportsPage({ user }: { user: User }) {
     setSelectedCases(checked ? Object.fromEntries(caseRows.map(c => [c.id, true])) : {});
   }
   async function downloadSelected(format: 'xlsx'|'pdf') {
-    if (!hasToken()) { alert(tr('برای دریافت گزارش از سرور وارد حساب کاربری شوید.')); return; }
+    if (!hasToken()) { alert('برای دریافت گزارش از سرور وارد حساب کاربری شوید.'); return; }
     if (!chosenIds.length) { alert(tr('حداقل یک پرونده انتخاب کنید.')); return; }
     const params = new URLSearchParams();
     if (format === 'xlsx') params.set('report_type', 'cases');
@@ -520,7 +520,7 @@ function ReportsPage({ user }: { user: User }) {
         </table></div>
         <p className="muted" style={{ marginTop: 8 }}>جمع مانده فعلی: {money(bankReport.totals.balance_rial)} · جمع واریز بازه: {money(bankReport.totals.period_credit_rial)} · جمع برداشت بازه: {money(bankReport.totals.period_debit_rial)} · جمع مانده پایان بازه: {money(bankReport.totals.closing_balance_rial)}</p>
         <h3 style={{ marginTop: 16 }}>گردش حساب‌ها ({formatNumber(bankReport.lines.length)} تراکنش)</h3>
-        {bankReport.lines.length ? <VirtualTable rows={bankReport.lines} rowKey={(l:any) => l.id} className="report-table" colSpan={11} ariaLabel={tr('گردش حساب‌ها')}
+        {bankReport.lines.length ? <VirtualTable rows={bankReport.lines} rowKey={(l:any) => l.id} className="report-table" colSpan={11} ariaLabel="گردش حساب‌ها"
           columns={<><th>تاریخ</th><th>ساعت</th><th>حساب</th><th>شرح</th><th>مرجع</th><th>{tr('پلاک تریلی')}</th><th>{tr('صاحب تریلی')}</th><th>برداشت</th><th>واریز</th><th>مانده پس از تراکنش</th><th>ثبت‌کننده</th></>}
           renderRow={(l:any) => <tr key={l.id}><td>{l.date_jalali}</td><td>{l.time}</td><td>{l.bank_account}</td><td>{[l.title, l.description, l.reason].filter(Boolean).join(' — ') || '—'}</td><td className="mono">{l.reference || '—'}</td><td>{l.tractor_plate || '—'}</td><td>{l.owner_name || '—'}</td><td>{l.debit_rial ? money(l.debit_rial) : '—'}</td><td>{l.credit_rial ? money(l.credit_rial) : '—'}</td><td className={l.balance_after_rial < 0 ? 'amount-due' : undefined}>{signedMoney(l.balance_after_rial)}</td><td>{l.created_by_name || '—'}</td></tr>} /> : <p className="muted">در این بازه تراکنشی ثبت نشده است.</p>}
         <h3 style={{ marginTop: 16 }}>{tr("جزئیات هزینه‌ها (")}{formatNumber((bankReport.expense_items || []).length)} مورد)</h3>

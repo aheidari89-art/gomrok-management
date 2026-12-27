@@ -52,7 +52,7 @@ function printBatchSummary(batch: Batch) {
   <div class="totals"><span>جمع هزینه‌ها: <b>${esc(formatMoney(total))}</b></span><span>تعداد تریلی: <b>${formatNumber(cases.length)}</b></span></div>
   <div class="sign"><span>امضای حسابدار: ............................</span></div>
   </body></html>`;
-  printHtmlDocument(trHtml(html), tr('چاپ خلاصه بسته ممکن نشد.'));
+  printHtmlDocument(trHtml(html), 'چاپ خلاصه بسته ممکن نشد.');
 }
 export const parseTags = (text: string) => [...new Set(text.split(/[,،\n]/).map(t => t.trim()).filter(Boolean))];
 

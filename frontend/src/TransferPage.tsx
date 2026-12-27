@@ -34,7 +34,7 @@ export default function TransferPage({ user, onNotice, passphrase, setPassphrase
 
   async function deliver(resend: boolean) {
     if (!chosen.length) return;
-    if (resend && !confirm(tr('بسته‌های انتخاب‌شده قبلاً تحویل رایانه شده‌اند. ارسال مجدد انجام شود؟'))) return;
+    if (resend && !confirm('بسته‌های انتخاب‌شده قبلاً تحویل رایانه شده‌اند. ارسال مجدد انجام شود؟')) return;
     setWorking(true);
     try {
       await api('/transfer/batches/send', { method: 'POST', body: JSON.stringify({ batch_ids: chosen, resend }) });

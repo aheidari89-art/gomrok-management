@@ -2295,7 +2295,7 @@ def export_bank_report_pdf(from_date: datetime | None = None, to_date: datetime 
     if not report["accounts"]:
         raise HTTPException(404, "حساب بانکی برای گزارش یافت نشد")
     prepared_at = _report_prepared_at()
-    with use_labels(load_labels(db)):
+    with use_labels(db):
         pdf = build_bank_report_pdf(report, _report_range_label(from_date, to_date), bank_account or "همه حساب‌ها", prepared_at)
     filename = f"Gomrok-bank-accounts-{file_stamp()}.pdf"
     return _pdf_response(pdf, filename)
@@ -2395,7 +2395,7 @@ def export_bank_reconciliation_pdf(from_date: datetime | None = None, to_date: d
     if not report["available_accounts"]:
         raise HTTPException(404, "حساب بانکی برای گزارش یافت نشد")
     prepared_at = _report_prepared_at()
-    with use_labels(load_labels(db)):
+    with use_labels(db):
         pdf = build_bank_reconciliation_pdf(report, _report_range_label(from_date, to_date),
                                             bank_account or "همه حساب‌ها", prepared_at)
     filename = f"Gomrok-bank-reconciliation-{file_stamp()}.pdf"
@@ -2444,7 +2444,7 @@ def export_data_health_pdf(db: Session = Depends(get_db),
                            user: User = Depends(require_roles(*FOLLOWUP_ROLES))):
     report = _data_health_report(db)
     prepared_at = _report_prepared_at()
-    with use_labels(load_labels(db)):
+    with use_labels(db):
         pdf = build_data_health_pdf(report, prepared_at)
     filename = f"Gomrok-data-health-{file_stamp()}.pdf"
     return _pdf_response(pdf, filename)
@@ -2573,7 +2573,7 @@ def export_receivables_aging_pdf(filters: dict = Depends(_aging_query), db: Sess
                                  user: User = Depends(get_current_user)):
     aging = _receivables_aging_report(db, user, **filters)
     prepared_at = _report_prepared_at()
-    with use_labels(load_labels(db)):
+    with use_labels(db):
         pdf = build_receivables_aging_pdf(aging, aging["as_of_jalali"], prepared_at)
     filename = f"Gomrok-receivables-aging-{file_stamp()}.pdf"
     return _pdf_response(pdf, filename)
@@ -2650,7 +2650,7 @@ def export_case_profit_pdf(from_date: datetime | None = None, to_date: datetime 
     report = _case_profit_report(db, user, from_date, to_date, owner_id)
     prepared_at = _report_prepared_at()
     owner_label = report["filters"]["owner_name"] or "همه صاحبان بار"
-    with use_labels(load_labels(db)):
+    with use_labels(db):
         pdf = build_case_profit_pdf(report, report["range_label"], owner_label, prepared_at)
     filename = f"Gomrok-case-profit-{file_stamp()}.pdf"
     return _pdf_response(pdf, filename)
@@ -2752,7 +2752,7 @@ def export_case_breakdown_pdf(filters: dict = Depends(_breakdown_query),
                               db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     report = _case_breakdown_report(db, user, **filters)
     prepared_at = _report_prepared_at()
-    with use_labels(load_labels(db)):
+    with use_labels(db):
         pdf = build_case_breakdown_pdf(report, prepared_at)
     filename = f"Gomrok-case-breakdown-{file_stamp()}.pdf"
     return _pdf_response(pdf, filename)
@@ -2917,7 +2917,7 @@ def export_dashboard_pdf(filters: dict = Depends(_dashboard_query), db: Session 
                          user: User = Depends(get_current_user)):
     report = _dashboard_report(db, user, **filters)
     prepared_at = _report_prepared_at()
-    with use_labels(load_labels(db)):
+    with use_labels(db):
         pdf = build_dashboard_pdf(report, prepared_at)
     filename = f"Gomrok-dashboard-{file_stamp()}.pdf"
     return _pdf_response(pdf, filename)
@@ -2976,7 +2976,7 @@ def export_report_pdf(from_date: datetime | None = None, to_date: datetime | Non
     items = [_report_case_item(c, expenses.get(c.id, [])) for c in cases]
     range_label = _report_range_label(from_date, to_date)
     prepared_at = _report_prepared_at()
-    with use_labels(load_labels(db)):
+    with use_labels(db):
         pdf = build_cases_report_pdf(items, range_label, prepared_at)
     filename = f"Gomrok-cases-{file_stamp()}.pdf"
     return _pdf_response(pdf, filename)
