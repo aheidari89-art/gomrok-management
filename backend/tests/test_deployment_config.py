@@ -3,6 +3,9 @@
 If nginx appended to X-Forwarded-For, or the API trusted that list from anyone,
 every user would share one rate-limit bucket or could spoof a fresh one.
 """
+import json
+import subprocess
+import sys
 from pathlib import Path
 
 from app.main import CONTENT_SECURITY_POLICY
@@ -187,6 +190,50 @@ def test_backup_is_copied_to_a_separate_offsite_folder():
     assert 'grep -rq "before-backup" /offsite' in workflow
 
 
+def _declared_base_images():
+    images = set()
+    dockerfiles = [*ROOT.glob("Dockerfile*"), *ROOT.glob("backend/Dockerfile*"),
+                   *ROOT.glob("deployment/Dockerfile*")]
+    for dockerfile in dockerfiles:
+        for line in dockerfile.read_text(encoding="utf-8").splitlines():
+            parts = line.split()
+            if parts and parts[0].upper() == "FROM" and not parts[1].startswith("$"):
+                images.add(parts[1])
+    for line in COMPOSE.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if stripped.startswith("image:"):
+            image = stripped.split(":", 1)[1].strip()
+            if image and "${" not in image:
+                images.add(image)
+    return images
+
+
+def _script_base_images():
+    result = subprocess.run([sys.executable, str(ROOT / "scripts" / "list_base_images.py")],
+                            check=True, capture_output=True, text=True)
+    assert result.stdout.startswith("images=")
+    return set(json.loads(result.stdout.split("=", 1)[1]))
+
+
+def _built_scan_matrix(workflow):
+    block = workflow.split("\n  built-image-scan:\n", 1)[1].split("steps:", 1)[0]
+    images = [line.split(":", 1)[1].strip() for line in block.splitlines()
+              if line.strip().startswith("- image:")]
+    dockerfiles = [line.split(":", 1)[1].strip() for line in block.splitlines()
+                   if line.strip().startswith("dockerfile:")]
+    return dict(zip(images, dockerfiles))
+
+
+def _published_images():
+    workflow = (ROOT / ".github" / "workflows" / "docker.yml").read_text(encoding="utf-8")
+    block = workflow.split("matrix:", 1)[1].split("steps:", 1)[0]
+    images = [line.split(":", 1)[1].strip() for line in block.splitlines()
+              if line.strip().startswith("- image:")]
+    dockerfiles = [line.split(":", 1)[1].strip() for line in block.splitlines()
+                   if line.strip().startswith("dockerfile:")]
+    return dict(zip(images, dockerfiles))
+
+
 def test_security_workflow_runs_dependency_audits():
     workflow = (ROOT / ".github" / "workflows" / "security.yml").read_text(encoding="utf-8")
     requirements = (ROOT / "backend" / "requirements.txt").read_text(encoding="utf-8")
@@ -196,12 +243,6 @@ def test_security_workflow_runs_dependency_audits():
     assert "python -m pip_audit -r backend/requirements-dev.txt --ignore-vuln CVE-2026-137940" in workflow
     assert "npm audit --audit-level=moderate" in workflow
     assert "node-version: '22'" in workflow
-    assert "uses: anchore/scan-action@v7" in workflow
-    assert "fail-build: true" in workflow and "only-fixed: true" in workflow
-    assert "severity-cutoff: high" in workflow
-    for image in ("python:3.12-slim", "node:22-alpine", "nginx:1.27-alpine", "alpine:3.20",
-                  "postgres:16-alpine", "redis:7-alpine", "certbot/certbot:v3.1.0"):
-        assert f"- {image}" in workflow
     assert "pypdf>=7.2,<8" in requirements
     assert "pip-audit" in dev_requirements
     assert '"node": ">=22.12.0"' in package
@@ -209,3 +250,34 @@ def test_security_workflow_runs_dependency_audits():
     assert '"electron": "^45.8.2"' in package
     assert '"@capacitor/core": "^8.7.2"' in package
     assert '"minimatch": "11.0.28"' in package
+
+
+def test_security_workflow_scans_every_declared_base_image():
+    workflow = (ROOT / ".github" / "workflows" / "security.yml").read_text(encoding="utf-8")
+    assert "uses: anchore/scan-action@v7" in workflow
+    assert "image: ${{ matrix.image }}" in workflow
+    assert "fail-build: true" in workflow
+    assert "severity-cutoff: high" in workflow
+    assert "only-fixed: true" in workflow
+    assert "output-format: table" in workflow
+    assert "run: python3 scripts/list_base_images.py >> \"$GITHUB_OUTPUT\"" in workflow
+    assert "image: ${{ fromJSON(needs.base-images.outputs.images) }}" in workflow
+    assert _script_base_images() == _declared_base_images()
+
+
+def test_security_workflow_scans_every_built_image():
+    workflow = (ROOT / ".github" / "workflows" / "security.yml").read_text(encoding="utf-8")
+    block = workflow.split("\n  built-image-scan:\n", 1)[1]
+    assert "uses: docker/build-push-action@v6" in block
+    assert "load: true" in block
+    assert "uses: anchore/scan-action@v7" in block
+    assert "image: gomrok-scan-${{ matrix.image }}:ci" in block
+    assert "fail-build: true" in block
+    assert "severity-cutoff: high" in block
+    assert "only-fixed: true" in block
+    assert "output-format: table" in block
+    assert _built_scan_matrix(workflow) == _published_images() == {
+        "api": "backend/Dockerfile",
+        "web": "deployment/Dockerfile.frontend",
+        "backup": "deployment/Dockerfile.backup",
+    }
