@@ -8,7 +8,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
 if ! command -v node >/dev/null 2>&1; then
-  echo "Node.js is not in PATH. Install Node.js 20 or newer first." >&2
+  echo "Node.js is not in PATH. Install Node.js 22 or newer first." >&2
   exit 1
 fi
 

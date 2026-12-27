@@ -5,7 +5,7 @@ cd /d "%~dp0.."
 if not exist build-logs mkdir build-logs
 echo [STAGE] Windows preflight: required tools
 where python >nul 2>nul || (echo [ERROR] Python 3.11+ is required.& exit /b 1)
-where node >nul 2>nul || (echo [ERROR] Node.js 20+ is required.& exit /b 1)
+where node >nul 2>nul || (echo [ERROR] Node.js 22+ is required.& exit /b 1)
 where npm >nul 2>nul || (echo [ERROR] npm is required.& exit /b 1)
 python --version
 node --version

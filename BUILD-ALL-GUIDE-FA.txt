@@ -5,9 +5,9 @@
 2) فایل‌های ساخت باید در ریشه پروژه و کنار پوشه‌های backend، frontend و scripts باشند.
 3) پیش‌نیازها را بر اساس نسخه موردنظر نصب کنید:
    - Windows 10/11 نسخه 64 بیتی
-   - Node.js 20 یا جدیدتر و npm (برای هر دو نسخه)
+   - Node.js 22 یا جدیدتر و npm (برای هر دو نسخه)
    - Python 3.11 یا جدیدتر (فقط برای ساخت EXE ویندوز)
-   - JDK 17 دقیقاً برای اندروید؛ نسخه‌های 21 و 8 پذیرفته نمی‌شوند. JAVA_HOME نیز باید به JDK 17 اشاره کند.
+   - JDK 21 دقیقاً برای اندروید؛ نسخه‌های 17 و 8 پذیرفته نمی‌شوند. JAVA_HOME نیز باید به JDK 21 اشاره کند.
    - Android Studio و Android SDK فقط برای اندروید (حداقل یک Android SDK Platform و Platform Tools)
    - اینترنت برای دریافت پکیج‌های Python/npm و Gradle در اولین اجرا
 4) از Android Studio > SDK Manager مطمئن شوید SDK نصب شده است. اگر ANDROID_SDK_ROOT یا ANDROID_HOME تنظیم نباشد، مسیر پیش‌فرض %LOCALAPPDATA%\Android\Sdk استفاده می‌شود.

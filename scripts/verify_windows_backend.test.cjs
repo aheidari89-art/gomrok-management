@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { verifyBackend } = require('./verify_windows_backend.cjs');
-const hooks = require('./windows_bundle_hooks.cjs');
+const hooks = require('../frontend/electron-builder.hooks.cjs');
 
 function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gomrok-bundle-'));

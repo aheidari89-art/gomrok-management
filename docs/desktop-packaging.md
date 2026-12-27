@@ -2,7 +2,7 @@
 
 ## Windows EXE
 
-اسکریپت `scripts/build_windows.bat` روی Windows 10/11 و با Python 3.11+، Node.js 20+ و npm اجرا می‌شود. این اسکریپت:
+اسکریپت `scripts/build_windows.bat` روی Windows 10/11 و با Python 3.11+، Node.js 22+ و npm اجرا می‌شود. این اسکریپت:
 
 1. وابستگی‌های بک‌اند را در محیط مجازی نصب می‌کند.
 2. API محلی FastAPI را با PyInstaller در `backend/dist/gomrok-backend` بسته‌بندی و وجود فایل EXE و پوشه `_internal` را بررسی می‌کند.
@@ -15,7 +15,7 @@
 
 ## Android APK
 
-برای ساخت مستقل اندروید، `build_android_only.bat` را اجرا کنید. این مسیر به Node.js 20، JDK 17، Android SDK و ابزارهای Gradle نیاز دارد و Python را بررسی نمی‌کند. نشانی API مرکزی را وارد کنید. برای ورود اولیه و تأیید نهایی، گوشی باید به API مرکزی قابل دسترس وصل شود؛ ثبت محلی و ساخت بسته روزانه در حالت آفلاین باقی می‌ماند. گزارش شکست در `build-logs/android-failure-report.txt` و لاگ کامل در `build-logs/android-build.log` ذخیره می‌شود.
+برای ساخت مستقل اندروید، `build_android_only.bat` را اجرا کنید. این مسیر به Node.js 22، JDK 21، Android SDK و ابزارهای Gradle نیاز دارد و Python را بررسی نمی‌کند. نشانی API مرکزی را وارد کنید. برای ورود اولیه و تأیید نهایی، گوشی باید به API مرکزی قابل دسترس وصل شود؛ ثبت محلی و ساخت بسته روزانه در حالت آفلاین باقی می‌ماند. گزارش شکست در `build-logs/android-failure-report.txt` و لاگ کامل در `build-logs/android-build.log` ذخیره می‌شود.
 
 خروجی debug: `frontend/android/app/build/outputs/apk/debug/app-debug.apk`.
 

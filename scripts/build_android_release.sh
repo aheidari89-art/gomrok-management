@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds a RELEASE-signed Android APK.
-# Needs JDK 17, Android SDK and Node. The keystore and its passwords never enter git.
+# Needs JDK 21, Android SDK and Node. The keystore and its passwords never enter git.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -10,9 +10,9 @@ cd "$FRONTEND"
 stage() { printf '\n[STAGE] %s\n' "$1"; }
 
 stage "Release preflight: Node, JDK and Android SDK"
-command -v node >/dev/null || { echo "[ERROR] Node.js 20+ is required."; exit 1; }
+command -v node >/dev/null || { echo "[ERROR] Node.js 22+ is required."; exit 1; }
 command -v npm >/dev/null || { echo "[ERROR] npm is required."; exit 1; }
-command -v java >/dev/null || { echo "[ERROR] JDK 17 is required."; exit 1; }
+command -v java >/dev/null || { echo "[ERROR] JDK 21 is required."; exit 1; }
 if [ -z "${ANDROID_SDK_ROOT:-}" ] && [ -n "${ANDROID_HOME:-}" ]; then export ANDROID_SDK_ROOT="$ANDROID_HOME"; fi
 if [ -z "${ANDROID_SDK_ROOT:-}" ] && [ -d "$LOCALAPPDATA/Android/Sdk" ]; then export ANDROID_SDK_ROOT="$LOCALAPPDATA/Android/Sdk"; fi
 [ -n "${ANDROID_SDK_ROOT:-}" ] || { echo "[ERROR] Android SDK not found. Install it with Android Studio SDK Manager."; exit 1; }
@@ -46,7 +46,7 @@ export GOMROK_KEYSTORE_PATH="$KEYSTORE"
 if [ ! -f "$KEYSTORE" ]; then
   KEYTOOL="$(command -v keytool || true)"
   if [ -z "$KEYTOOL" ] && [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/keytool" ]; then KEYTOOL="$JAVA_HOME/bin/keytool"; fi
-  [ -n "$KEYTOOL" ] || { echo "[ERROR] keytool not found. Install JDK 17."; exit 1; }
+  [ -n "$KEYTOOL" ] || { echo "[ERROR] keytool not found. Install JDK 21."; exit 1; }
   echo "No keystore found. Creating $KEYSTORE"
   "$KEYTOOL" -genkeypair -v \
     -keystore "$KEYSTORE" -storetype PKCS12 \

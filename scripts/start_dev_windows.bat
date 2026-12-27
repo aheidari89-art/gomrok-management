@@ -3,7 +3,7 @@ setlocal
 set "PROJECT_DIR=%~dp0.."
 cd /d "%PROJECT_DIR%"
 where python >nul 2>nul || (echo Python 3.11+ is required.& exit /b 1)
-where node >nul 2>nul || (echo Node.js 20+ is required.& exit /b 1)
+where node >nul 2>nul || (echo Node.js 22+ is required.& exit /b 1)
 if not exist backend\.venv python -m venv backend\.venv
 call backend\.venv\Scripts\activate.bat
 pip install -r backend\requirements.txt
