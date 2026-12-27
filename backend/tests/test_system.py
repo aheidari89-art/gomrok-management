@@ -77,7 +77,8 @@ def test_attachment_validation_link_and_duplicate(client, admin_headers):
         'client_uuid': str(uuid4()), 'truck_case_id': case['id'], 'category_id': category['id'],
         'amount_rial': 4000, 'occurred_at': '2026-11-08T11:00:00+03:30'
     }).json()
-    png = b'\x89PNG\r\n\x1a\n' + b'fake-png-test-content'
+    from conftest import make_png
+    png = make_png('fake-png-test-content')
     bad_case = make_case(client, admin_headers, tractor_plate='11-111ب11')
     wrong_link = client.post(f"/api/cases/{bad_case['id']}/attachments", headers=admin_headers,
                              data={'expense_id': exp['id']}, files={'file': ('receipt.png', io.BytesIO(png), 'image/png')})
@@ -100,7 +101,8 @@ def test_accounting_export_zip_and_acknowledgement(client, admin_headers):
         'client_uuid': str(uuid4()), 'truck_case_id': case['id'], 'category_id': category['id'],
         'amount_rial': 98765, 'occurred_at': '2026-11-08T11:00:00+03:30'
     }).json()
-    png = b'\x89PNG\r\n\x1a\n' + b'valid-enough-test-image'
+    from conftest import make_png
+    png = make_png('valid-enough-test-image')
     upload = client.post(f"/api/cases/{case['id']}/attachments", headers=admin_headers,
                          data={'expense_id': exp['id']}, files={'file': ('proof.png', io.BytesIO(png), 'image/png')})
     assert upload.status_code == 201

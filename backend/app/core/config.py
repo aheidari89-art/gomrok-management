@@ -22,6 +22,9 @@ class Settings(BaseSettings):
     database_url: str = "postgresql+psycopg://gomrok:change-me@localhost:5432/gomrok"
     jwt_secret_key: str = Field(default="CHANGE_THIS_SECRET_BEFORE_DEPLOYMENT_CHANGE_THIS_SECRET", min_length=32)
     jwt_algorithm: str = "HS256"
+    # Shared key for encrypted backups. The Docker backup service requires it; in production
+    # the in-app backup endpoints refuse to create an unencrypted backup without it.
+    backup_encryption_key: str = ""
     access_token_minutes: int = 30
     refresh_token_days: int = 7
     upload_dir: str = "./var/documents"
@@ -30,6 +33,11 @@ class Settings(BaseSettings):
     # is copied here with a stable name (<batch_number>.zip) for hand-off import.
     accounting_inbox_dir: str = "./var/accounting_inbox"
     max_upload_bytes: int = 15 * 1024 * 1024
+    # Optional ClamAV daemon (clamd) for antivirus scanning of every upload. Empty host
+    # skips scanning; when set, uploads fail closed if clamd is unavailable or finds malware.
+    clamav_host: str = ""
+    clamav_port: int = 3310
+    clamav_timeout_seconds: float = 10.0
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
     bootstrap_admin_username: str = "admin"
     bootstrap_admin_password: str = "admin"

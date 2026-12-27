@@ -5,7 +5,7 @@ import zipfile
 from pathlib import Path
 from uuid import uuid4
 
-from conftest import make_case
+from conftest import make_case, make_pdf
 from app.core.config import settings
 from app.db.session import SessionLocal
 from app.models import TruckCase
@@ -47,8 +47,8 @@ def test_all_systems_backup_has_separate_database_documents_and_exports_and_rest
     slug = system["slug"]
     main_case = make_case(client, admin_headers, tractor_plate="11-111ب11", declaration_number="MAIN-RESTORE")
     tenant_case = make_case(client, tenant_headers, tractor_plate="22-222ب22", declaration_number="TENANT-RESTORE")
-    main_marker = b"%PDF-1.4 main-restore-document"
-    tenant_marker = b"%PDF-1.4 tenant-restore-document"
+    main_marker = make_pdf('main-restore-document')
+    tenant_marker = make_pdf('tenant-restore-document')
     main_doc = _upload_document(client, admin_headers, main_case, main_marker, "main.pdf")
     tenant_doc = _upload_document(client, tenant_headers, tenant_case, tenant_marker, "tenant.pdf")
 
@@ -140,7 +140,7 @@ def test_tenant_backup_is_isolated_and_can_be_restored_by_owner_or_platform_admi
     system, tenant_headers = _new_system(client, admin_headers)
     slug = system["slug"]
     tenant_case = make_case(client, tenant_headers, tractor_plate="55-555ب55", declaration_number="OWN-TENANT")
-    marker = b"%PDF-1.4 own-tenant-document"
+    marker = make_pdf('own-tenant-document')
     doc = _upload_document(client, tenant_headers, tenant_case, marker, "own.pdf")
     main_backup = client.get("/api/admin/backup", headers=admin_headers)
     assert main_backup.status_code == 200

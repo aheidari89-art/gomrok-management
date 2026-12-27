@@ -51,7 +51,7 @@ from app.services.jalali import (jalali_date, local_time, file_stamp, sql_bound,
 from app.services.audit import current_device_id, log_action
 from app.services.backup import (build_backup, get_backup_settings, save_backup_settings, list_backups,
                                  backup_folder, backup_scope, mirror_folder, save_backup_to_folder, last_auto_mirror_saved,
-                                 read_backup_from_folder, restore_backup, BackupRestoreError)
+                                 read_backup_from_folder, restore_backup, BackupRestoreError, effective_backup_password)
 from app.services.errors import (error_group_dict, get_error_group, list_error_groups, record_error,
                                  resolve_error_group, slowest_requests)
 from app.services.audit_retention import get_retention, retention_status, save_retention
@@ -69,8 +69,8 @@ from app.services.case_profit import build_case_profit
 from app.services.case_breakdown import (BREAKDOWN_DIMENSION_PATTERN, BREAKDOWN_DIMENSIONS, build_case_breakdown,
                                           build_case_breakdown_from_groups)
 from app.services.dashboard import (CARD_SPECS, build_dashboard, build_dashboard_from_aggregates, dashboard_periods)
-from app.services.bank_import import (SUPPORTED_BANK_IMPORT_FORMATS, BankImportError, parse_statement,
-                                     row_fingerprint)
+from app.services.bank_import import (SUPPORTED_BANK_IMPORT_FORMATS, BankFileTypeError, BankImportError,
+                                     parse_statement, row_fingerprint)
 from app.services.bank_reconcile import (auto_match_reconciliations, build_reconciliation_report,
                                          manual_match_reconciliation, payment_case_number,
                                          unmatch_reconciliation)
@@ -82,6 +82,8 @@ from app.services.summaries import cached_summary
 from app.services.labels import (ensure_system_labels, labels_payload, load_labels, localize_text,
                                  save_system_labels, use_labels)
 from app.services.jobs import enqueue_job, job_dict
+from app.services.upload_guard import (ALLOWED_ATTACHMENT_TYPES, read_upload_limited, safe_join,
+                                       sanitize_filename, validate_attachment_content)
 from app.api.pagination import page_result, page_window
 
 router = APIRouter()
@@ -584,13 +586,14 @@ def admin_backup(password: str | None = Query(default=None, max_length=200),
                 header_password: str | None = Header(default=None, alias="X-Backup-Password"),
                 db: Session = Depends(get_db), user: User = Depends(require_roles(*ADMIN_ROLES))):
     """Full backup ZIP: every table as JSON plus the stored documents, named with a Jalali date-time.
-    When a password is given (X-Backup-Password header or legacy query) the ZIP uses AES-256."""
-    password = _backup_password(password, header_password)
+    A given password (X-Backup-Password header or legacy query), otherwise BACKUP_ENCRYPTION_KEY,
+    encrypts the ZIP with AES-256; production refuses an unencrypted backup."""
+    password = effective_backup_password(_backup_password(password, header_password))
     name, data = build_backup(db, password=password)
     log_action(db, user.id, "BACKUP", "System", "backup", new_value={"file": name, "encrypted": bool(password)})
     db.commit()
-    return StreamingResponse(io.BytesIO(data), media_type="application/zip",
-                             headers={"Content-Disposition": f'attachment; filename="{name}"'})
+    return Response(content=data, media_type="application/zip",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 @router.get("/settings/backup")
@@ -630,12 +633,14 @@ def run_backup_to_folder(password: str | None = Query(default=None, max_length=2
         result = save_backup_to_folder(db, password=password)
     except OSError:
         raise HTTPException(500, "ذخیره نسخه پشتیبان در پوشه انجام نشد؛ مسیر پوشه را در تنظیمات بررسی کنید")
-    log_action(db, user.id, "BACKUP", "System", "backup", new_value={"file": result["name"], "folder": result["folder"], "encrypted": bool(password)})
+    log_action(db, user.id, "BACKUP", "System", "backup", new_value={"file": result["name"], "folder": result["folder"], "encrypted": result["encrypted"]})
     db.commit()
     return {**result, "backups": list_backups(get_backup_settings(db), backup_scope(db))}
 
 
 def _run_restore(db: Session, user: User, data: bytes, password: str | None) -> dict:
+    # Backups created without an explicit password use BACKUP_ENCRYPTION_KEY in production.
+    password = effective_backup_password(password)
     try:
         return restore_backup(db, data, password=password, actor=user)
     except BackupRestoreError as exc:
@@ -654,9 +659,9 @@ async def restore_uploaded_backup(file: UploadFile = File(...),
                                   header_password: str | None = Header(default=None, alias="X-Backup-Password"),
                                   db: Session = Depends(get_db), user: User = Depends(require_roles(*ADMIN_ROLES))):
     """Restore the database(s), documents and exports of all systems in an uploaded backup ZIP."""
-    data = await file.read(settings.max_upload_bytes + 1)
-    if len(data) > settings.max_upload_bytes:
-        raise HTTPException(413, "حجم فایل پشتیبان بیش از حد مجاز است")
+    data = await read_upload_limited(
+        file, empty_message="فایل پشتیبان خالی است",
+        too_large_message="حجم فایل پشتیبان بیش از حد مجاز است")
     effective = _backup_password(password or form_password, header_password)
     return _run_restore(db, user, data, effective)
 
@@ -1360,17 +1365,15 @@ async def preview_bank_import(file: UploadFile = File(...), bank_account: str = 
     """Read an Excel/CSV/PDF bank statement and mark usable, duplicate and invalid rows before saving."""
     account = bank_account.strip()
     require_bank_account(db, account)
-    file_name = Path(file.filename or "").name
+    file_name = sanitize_filename(file.filename, "statement")
     extension = Path(file_name).suffix.lower()
     if extension not in SUPPORTED_BANK_IMPORT_FORMATS:
         raise HTTPException(415, "فقط فایل‌های Excel (xlsx)، CSV و PDF متنی مجاز است")
-    content = await file.read(settings.max_upload_bytes + 1)
-    if not content: raise HTTPException(422, "فایل خالی است")
-    if len(content) > settings.max_upload_bytes: raise HTTPException(413, "حجم فایل از حد مجاز بیشتر است")
-    if extension == ".pdf" and not content.startswith(b"%PDF-"): raise HTTPException(415, "محتوای فایل PDF معتبر نیست")
-    if extension == ".xlsx" and not content.startswith(b"PK"): raise HTTPException(415, "محتوای فایل Excel معتبر نیست")
+    content = await read_upload_limited(file)
     try:
         file_format, parsed = parse_statement(content, file_name)
+    except BankFileTypeError as exc:
+        raise HTTPException(415, str(exc))
     except BankImportError as exc:
         raise HTTPException(422, str(exc))
     existing = _existing_line_fingerprints(db, account)
@@ -1441,15 +1444,12 @@ async def upload_attachment(case_id: str, file: UploadFile = File(...), expense_
     if expense_id:
         exp = db.get(Expense, expense_id)
         if not exp or exp.is_deleted or exp.truck_case_id != case_id: raise HTTPException(422, "هزینه انتخاب‌شده متعلق به این پرونده نیست")
-    ext = Path(file.filename or "").suffix.lower()
-    allowed = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".pdf": "application/pdf"}
+    raw_name = file.filename or ""
+    ext = Path(sanitize_filename(raw_name, "document")).suffix.lower()
+    allowed = ALLOWED_ATTACHMENT_TYPES
     if ext not in allowed: raise HTTPException(415, "فقط JPG، JPEG، PNG و PDF مجاز است")
-    content = await file.read(settings.max_upload_bytes + 1)
-    if not content: raise HTTPException(422, "فایل خالی است")
-    if len(content) > settings.max_upload_bytes: raise HTTPException(413, "حجم فایل از حد مجاز بیشتر است")
-    if ext in {".jpg", ".jpeg"} and not content.startswith(b"\xff\xd8\xff"): raise HTTPException(415, "محتوای فایل با پسوند JPEG مطابقت ندارد")
-    if ext == ".png" and not content.startswith(b"\x89PNG\r\n\x1a\n"): raise HTTPException(415, "محتوای فایل PNG معتبر نیست")
-    if ext == ".pdf" and not content.startswith(b"%PDF-"): raise HTTPException(415, "محتوای فایل PDF معتبر نیست")
+    content = await read_upload_limited(file)
+    validate_attachment_content(ext, content)
     checksum = hashlib.sha256(content).hexdigest()
     # The same receipt may back several expenses of one case: a row is unique per
     # (case, expense, checksum). Re-uploading to the same target is an idempotent replay.
@@ -1458,17 +1458,21 @@ async def upload_attachment(case_id: str, file: UploadFile = File(...), expense_
         return JSONResponse(status_code=200, content=attachment_response(duplicate, duplicate=True))
     # Stored names carry the Jalali upload date-time, the same pattern as backup files.
     stored_name = f"{file_stamp()}_{uuid4().hex[:12]}{ext}"
-    folder = tenant_upload_dir(db) / case.case_number
+    try:
+        folder = safe_join(tenant_upload_dir(db), case.case_number)
+        stored_path = safe_join(folder, stored_name)
+    except ValueError as exc:
+        raise HTTPException(400, "مسیر ذخیره‌سازی سند نامعتبر است") from exc
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / stored_name).write_bytes(content)
+    stored_path.write_bytes(content)
     obj = Attachment(id=str(uuid4()), truck_case_id=case_id, expense_id=expense_id,
-                     original_name=Path((file.filename or f"document{ext}").replace("\\", "/")).name[:255], stored_name=stored_name,
+                     original_name=sanitize_filename(raw_name, f"document{ext}"), stored_name=stored_name,
                      content_type=allowed[ext], size_bytes=len(content), checksum=checksum, uploaded_by=user.id, sync_status="SYNCED")
     try:
         with db.begin_nested():
             db.add(obj); db.flush()
     except IntegrityError:
-        (folder / stored_name).unlink(missing_ok=True)
+        stored_path.unlink(missing_ok=True)
         duplicate = find_attachment(db, case_id, expense_id, checksum)
         if duplicate:
             return JSONResponse(status_code=200, content=attachment_response(duplicate, duplicate=True))
@@ -1493,14 +1497,24 @@ def attachment_response(a: Attachment, duplicate: bool = False) -> dict:
     return result
 
 
+def attachment_file_path(db: Session, case: TruckCase, stored_name: str) -> Path | None:
+    """Resolve a stored attachment inside the tenant upload folder, or None for unsafe paths."""
+    try:
+        return safe_join(tenant_upload_dir(db), case.case_number, stored_name)
+    except ValueError:
+        return None
+
+
 @router.get("/attachments/{attachment_id}")
 def download_attachment(attachment_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     obj = db.get(Attachment, attachment_id)
     if not obj: raise HTTPException(404, "سند یافت نشد")
     case = get_case(db, obj.truck_case_id); require_case_access(user, case)
-    path = tenant_upload_dir(db) / case.case_number / obj.stored_name
-    if not path.is_file(): raise HTTPException(404, "فایل سند روی سرور موجود نیست")
-    return FileResponse(path, media_type=obj.content_type, filename=obj.original_name,
+    path = attachment_file_path(db, case, obj.stored_name)
+    if not path or not path.is_file(): raise HTTPException(404, "فایل سند روی سرور موجود نیست")
+    suffix = Path(obj.stored_name or "").suffix.lower() or ".dat"
+    filename = sanitize_filename(obj.original_name, f"document{suffix}")
+    return FileResponse(path, media_type=obj.content_type, filename=filename,
                         headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
 
 
@@ -2933,8 +2947,10 @@ def _save_followup(db: Session, user: User, target_type: str, target_key: str, d
 def save_receivable_followup(case_id: str, data: ReceivableFollowUpIn, db: Session = Depends(get_db),
                              user: User = Depends(require_roles(*FOLLOWUP_ROLES))):
     """Save the collection follow-up of one case; the report and exports read this row."""
-    if not db.get(TruckCase, case_id):
+    case = db.get(TruckCase, case_id)
+    if not case:
         raise HTTPException(404, "پرونده یافت نشد")
+    require_case_access(user, case)
     return _save_followup(db, user, TARGET_CASE, case_id, data,
                           "UPDATE_RECEIVABLE_FOLLOWUP", "ReceivableFollowUp")
 
@@ -3240,13 +3256,13 @@ def make_workbook(cases: list[TruckCase], batch: ExportBatch, db: Session) -> tu
                         safe_excel_text(owner.name) if owner else None])
             all_expenses.append(e)
         for index, a in enumerate(attachments, start=1):
-            path = tenant_upload_dir(db) / case.case_number / a.stored_name
-            original_basename = Path(a.original_name.replace("\\", "/")).name
+            path = attachment_file_path(db, case, a.stored_name)
+            original_basename = sanitize_filename(a.original_name, f"document{Path(a.stored_name or '').suffix}")
             unique_filename = f"{file_stamp(a.uploaded_at)}_{a.id[:8]}_{original_basename}"
             export_name = f"Documents/{case.case_number}/" + (f"TruckDocuments/{index:03d}_{unique_filename}" if not a.expense_id else f"{next((f'EXP-{i:04d}' for i, e in enumerate(expenses, 1) if e.id == a.expense_id), 'EXP-0000')}/{unique_filename}")
             documents.append([a.id, case.id, a.expense_id, safe_excel_text(a.original_name), safe_excel_text(export_name), a.content_type, a.size_bytes])
             all_docs.append({"attachment_id": a.id, "case_id": case.id, "expense_id": a.expense_id, "original_filename": a.original_name, "export_filename": export_name, "content_type": a.content_type, "size_bytes": a.size_bytes, "sha256": a.checksum})
-            if path.is_file(): manifest_files.append((path, export_name))
+            if path and path.is_file(): manifest_files.append((path, export_name))
     for owner in db.scalars(select(CargoOwner).order_by(CargoOwner.name)).all():
         sheets["Owners"].append([owner.id, safe_excel_text(owner.name), safe_excel_text(owner.mobile), None, None, safe_excel_text(owner.notes)])
     write_bank_sheets(sheets, db)
@@ -3331,8 +3347,8 @@ def create_export(
         raise HTTPException(409, {"message": "فقط پرونده‌های آماده حسابداری قابل ارسال هستند", "cases": invalid})
     for case in cases:
         for attachment in db.scalars(select(Attachment).where(Attachment.truck_case_id == case.id)).all():
-            stored_path = tenant_upload_dir(db) / case.case_number / attachment.stored_name
-            if not stored_path.is_file():
+            stored_path = attachment_file_path(db, case, attachment.stored_name)
+            if not stored_path or not stored_path.is_file():
                 raise HTTPException(409, f"سند {attachment.original_name} روی سرور موجود نیست؛ بسته صادر نشد")
 
     batch_id = str(uuid4())
@@ -3413,8 +3429,8 @@ def _validate_export_job_request(db: Session, user: User, data: ExportIn, idempo
         raise HTTPException(409, {"message": "فقط پرونده‌های آماده حسابداری قابل ارسال هستند", "cases": invalid})
     for case in cases:
         for attachment in db.scalars(select(Attachment).where(Attachment.truck_case_id == case.id)).all():
-            stored_path = tenant_upload_dir(db) / case.case_number / attachment.stored_name
-            if not stored_path.is_file():
+            stored_path = attachment_file_path(db, case, attachment.stored_name)
+            if not stored_path or not stored_path.is_file():
                 raise HTTPException(409, f"سند {attachment.original_name} روی سرور موجود نیست؛ بسته صادر نشد")
     return recipient, tags, case_ids
 
@@ -3702,8 +3718,11 @@ def list_deletion_requests(status_filter: str | None = Query(default=None, alias
 def delete_case_completely(db: Session, case: TruckCase) -> list[Path]:
     """Remove a trailer case with its expenses, documents and batch links; returns the files to unlink after commit."""
     attachments = db.scalars(select(Attachment).where(Attachment.truck_case_id == case.id)).all()
-    files = [tenant_upload_dir(db) / case.case_number / a.stored_name for a in attachments]
+    files = []
     for a in attachments:
+        path = attachment_file_path(db, case, a.stored_name)
+        if path is not None:
+            files.append(path)
         db.delete(a)
     db.flush()
     for e in db.scalars(select(Expense).where(Expense.truck_case_id == case.id)).all():

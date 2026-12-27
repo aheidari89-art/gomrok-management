@@ -6,7 +6,7 @@ from fastapi import HTTPException
 
 from app.core.config import settings
 from app.services import tenancy
-from conftest import make_case
+from conftest import make_case, make_pdf
 
 
 def test_sqlite_multi_system_is_refused_outside_development_and_tests(monkeypatch):
@@ -205,7 +205,7 @@ def test_automatic_backup_includes_tenant_database_and_files(client, admin_heade
     system, admin_username = _new_system(client, admin_headers)
     tenant_headers = _tenant_headers(client, system, admin_username)
     make_case(client, tenant_headers, tractor_plate="66-666ب66", declaration_number="TENANT-BACKUP")
-    marker = b"%PDF-1.4 tenant-backup-document"
+    marker = make_pdf('tenant-backup-document')
     uploaded = client.post("/api/cases", headers=tenant_headers,
                            json={"tractor_plate": "55-555ب55", "entry_at": "2026-11-08T10:00:00+03:30",
                                  "declaration_number": "TENANT-FILE"})
@@ -304,16 +304,38 @@ def test_tenant_automatic_backup_uses_its_own_settings(client, admin_headers, tm
     assert [item["name"] for item in ran.json()["backups"]] == [ran.json()["name"]]
 
 
+def test_inactive_tenant_still_gets_its_scheduled_backup(client, admin_headers, tmp_path):
+    from app.db.session import SessionLocal
+    from app.services.backup import run_all_auto_backups
+
+    system, admin_username = _new_system(client, admin_headers)
+    tenant_headers = _tenant_headers(client, system, admin_username)
+    folder = tmp_path / "inactive-backups"
+    saved = client.put("/api/settings/backup", headers=tenant_headers, json={
+        "auto_enabled": True, "interval_hours": 24, "keep_count": 3,
+        "folder": str(folder), "include_documents": False})
+    assert saved.status_code == 200, saved.text
+    disabled = client.patch(f"/api/systems/{system['id']}", headers=admin_headers,
+                            json={"is_active": False})
+    assert disabled.status_code == 200, disabled.text
+
+    results = run_all_auto_backups(SessionLocal)
+    names = [Path(item["name"]).name for item in results]
+    assert len(names) == 1 and names[0].startswith(f"Gomrok-Backup-{system['slug']}-")
+    assert (folder / names[0]).is_file()
+
+
 def test_tenant_documents_live_in_the_system_folder(client, admin_headers):
     system, admin_username = _new_system(client, admin_headers)
     tenant_headers = _tenant_headers(client, system, admin_username)
     case = make_case(client, tenant_headers, tractor_plate="88-888ب88", declaration_number="TENANT-DOC")
+    doc_bytes = make_pdf('tenant document')
     uploaded = client.post(f"/api/cases/{case['id']}/attachments", headers=tenant_headers,
-                           files={"file": ("doc.pdf", b"%PDF-1.4 tenant document", "application/pdf")})
+                           files={"file": ("doc.pdf", doc_bytes, "application/pdf")})
     assert uploaded.status_code == 201, uploaded.text
     attachment = uploaded.json()
     downloaded = client.get(attachment["download_url"], headers=tenant_headers)
-    assert downloaded.status_code == 200 and downloaded.content == b"%PDF-1.4 tenant document"
+    assert downloaded.status_code == 200 and downloaded.content == doc_bytes
     assert client.get(attachment["download_url"], headers=admin_headers).status_code == 404
     folder = Path(settings.systems_dir) / system["slug"] / "documents" / case["case_number"]
     assert folder.is_dir() and any(folder.iterdir())

@@ -130,37 +130,16 @@ def process_pending_jobs(session_factory, system: dict | None = None, limit: int
     return processed
 
 
-def _tenant_systems(session_factory) -> list[dict]:
-    from app.models import AppSystem
-    from app.services.tenancy import system_info_from_row
-    with session_factory() as db:
-        rows = db.scalars(select(AppSystem).where(
-            AppSystem.is_default.is_(False)).order_by(AppSystem.slug)).all()
-        return [system_info_from_row(row) for row in rows]
-
-
 def run_all_pending_jobs(session_factory) -> int:
     """Poll the main queue and every tenant queue once."""
-    from app.db.session import make_engine, make_session_factory
-    from app.services.tenancy import session_factory_for_system_id
+    from app.services.tenancy import list_tenant_systems, system_session_factory
     total = 0
-    for system in [None, *_tenant_systems(session_factory)]:
-        engine = None
+    for system in [None, *list_tenant_systems(session_factory)]:
         try:
-            if system is None:
-                factory = session_factory
-            else:
-                try:
-                    factory = session_factory_for_system_id(system["id"])
-                except HTTPException:
-                    engine = make_engine(system["database_url"])
-                    factory = make_session_factory(engine)
-            total += process_pending_jobs(factory, system)
+            with system_session_factory(session_factory, system) as factory:
+                total += process_pending_jobs(factory, system)
         except Exception:  # noqa: BLE001 - one broken system must not stop other queues
             log.exception("export queue poll failed for system %s", system["slug"] if system else "default")
-        finally:
-            if engine is not None:
-                engine.dispose()
     return total
 
 

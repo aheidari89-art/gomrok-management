@@ -72,8 +72,9 @@ def build_sample(client, admin_headers):
         "amount_rial": 700000, "exchange_rate": 100000, "receipt_type": "cash",
         "bank_account": "حساب اصلی", "occurred_at": "2026-11-08T12:00:00+03:30", "description": "واریز آزمون",
     }).status_code == 201
+    from conftest import make_pdf
     upload = client.post(f"/api/cases/{case['id']}/attachments", headers=h,
-                         files={"file": ("sample.pdf", b"%PDF-1.4 sample", "application/pdf")})
+                         files={"file": ("sample.pdf", make_pdf('sample'), "application/pdf")})
     assert upload.status_code == 201, upload.text
     for version, target in ((1, "IN_PROGRESS"), (2, "READY_FOR_ACCOUNTING")):
         body = {"version": version, "target": target}

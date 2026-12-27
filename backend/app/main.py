@@ -26,6 +26,7 @@ if settings.sentry_dsn:
                     traces_sample_rate=settings.sentry_traces_sample_rate,
                     environment=settings.environment)
 from app.core.security import hash_password
+from app.services.upload_guard import MULTIPART_OVERHEAD_BYTES
 from app.db.base import Base
 from app.db.session import engine, SessionLocal
 from app.models import User
@@ -72,6 +73,9 @@ def validate_production_settings() -> None:
     secret = settings.jwt_secret_key
     if len(secret) < 48 or any(marker in secret.lower() for marker in PLACEHOLDER_SECRET_MARKERS):
         raise RuntimeError("در محیط production باید JWT_SECRET_KEY قوی و اختصاصی تنظیم شود")
+    backup_key = (settings.backup_encryption_key or "").strip()
+    if len(backup_key) < 32 or any(marker in backup_key.lower() for marker in PLACEHOLDER_SECRET_MARKERS):
+        raise RuntimeError("در محیط production باید BACKUP_ENCRYPTION_KEY قوی و اختصاصی تنظیم شود")
     if settings.database_url.startswith("sqlite") and not settings.single_user_mode:
         raise RuntimeError("در محیط production استفاده از PostgreSQL الزامی است")
     if "*" in settings.cors_origin_list:
@@ -160,6 +164,12 @@ async def lifespan(app: FastAPI):
 
 
 _api_docs_enabled = settings.environment.lower() != "production"
+_API_DOC_PATHS = {"/docs", "/redoc", "/openapi.json"}
+CONTENT_SECURITY_POLICY = (
+    "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; "
+    "form-action 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; upgrade-insecure-requests"
+)
 app = FastAPI(title=settings.app_name, version=settings.app_version,
               description="API سامانه جامع مدیریت عملیات گمرکی و ترخیص تریلی",
               docs_url="/docs" if _api_docs_enabled else None,
@@ -226,6 +236,60 @@ async def _limiter_allow(limiter, key: str) -> bool:
     return limiter.allow(key)
 
 
+class UploadSizeLimitMiddleware:
+    """Reject an oversized body before multipart parsing spools it to disk.
+
+    Content-Length is checked first; the receive wrapper also bounds chunked bodies
+    that carry no Content-Length header.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["method"] in {"GET", "HEAD", "OPTIONS"}:
+            await self.app(scope, receive, send)
+            return
+        limit = int(settings.max_upload_bytes) + MULTIPART_OVERHEAD_BYTES
+        for name, value in scope.get("headers", []):
+            if name == b"content-length":
+                try:
+                    if int(value) > limit:
+                        await self._reject(scope, receive, send)
+                        return
+                except ValueError:
+                    pass
+        received = 0
+        exceeded = False
+
+        async def limited_receive():
+            nonlocal received, exceeded
+            if exceeded:
+                return {"type": "http.disconnect"}
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > limit:
+                    exceeded = True
+                    return {"type": "http.disconnect"}
+            return message
+
+        async def guarded_send(message):
+            # FastAPI turns body-parsing failures into a 400; drop that response so the
+            # request still ends as 413 once the downstream handler unwinds.
+            if not exceeded:
+                await send(message)
+
+        await self.app(scope, limited_receive, guarded_send)
+        if exceeded:
+            await self._reject(scope, receive, send)
+
+    @staticmethod
+    async def _reject(scope, receive, send):
+        response = JSONResponse(status_code=413, content={"detail": "حجم درخواست از حد مجاز بیشتر است"})
+        await response(scope, receive, send)
+
+
 class RateLimitMiddleware(BaseHTTPMiddleware):
     """Reject a client IP that sends more than settings.rate_limit_per_minute requests in a minute.
 
@@ -259,6 +323,9 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
 # Added before CORS, so CORS stays the outer layer and a 429 still carries CORS headers.
 app.add_middleware(RateLimitMiddleware)
 app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=5)
+# Inside CORS so a 413 still carries CORS headers, and outside the router so the body is
+# rejected before multipart parsing writes it to disk.
+app.add_middleware(UploadSizeLimitMiddleware)
 app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origin_list,
                    allow_credentials=True, allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
                    allow_headers=["Authorization", "Content-Type", "If-Match", "If-None-Match", "X-Device-ID", "X-App-Version", "X-System", "Idempotency-Key", "X-Local-Token", "X-Backup-Password"],
@@ -337,6 +404,10 @@ async def security_headers(request, call_next):
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    # Swagger/ReDoc in development load inline scripts and CDN assets, so only their own pages
+    # skip the strict policy. Production closes those routes and sends CSP on every response.
+    if not (_api_docs_enabled and request.url.path.rstrip("/") in _API_DOC_PATHS):
+        response.headers["Content-Security-Policy"] = CONTENT_SECURITY_POLICY
     if request.url.path.startswith("/api/") and "Cache-Control" not in response.headers:
         # Endpoints such as /api/sync/bootstrap set a private revalidation policy for ETag/304;
         # everything else keeps the default no-store rule.

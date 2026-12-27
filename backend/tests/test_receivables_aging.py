@@ -400,4 +400,5 @@ def test_receivable_followup_save_and_show_in_exports(client, admin_headers):
     assert client.get('/api/reports/receivables-aging', headers=recorder, params=AS_OF).status_code == 200
     assert client.put(url, headers=recorder, json={'status': 'CALLED'}).status_code == 403
     _, accountant = make_accountant(client, admin_headers)
-    assert client.put(url, headers=accountant, json={'status': 'CALLED'}).status_code == 200
+    # An open case is not in the accountant's visible range, so its follow-up cannot be changed.
+    assert client.put(url, headers=accountant, json={'status': 'CALLED'}).status_code == 404

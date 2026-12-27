@@ -11,6 +11,7 @@ os.environ['ENVIRONMENT'] = 'test'
 os.environ['UPLOAD_DIR'] = str(TEST_ROOT / 'gomrok_test_uploads')
 os.environ['EXPORT_DIR'] = str(TEST_ROOT / 'gomrok_test_exports')
 os.environ['SYSTEMS_DIR'] = str(TEST_ROOT / 'gomrok_test_systems')
+os.environ['ACCOUNTING_INBOX_DIR'] = str(TEST_ROOT / 'gomrok_test_accounting_inbox')
 os.environ['SERVICE_LOG_FILE'] = str(TEST_ROOT / 'gomrok_test_backend.log')
 os.environ['AI_SETTINGS_FILE'] = str(TEST_ROOT / 'gomrok_test_ai_settings.json')
 os.environ['JWT_SECRET_KEY'] = 'TEST_ONLY_SECRET_KEY_WITH_MORE_THAN_32_CHARACTERS'
@@ -72,3 +73,26 @@ def make_accountant(client, headers, username='accounting-readonly', full_name='
 def export_body(client, headers, case_ids, username='accounting-readonly', tags=None):
     recipient_id, _ = make_accountant(client, headers, username)
     return {'case_ids': case_ids, 'recipient_id': recipient_id, 'tags': tags or []}
+
+
+def make_png(marker='image'):
+    """Return a real PNG whose tEXt metadata makes different markers produce different bytes."""
+    import io
+    from PIL import Image, PngImagePlugin
+    buffer = io.BytesIO()
+    info = PngImagePlugin.PngInfo()
+    info.add_text('marker', str(marker))
+    Image.new('RGB', (8, 8), (len(str(marker)) % 255, 120, 60)).save(buffer, format='PNG', pnginfo=info)
+    return buffer.getvalue()
+
+
+def make_pdf(marker='document'):
+    """Return a real one-page PDF with the marker in its title and body."""
+    import io
+    from reportlab.pdfgen import canvas
+    buffer = io.BytesIO()
+    pdf = canvas.Canvas(buffer, pagesize=(200, 100), invariant=1)
+    pdf.setTitle(str(marker))
+    pdf.drawString(10, 50, str(marker)[:80] or 'document')
+    pdf.save()
+    return buffer.getvalue()

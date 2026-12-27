@@ -318,6 +318,37 @@ def session_factory_for_system_id(system_id: str) -> sessionmaker:
         return factory
 
 
+def list_tenant_systems(session_factory) -> list[dict]:
+    """Every registered non-default system in slug order, including inactive ones."""
+    with session_factory() as db:
+        rows = db.scalars(select(AppSystem).where(
+            AppSystem.is_default.is_(False)).order_by(AppSystem.slug)).all()
+        return [system_info_from_row(row) for row in rows]
+
+
+@contextmanager
+def system_session_factory(session_factory, system: dict | None):
+    """Yield a session factory for the main system (None) or one tenant system.
+
+    Inactive systems still need their automatic backups and pending export jobs,
+    so the tenant database is opened directly when the active-system lookup refuses it.
+    """
+    engine = None
+    try:
+        if system is None:
+            yield session_factory
+            return
+        try:
+            factory = session_factory_for_system_id(system["id"])
+        except HTTPException:
+            engine = make_engine(system["database_url"])
+            factory = make_session_factory(engine)
+        yield factory
+    finally:
+        if engine is not None:
+            engine.dispose()
+
+
 def evict_system_cache(system_id: str) -> None:
     with _engine_lock:
         engine = _tenant_engines.pop(system_id, None)

@@ -254,21 +254,36 @@ def list_backups(cfg: dict, scope: str = "") -> list[dict]:
 
 
 def prune_backups(cfg: dict, scope: str = "", folder: Path | None = None) -> None:
-    folder = folder or backup_folder(cfg)
+    folder = folder or backup_folder(cfg, scope)
     keep = max(1, int(cfg.get("keep_count") or 1))
     items = sorted(_backup_files_in(folder, scope), key=lambda p: p.stat().st_mtime, reverse=True)
     for old in items[keep:]:
         old.unlink(missing_ok=True)
 
 
+def effective_backup_password(password: str | None = None) -> str | None:
+    """Use the explicit password, otherwise BACKUP_ENCRYPTION_KEY.
+    Production never writes an unencrypted backup."""
+    value = (password or "").strip()
+    if value:
+        return value
+    key = (settings.backup_encryption_key or "").strip()
+    if key:
+        return key
+    if settings.environment.lower() == "production":
+        raise HTTPException(503, "برای پشتیبان‌گیری رمزگذاری‌شده، BACKUP_ENCRYPTION_KEY را در .env تنظیم کنید یا رمز عبور بدهید")
+    return None
+
+
 def save_backup_to_folder(db, password: str | None = None) -> dict:
+    password = effective_backup_password(password)
     cfg = get_backup_settings(db)
     scope = backup_scope(db)
     name, data = build_backup(db, cfg.get("include_documents", True), password=password)
     primary = backup_folder(cfg, scope)
     (primary / name).write_bytes(data)
     prune_backups(cfg, scope)
-    result = {"name": name, "size": len(data), "folder": str(primary.resolve())}
+    result = {"name": name, "size": len(data), "folder": str(primary.resolve()), "encrypted": bool(password)}
     try:
         mirror = mirror_folder(cfg, scope)
         if mirror and mirror.resolve() != primary.resolve():
@@ -286,7 +301,6 @@ def auto_backup_due(cfg: dict, now) -> bool:
     last = cfg.get("last_auto_at")
     if not last:
         return True
-    from datetime import datetime
     return now - datetime.fromisoformat(last) >= timedelta(hours=max(1, int(cfg.get("interval_hours") or 24)))
 
 
@@ -303,45 +317,23 @@ def run_auto_backup_once(session_factory, system: dict | None = None) -> dict | 
             return None
         result = save_backup_to_folder(db)
         save_backup_settings(db, {"last_auto_at": now.isoformat(), "last_auto_file": result["name"]})
-        log_action(db, None, "BACKUP", "System", "auto-backup", new_value={"file": result["name"], "automatic": True})
+        log_action(db, None, "BACKUP", "System", "auto-backup",
+                   new_value={"file": result["name"], "automatic": True, "encrypted": result["encrypted"]})
         db.commit()
         return result
 
 
-def _tenant_systems_for_backup(session_factory) -> list[dict]:
-    from sqlalchemy import select
-    from app.models import AppSystem
-    from app.services.tenancy import system_info_from_row
-    with session_factory() as db:
-        rows = db.scalars(select(AppSystem).where(
-            AppSystem.is_default.is_(False)).order_by(AppSystem.slug)).all()
-        return [system_info_from_row(row) for row in rows]
-
-
 def run_all_auto_backups(session_factory) -> list[dict]:
     """Run due automatic backups for the main system and every registered tenant system."""
-    from app.db.session import make_engine, make_session_factory
-    from app.services.tenancy import session_factory_for_system_id
+    from app.services.tenancy import list_tenant_systems, system_session_factory
     results: list[dict] = []
-    for system in [None, *_tenant_systems_for_backup(session_factory)]:
-        engine = None
+    for system in [None, *list_tenant_systems(session_factory)]:
         try:
-            if system is None:
-                factory = session_factory
-            else:
-                try:
-                    factory = session_factory_for_system_id(system["id"])
-                except HTTPException:
-                    # Inactive systems still have data to protect in automatic backups.
-                    engine = make_engine(system["database_url"])
-                    factory = make_session_factory(engine)
-            result = run_auto_backup_once(factory, system)
+            with system_session_factory(session_factory, system) as factory:
+                result = run_auto_backup_once(factory, system)
         except Exception:  # noqa: BLE001 - one broken system must not stop the other backups
             log.exception("automatic backup failed for system %s", system["slug"] if system else "default")
             continue
-        finally:
-            if engine is not None:
-                engine.dispose()
         if result:
             results.append(result)
     return results

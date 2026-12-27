@@ -8,6 +8,7 @@ from __future__ import annotations
 import csv
 import io
 import re
+import zipfile
 from datetime import date, datetime, time
 from pathlib import Path
 
@@ -17,6 +18,7 @@ from pypdf import PdfReader
 
 from app.services.jalali import app_tz, gregorian_to_jalali, jalali_to_gregorian, stored_local
 from app.services.normalization import latin_digits as normalize_digits
+from app.services.upload_guard import inspect_xlsx_archive
 
 SUPPORTED_BANK_IMPORT_FORMATS = {".xlsx": "xlsx", ".csv": "csv", ".pdf": "pdf"}
 
@@ -41,6 +43,10 @@ PDF_TIME = re.compile(r"(?<!\d)(\d{1,2}:\d{2}(?::\d{2})?)(?!\d)")
 
 class BankImportError(ValueError):
     """A file-level problem that should be shown to the user."""
+
+
+class BankFileTypeError(BankImportError):
+    """The uploaded bytes do not match the allowed bank statement format."""
 
 
 def _clean_text(value) -> str:
@@ -272,16 +278,32 @@ def _parse_table_rows(rows: list[list]) -> list[dict]:
     return parsed
 
 
-def _parse_csv_statement(content: bytes) -> list[dict]:
+def _decode_csv_text(content: bytes) -> str:
+    """Decode a text CSV strictly enough to reject binary files with a .csv extension."""
+    if content.startswith((b"\xff\xfe", b"\xfe\xff")):
+        encodings = ("utf-16",)
+    else:
+        if b"\x00" in content:
+            raise BankFileTypeError("محتوای فایل CSV معتبر نیست")
+        encodings = ("utf-8-sig", "utf-8", "cp1256")
     text = None
-    for encoding in ("utf-8-sig", "utf-8", "cp1256", "latin-1"):
+    for encoding in encodings:
         try:
             text = content.decode(encoding)
             break
         except UnicodeDecodeError:
             continue
-    if text is None or not text.strip():
+    if text is None:
+        raise BankFileTypeError("محتوای فایل CSV معتبر نیست")
+    if any(ord(char) < 32 and char not in "\r\n\t" for char in text):
+        raise BankFileTypeError("محتوای فایل CSV معتبر نیست")
+    if not text.strip():
         raise BankImportError("فایل CSV خالی یا ناخوانا است")
+    return text
+
+
+def _parse_csv_statement(content: bytes) -> list[dict]:
+    text = _decode_csv_text(content)
     try:
         delimiter = csv.Sniffer().sniff(text[:4096], delimiters=",;\t|").delimiter
     except csv.Error:
@@ -293,6 +315,12 @@ def _parse_csv_statement(content: bytes) -> list[dict]:
 
 
 def _parse_xlsx_statement(content: bytes) -> list[dict]:
+    try:
+        inspect_xlsx_archive(content)
+    except zipfile.BadZipFile as exc:
+        raise BankFileTypeError("محتوای فایل Excel معتبر نیست") from exc
+    except OverflowError as exc:
+        raise BankImportError("حجم یا تعداد ورودی‌های فایل Excel بیش از حد مجاز است") from exc
     try:
         workbook = load_workbook(io.BytesIO(content), data_only=True, read_only=True)
     except Exception as exc:
@@ -380,6 +408,8 @@ def _is_numeric_token(token: str) -> bool:
 
 
 def _parse_pdf_statement(content: bytes) -> list[dict]:
+    if not content.startswith(b"%PDF-"):
+        raise BankFileTypeError("محتوای فایل PDF معتبر نیست")
     try:
         reader = PdfReader(io.BytesIO(content))
         if reader.is_encrypted:

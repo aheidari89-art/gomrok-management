@@ -14,7 +14,7 @@ from app.db.session import SessionLocal, engine
 from app.main import app
 from app.models import AuditLog, User
 from app.services import single_user
-from conftest import make_case
+from conftest import make_case, make_png
 
 OWNER = 'testadmin'
 OWNER_PASSWORD = 'TestAdmin-Password-123!'
@@ -289,7 +289,7 @@ def test_ui_call_sequence_saves_straight_to_the_database_without_any_sync(single
         'occurred_at': '2026-12-01T10:00:00+03:30', 'description': None})
     assert expense.status_code == 201, expense.text
     receipt = single.post(f'/api/cases/{case_id}/attachments', headers=h, data={'expense_id': expense.json()['id']},
-                          files={'file': ('receipt.png', io.BytesIO(b'\x89PNG\r\n\x1a\n' + b'receipt'), 'image/png')})
+                          files={'file': ('receipt.png', io.BytesIO(make_png('receipt')), 'image/png')})
     assert receipt.status_code == 201, receipt.text
 
     # The screen reads everything back from the database in one call.
