@@ -6,7 +6,7 @@ import { formatMoney, formatNumber } from './services/number';
 import { formatJalaliDateTime } from './services/date';
 import { blank, esc, printHtmlDocument } from './services/print';
 import type { Bank, TruckCase, User } from './types';
-import { tr } from './services/labels';
+import { tr, trHtml } from './services/labels';
 
 type Batch = { id: string; batch_number: string; status: string; recipient_id?: string; recipient_name?: string; sender_name?: string;
   tags: string[]; notes?: string; case_count: number; date_jalali: string; time: string; cases?: any[];
@@ -52,7 +52,7 @@ function printBatchSummary(batch: Batch) {
   <div class="totals"><span>جمع هزینه‌ها: <b>${esc(formatMoney(total))}</b></span><span>تعداد تریلی: <b>${formatNumber(cases.length)}</b></span></div>
   <div class="sign"><span>امضای حسابدار: ............................</span></div>
   </body></html>`;
-  printHtmlDocument(tr(html), tr('چاپ خلاصه بسته ممکن نشد.'));
+  printHtmlDocument(trHtml(html), tr('چاپ خلاصه بسته ممکن نشد.'));
 }
 export const parseTags = (text: string) => [...new Set(text.split(/[,،\n]/).map(t => t.trim()).filter(Boolean))];
 

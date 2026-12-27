@@ -17,6 +17,8 @@ os.environ['JWT_SECRET_KEY'] = 'TEST_ONLY_SECRET_KEY_WITH_MORE_THAN_32_CHARACTER
 # Keep the per-IP limiters out of the way of the suite; their own tests set a small limit.
 os.environ['RATE_LIMIT_PER_MINUTE'] = '100000'
 os.environ['HEAVY_RATE_LIMIT_PER_MINUTE'] = '100000'
+# Tests do not need a live Redis; RedisRateLimiter tests use an in-memory fake client.
+os.environ['REDIS_URL'] = ''
 os.environ['BOOTSTRAP_ADMIN_USERNAME'] = 'testadmin'
 os.environ['BOOTSTRAP_ADMIN_PASSWORD'] = 'TestAdmin-Password-123!'
 

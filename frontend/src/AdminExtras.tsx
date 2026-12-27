@@ -5,35 +5,10 @@ import { fileStamp, formatJalaliDateTime } from './services/date';
 import { formatNumber } from './services/number';
 import type { User } from './types';
 import { tr } from './services/labels';
+import { MODULES, canSeeModule, fetchModuleRules, loadModuleRules, type ModuleRule, type ModuleRules } from './services/modules';
 
-/** Menu sections the admin can show or hide, globally and per user. */
-export const MODULES: { key: string; label: string }[] = [
-  { key: 'dashboard', label: 'داشبورد' }, { key: 'cases', label: 'پرونده‌های تریلی' }, { key: 'new-case', label: 'ثبت تریلی جدید' },
-  { key: 'expense', label: 'ثبت سریع هزینه' }, { key: 'receipt', label: 'ثبت واریزی' }, { key: 'banks', label: 'حساب‌های بانکی و صورتحساب' }, { key: 'accounting', label: 'صندوق حسابداری' }, { key: 'transfer', label: 'ارسال اطلاعات روزانه' },
-  { key: 'imports', label: 'دریافت و تأیید گوشی' }, { key: 'sync', label: 'صف همگام‌سازی' }, { key: 'reports', label: 'گزارش‌ها' },
-  { key: 'diagnostics', label: 'عیب‌یابی' },
-];
-export type ModuleRule = { enabled: boolean; users: string[] | null };
-export type ModuleRules = Record<string, ModuleRule>;
-const RULES_KEY = 'gm_module_rules';
-
-export function loadModuleRules(): ModuleRules { try { return JSON.parse(localStorage.getItem(RULES_KEY) || '{}'); } catch { return {}; } }
-export async function fetchModuleRules(): Promise<ModuleRules> {
-  const data = await api<{ modules: ModuleRules }>('/settings/modules');
-  localStorage.setItem(RULES_KEY, JSON.stringify(data.modules)); return data.modules;
-}
-
-/** Admin rules decide which sections show: a section can be off for everyone, limited to chosen users, or limited per user. */
-export function canSeeModule(user: User | null, rules: ModuleRules, key: string): boolean {
-  if (!user) return false;
-  if (key === 'users' || key === 'settings') return user.role === 'ADMIN';
-  const rule = rules[key];
-  if (rule && rule.enabled === false) return false;
-  if (user.role === 'ADMIN') return true;
-  if (rule?.users && !rule.users.includes(user.id)) return false;
-  if (user.allowed_modules && !user.allowed_modules.includes(key)) return false;
-  return true;
-}
+export { MODULES, canSeeModule, fetchModuleRules, loadModuleRules };
+export type { ModuleRule, ModuleRules };
 
 function downloadBlob(blob: Blob, name: string) {
   const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = name;
@@ -75,18 +50,37 @@ export function ModulesPanel({ rules, users, onSaved }: { rules: ModuleRules; us
 }
 
 export function BackupPanel() {
-  const [busy, setBusy] = useState(false); const [message, setMessage] = useState('');
+  const [busy, setBusy] = useState(false); const [restoreBusy, setRestoreBusy] = useState(false);
+  const [file, setFile] = useState<File | null>(null); const [message, setMessage] = useState('');
   async function run() {
     const password = window.prompt('رمز عبور برای فایل ZIP (خالی = بدون رمزگذاری):') || '';
     setBusy(true);
     try {
-      const url = password ? `/admin/backup?password=${encodeURIComponent(password)}` : '/admin/backup';
-      const blob = await api<Blob>(url);
+      const headers = password ? { 'X-Backup-Password': password } : undefined;
+      const blob = await api<Blob>('/admin/backup', { headers });
       downloadBlob(blob, `Gomrok-Backup-${fileStamp()}.zip`);
       setMessage(password ? 'نسخه پشتیبان رمزگذاری‌شده ساخته و دریافت شد.' : 'نسخه پشتیبان ساخته و دریافت شد.');
     } catch (e: any) { setMessage(e.message); } finally { setBusy(false); }
   }
-  return <div className="panel"><div className="panel-head"><div><h2>نسخه پشتیبان</h2><p>همه اطلاعات و اسناد در یک فایل ZIP که نامش تاریخ و ساعت شمسی دارد.</p></div><button className="primary" disabled={busy || !serverReachable()} onClick={run}>{busy ? 'در حال ساخت…' : 'ساخت نسخه پشتیبان'}</button></div>{message && <p className="muted">{message}</p>}</div>;
+  async function restore() {
+    if (!file) { setMessage('ابتدا فایل ZIP نسخه پشتیبان را انتخاب کنید.'); return; }
+    const password = window.prompt('رمز عبور فایل پشتیبان (خالی = بدون رمز):') || '';
+    if (!window.confirm('داده‌ها، اسناد و خروجی‌های سیستم‌های داخل این پشتیبان جایگزین می‌شوند. ادامه می‌دهید؟')) return;
+    setRestoreBusy(true);
+    try {
+      const form = new FormData(); form.append('file', file);
+      const headers = password ? { 'X-Backup-Password': password } : undefined;
+      const result = await api<any>('/admin/backup/restore', { method: 'POST', body: form, headers });
+      setMessage(`${result.message || 'بازیابی انجام شد.'} برای دیدن داده‌های بازیابی‌شده صفحه را بازخوانی کنید.`);
+      setFile(null);
+    } catch (e: any) { setMessage(e.message); } finally { setRestoreBusy(false); }
+  }
+  return <div className="panel"><div className="panel-head"><div><h2>نسخه پشتیبان</h2><p>پشتیبان کامل دیتابیس، اسناد و خروجی‌ها؛ مدیر سیستم اصلی همه سیستم‌ها را یک‌جا و مدیر هر سیستم فقط پشتیبان سیستم خود را می‌گیرد.</p></div><button className="primary" disabled={busy || !serverReachable()} onClick={run}>{busy ? 'در حال ساخت…' : 'ساخت نسخه پشتیبان'}</button></div>
+    <div className="inline-actions" style={{ marginTop: 8, flexWrap: 'wrap' }}>
+      <input type="file" accept=".zip,application/zip" aria-label="فایل نسخه پشتیبان" onChange={e => setFile(e.target.files?.[0] || null)} />
+      <button className="secondary" disabled={restoreBusy || !file || !serverReachable()} onClick={restore}>{restoreBusy ? 'در حال بازیابی…' : 'بازیابی از فایل پشتیبان'}</button>
+    </div>
+    {message && <p className="muted">{message}</p>}</div>;
 }
 
 type BackupSettings = { auto_enabled: boolean; interval_hours: number; keep_count: number; folder: string; mirror_folder: string; include_documents: boolean; last_auto_at?: string | null; last_auto_mirror_saved?: boolean | null };
@@ -105,14 +99,26 @@ export function BackupSettingsPanel() {
     const password = window.prompt('رمز عبور برای فایل ZIP ذخیره‌شده (خالی = بدون رمزگذاری):') || '';
     setBusy(true);
     try {
-      const url = password ? `/admin/backups/run?password=${encodeURIComponent(password)}` : '/admin/backups/run';
-      const r = await api<any>(url, { method: 'POST' }); setFiles(r.backups || []); setMessage(`نسخه پشتیبان در پوشه ذخیره شد: ${r.folder}${r.mirror_folder ? ` و کپی دوم در: ${r.mirror_folder}` : ''}`);
+      const headers = password ? { 'X-Backup-Password': password } : undefined;
+      const r = await api<any>('/admin/backups/run', { method: 'POST', headers }); setFiles(r.backups || []); setMessage(`نسخه پشتیبان در پوشه ذخیره شد: ${r.folder}${r.mirror_folder ? ` و کپی دوم در: ${r.mirror_folder}` : ''}`);
+    }
+    catch (e: any) { setMessage(e.message); } finally { setBusy(false); }
+  }
+  async function restoreStored(name: string) {
+    const password = window.prompt('رمز عبور فایل پشتیبان (خالی = بدون رمز):') || '';
+    if (!window.confirm(`داده‌ها، اسناد و خروجی‌های داخل «${name}» جایگزین می‌شوند. ادامه می‌دهید؟`)) return;
+    setBusy(true);
+    try {
+      const query = new URLSearchParams({ filename: name });
+      const headers = password ? { 'X-Backup-Password': password } : undefined;
+      const r = await api<any>(`/admin/backups/restore?${query.toString()}`, { method: 'POST', headers });
+      setMessage(`${r.message || 'بازیابی انجام شد.'} برای دیدن داده‌های بازیابی‌شده صفحه را بازخوانی کنید.`);
     }
     catch (e: any) { setMessage(e.message); } finally { setBusy(false); }
   }
   if (!cfg) return <div className="panel"><h2>تنظیمات پشتیبان‌گیری</h2><p className="muted">{message || 'در حال بارگذاری…'}</p></div>;
   const set = (p: Partial<BackupSettings>) => setCfg({ ...cfg, ...p });
-  return <div className="panel"><div className="panel-head"><div><h2>تنظیمات پشتیبان‌گیری</h2><p>پشتیبان خودکار از پایگاه داده در پوشه انتخابی. نام هر فایل تاریخ و ساعت شمسی دارد.</p></div>
+  return <div className="panel"><div className="panel-head"><div><h2>تنظیمات پشتیبان‌گیری</h2><p>پشتیبان خودکار از دیتابیس، اسناد و خروجی‌ها؛ هر سیستم پشتیبان جداگانه دارد و نام فایل تاریخ و ساعت شمسی دارد.</p></div>
     <div className="inline-actions"><button className="secondary" disabled={busy} onClick={runNow}>پشتیبان در پوشه، همین حالا</button><button className="primary" disabled={busy} onClick={save}>ذخیره تنظیمات</button></div></div>
     {message && <p className="muted">{message}</p>}
     <div className="form-grid">
@@ -125,15 +131,15 @@ export function BackupSettingsPanel() {
     </div>
     <p className="muted">آخرین پشتیبان خودکار: {cfg.last_auto_at ? formatJalaliDateTime(cfg.last_auto_at) : 'هنوز انجام نشده'}</p>
     <p className="muted">کپی دوم آخرین پشتیبان خودکار: {!cfg.last_auto_at ? 'هنوز پشتیبان خودکاری ساخته نشده' : !cfg.mirror_folder.trim() ? 'پوشه دوم تنظیم نشده' : cfg.last_auto_mirror_saved ? <b style={{ color: '#16794c' }}>ذخیره شد ({cfg.mirror_folder})</b> : <b style={{ color: '#b42318' }}>ذخیره نشد — پوشه دوم در دسترس نیست</b>}</p>
-    {files.length > 0 && <div className="table-wrap" style={{ maxHeight: 240 }}><table><thead><tr><th>فایل</th><th>حجم</th><th>تاریخ</th></tr></thead><tbody>
-      {files.map(f => <tr key={f.name}><td className="mono">{f.name}</td><td>{(f.size / 1048576).toFixed(1)} MB</td><td>{formatJalaliDateTime(new Date(f.modified_at * 1000).toISOString())}</td></tr>)}
+    {files.length > 0 && <div className="table-wrap" style={{ maxHeight: 240 }}><table><thead><tr><th>فایل</th><th>حجم</th><th>تاریخ</th><th>بازیابی</th></tr></thead><tbody>
+      {files.map(f => <tr key={f.name}><td className="mono">{f.name}</td><td>{(f.size / 1048576).toFixed(1)} MB</td><td>{formatJalaliDateTime(new Date(f.modified_at * 1000).toISOString())}</td><td><button className="small-button" disabled={busy} onClick={() => restoreStored(f.name)}>بازیابی</button></td></tr>)}
     </tbody></table></div>}
   </div>;
 }
 
 const ACTIONS: Record<string, string> = { LOGIN: 'ورود', LOGIN_FAILED: 'ورود ناموفق', LOGOUT: 'خروج', PASSWORD_CHANGE: 'تغییر رمز', CREATE: 'ایجاد', UPDATE: 'ویرایش',
   DELETE: 'حذف', UPDATE_AMOUNT: 'اصلاح مبلغ', STATUS_CHANGE: 'تغییر وضعیت', UPLOAD: 'بارگذاری سند', EXPORTED: 'ارسال حسابداری', REQUEST_DELETE: 'درخواست حذف تریلی', DELETE_CASE: 'حذف تریلی', REJECT_DELETE: 'رد درخواست حذف', CREATE_EXPORT: 'ساخت بسته',
-  UPDATE_TARIFF: 'تغییر تعرفه', UPDATE_MODULES: 'تغییر نمایش بخش‌ها', UPDATE_BACKUP_SETTINGS: 'تغییر تنظیمات پشتیبان', BACKUP: 'پشتیبان‌گیری', ACCOUNTING_ACK: 'تأیید دریافت',
+  UPDATE_TARIFF: 'تغییر تعرفه', UPDATE_MODULES: 'تغییر نمایش بخش‌ها', UPDATE_BACKUP_SETTINGS: 'تغییر تنظیمات پشتیبان', BACKUP: 'پشتیبان‌گیری', RESTORE_BACKUP: 'بازیابی پشتیبان', ACCOUNTING_ACK: 'تأیید دریافت',
   EXPORT_AUDIT: 'خروجی گزارش ممیزی', UPDATE_AUDIT_RETENTION: 'تغییر سیاست نگهداری ممیزی' };
 
 export function AuditLogPanel() {

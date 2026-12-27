@@ -21,12 +21,18 @@ PASSWORD = "PgTest-Pass-123!"
 pytestmark = pytest.mark.skipif(not POSTGRES_URL, reason="GOMROK_TEST_POSTGRES_URL is not set")
 
 
-def _head_revision() -> str:
+def _alembic_config(url: str | None = None):
     from alembic.config import Config
-    from alembic.script import ScriptDirectory
     config = Config(str(BACKEND_ROOT / "alembic.ini"))
     config.set_main_option("script_location", str(BACKEND_ROOT / "migrations"))
-    return ScriptDirectory.from_config(config).get_current_head()
+    if url:
+        config.attributes["database_url"] = url
+    return config
+
+
+def _head_revision() -> str:
+    from alembic.script import ScriptDirectory
+    return ScriptDirectory.from_config(_alembic_config()).get_current_head()
 
 
 def _admin_execute(admin_url, sql: str, params: dict | None = None):
@@ -43,7 +49,6 @@ class TempPostgres:
         self.admin_url = admin_url
         self.suffix = uuid4().hex[:10]
         self.roles: list[str] = []
-        self.databases: list[str] = []
 
     def role(self, *, createdb: bool) -> str:
         name = f"gomrok_test_{'c' if createdb else 'n'}_{self.suffix}"
@@ -52,11 +57,9 @@ class TempPostgres:
         self.roles.append(name)
         return name
 
-    def database(self, owner: str, name: str | None = None) -> str:
-        dbname = name or f"gomrok_test_db_{self.suffix}"
-        _admin_execute(self.admin_url, f'CREATE DATABASE "{dbname}" OWNER "{owner}"')
-        self.databases.append(dbname)
-        return dbname
+    def database(self, owner: str, name: str) -> str:
+        _admin_execute(self.admin_url, f'CREATE DATABASE "{name}" OWNER "{owner}"')
+        return name
 
     def url(self, user: str | None = None, database: str | None = None, port: int | None = None) -> str:
         return self.admin_url.set(
@@ -96,7 +99,7 @@ class TempPostgres:
 
 
 @pytest.fixture()
-def pg(monkeypatch):
+def pg():
     pg = TempPostgres(make_url(POSTGRES_URL))
     try:
         yield pg
@@ -122,7 +125,7 @@ def _assert_tenant_initialized(url: str, admin: dict, expected_version: str) -> 
             assert version == expected_version
             assert tables >= 20
             assert admin["username"] in usernames
-            assert label_count and label_count >= 9 and truck_label == "تریلی"
+            assert label_count >= 9 and truck_label == "تریلی"
     finally:
         engine.dispose()
 
@@ -134,18 +137,15 @@ def test_main_user_with_createdb_creates_and_stamps_tenant_database(pg, monkeypa
     monkeypatch.setattr(settings, "systems_admin_database_url", "")
 
     url = tenancy.target_database_url("org-a")
-    slug_db = make_url(url).database
-    assert slug_db and slug_db.endswith("_org-a")
+    tenant_db = make_url(url).database
+    assert tenant_db and tenant_db.endswith("_org-a")
     admin = _admin_spec(pg)
     tenancy.initialize_tenant_database(url, admin)
     _assert_tenant_initialized(url, admin, _head_revision())
 
     # Upgrade path: a tenant database at the previous revision reaches head.
     from alembic import command
-    from alembic.config import Config
-    config = Config(str(BACKEND_ROOT / "alembic.ini"))
-    config.set_main_option("script_location", str(BACKEND_ROOT / "migrations"))
-    config.attributes["database_url"] = url
+    config = _alembic_config(url)
     command.downgrade(config, "0019_error_monitor")
     command.upgrade(config, "head")
     _assert_tenant_initialized(url, admin, _head_revision())
@@ -156,8 +156,10 @@ def test_limited_user_with_createdb_admin_gets_access_and_cleanup_drops_database
     creator_role = pg.role(createdb=True)
     main_db = pg.database(app_role, f"gomrok_main_b_{pg.suffix}")
     monkeypatch.setattr(settings, "database_url", pg.url(app_role, main_db))
+    # A standard postgresql:// URL must work without psycopg2 installed (the app uses psycopg 3).
     monkeypatch.setattr(settings, "systems_admin_database_url",
-                        pg.url(creator_role, pg.admin_url.database))
+                        pg.url(creator_role, pg.admin_url.database).replace(
+                            "postgresql+psycopg://", "postgresql://", 1))
 
     slug = f"org-b-{pg.suffix[:4]}"
     url = tenancy.target_database_url(slug)

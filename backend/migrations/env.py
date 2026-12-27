@@ -1,7 +1,7 @@
 from logging.config import fileConfig
 from alembic import context
 from sqlalchemy import engine_from_config, pool
-from app.core.config import settings
+from app.core.config import normalize_database_url, settings
 from app.db.base import Base
 import app.models  # noqa: F401
 
@@ -12,7 +12,7 @@ target_metadata = Base.metadata
 
 
 def _database_url():
-    return config.attributes.get("database_url") or settings.database_url
+    return normalize_database_url(config.attributes.get("database_url") or settings.database_url)
 
 
 def run_migrations_offline():

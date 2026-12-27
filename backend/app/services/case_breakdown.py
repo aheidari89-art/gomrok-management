@@ -13,23 +13,9 @@ BREAKDOWN_DIMENSIONS: dict[str, tuple[str, str]] = {
 BREAKDOWN_DIMENSION_PATTERN = "^(" + "|".join(BREAKDOWN_DIMENSIONS) + ")$"
 
 
-def build_case_breakdown(cases: list[dict], dimension: str, query: str | None = None,
-                         range_label: str = "همه تاریخ‌ها") -> dict:
-    """Group case rows (with expenses_rial/receipts_rial) by one dimension and apply a label search."""
-    if dimension not in BREAKDOWN_DIMENSIONS:
-        raise ValueError(f"unknown breakdown dimension: {dimension}")
-    dimension_label, missing_label = BREAKDOWN_DIMENSIONS[dimension]
-    needle = normalize_search_text(str(query or ""))
-    buckets: dict[str, dict[str, int]] = {}
-    for row in cases:
-        raw = row.get(dimension)
-        label = (str(raw).strip() if raw is not None else "") or missing_label
-        if needle and needle not in normalize_search_text(label):
-            continue
-        bucket = buckets.setdefault(label, {"case_count": 0, "expenses_rial": 0, "receipts_rial": 0})
-        bucket["case_count"] += 1
-        bucket["expenses_rial"] += int(row.get("expenses_rial") or 0)
-        bucket["receipts_rial"] += int(row.get("receipts_rial") or 0)
+def _assemble_breakdown(buckets: dict[str, dict[str, int]], dimension: str, query: str | None,
+                        range_label: str) -> dict:
+    dimension_label, _missing_label = BREAKDOWN_DIMENSIONS[dimension]
     groups = [{
         "label": label,
         "case_count": bucket["case_count"],
@@ -58,3 +44,47 @@ def build_case_breakdown(cases: list[dict], dimension: str, query: str | None = 
             "avg_expense_rial": round(expenses / count) if count else 0,
         },
     }
+
+
+def build_case_breakdown_from_groups(group_rows: list[dict], dimension: str, query: str | None = None,
+                                     range_label: str = "همه تاریخ‌ها") -> dict:
+    """Assemble the report from rows already grouped and summed in the database.
+
+    Each input row needs: label, case_count, expenses_rial, receipts_rial.
+    Label search still uses normalized Persian text, so it runs on the small group list.
+    """
+    if dimension not in BREAKDOWN_DIMENSIONS:
+        raise ValueError(f"unknown breakdown dimension: {dimension}")
+    _dimension_label, missing_label = BREAKDOWN_DIMENSIONS[dimension]
+    needle = normalize_search_text(str(query or ""))
+    buckets: dict[str, dict[str, int]] = {}
+    for row in group_rows:
+        raw = row.get("label")
+        label = (str(raw).strip() if raw is not None else "") or missing_label
+        if needle and needle not in normalize_search_text(label):
+            continue
+        bucket = buckets.setdefault(label, {"case_count": 0, "expenses_rial": 0, "receipts_rial": 0})
+        bucket["case_count"] += int(row.get("case_count") or 0)
+        bucket["expenses_rial"] += int(row.get("expenses_rial") or 0)
+        bucket["receipts_rial"] += int(row.get("receipts_rial") or 0)
+    return _assemble_breakdown(buckets, dimension, query, range_label)
+
+
+def build_case_breakdown(cases: list[dict], dimension: str, query: str | None = None,
+                         range_label: str = "همه تاریخ‌ها") -> dict:
+    """Compatibility helper: group case rows already in memory by one dimension and apply a label search."""
+    if dimension not in BREAKDOWN_DIMENSIONS:
+        raise ValueError(f"unknown breakdown dimension: {dimension}")
+    _dimension_label, missing_label = BREAKDOWN_DIMENSIONS[dimension]
+    needle = normalize_search_text(str(query or ""))
+    buckets: dict[str, dict[str, int]] = {}
+    for row in cases:
+        raw = row.get(dimension)
+        label = (str(raw).strip() if raw is not None else "") or missing_label
+        if needle and needle not in normalize_search_text(label):
+            continue
+        bucket = buckets.setdefault(label, {"case_count": 0, "expenses_rial": 0, "receipts_rial": 0})
+        bucket["case_count"] += 1
+        bucket["expenses_rial"] += int(row.get("expenses_rial") or 0)
+        bucket["receipts_rial"] += int(row.get("receipts_rial") or 0)
+    return _assemble_breakdown(buckets, dimension, query, range_label)

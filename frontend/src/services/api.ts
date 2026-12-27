@@ -133,7 +133,7 @@ async function refreshAccessToken(): Promise<boolean> {
   try { return await refreshInFlight; } finally { refreshInFlight = null; }
 }
 
-async function request<T = any>(path: string, options: RequestInit = {}, allowRefresh = true): Promise<T> {
+async function sendRequest(path: string, options: RequestInit = {}, allowRefresh = true): Promise<Response> {
   const headers = new Headers(options.headers || {});
   headers.set('X-Device-ID', deviceId());
   headers.set('X-App-Version', APP_VERSION);
@@ -143,19 +143,39 @@ async function request<T = any>(path: string, options: RequestInit = {}, allowRe
   if (options.body && !(options.body instanceof FormData) && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
   const response = await fetch(`${API_BASE}${path}`, { ...options, headers });
   if (response.status === 401 && allowRefresh && !path.startsWith('/auth/refresh') && refreshToken) {
-    if (await refreshAccessToken()) return request<T>(path, options, false);
+    if (await refreshAccessToken()) return sendRequest(path, options, false);
   }
-  if (!response.ok) {
-    let body: any = null;
-    let message = `خطای سرور (${response.status})`;
-    try { body = await response.json(); message = typeof body.detail === 'string' ? body.detail : body.detail?.message || JSON.stringify(body.detail || body); } catch { /* no JSON body */ }
-    const error: any = new Error(message); error.status = response.status; error.body = body; throw error;
-  }
+  return response;
+}
+async function responseError(response: Response): Promise<never> {
+  let body: any = null;
+  let message = `خطای سرور (${response.status})`;
+  try { body = await response.json(); message = typeof body.detail === 'string' ? body.detail : body.detail?.message || JSON.stringify(body.detail || body); } catch { /* no JSON body */ }
+  const error: any = new Error(message); error.status = response.status; error.body = body; throw error;
+}
+async function readResponse<T>(response: Response): Promise<T> {
   if (response.status === 204) return undefined as T;
   const ct = response.headers.get('content-type') || '';
   return (ct.includes('application/json') ? response.json() : response.blob()) as Promise<T>;
 }
+async function request<T = any>(path: string, options: RequestInit = {}, allowRefresh = true): Promise<T> {
+  const response = await sendRequest(path, options, allowRefresh);
+  if (!response.ok) await responseError(response);
+  return readResponse<T>(response);
+}
 export async function api<T = any>(path: string, options: RequestInit = {}) { return request<T>(path, options); }
+/** GET with ETag support: an unchanged resource returns { notModified: true } on HTTP 304. */
+export async function apiConditional<T = any>(path: string, options: RequestInit & { etag?: string | null } = {}): Promise<{ notModified: boolean; data: T | null; etag: string | null }> {
+  const { etag, ...init } = options;
+  const headers = new Headers(init.headers || {});
+  if (etag) headers.set('If-None-Match', etag);
+  const response = await sendRequest(path, { ...init, headers });
+  if (response.status === 304) {
+    return { notModified: true, data: null, etag: response.headers.get('etag') || etag || null };
+  }
+  if (!response.ok) await responseError(response);
+  return { notModified: false, data: await readResponse<T>(response), etag: response.headers.get('etag') };
+}
 /** A deadline for one request: a server that is off must not hold the screen forever. */
 function deadline(ms: number) {
   const controller = new AbortController();

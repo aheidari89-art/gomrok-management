@@ -1,8 +1,20 @@
 from pathlib import Path
 from uuid import uuid4
 
-from conftest import make_case
+import pytest
+from fastapi import HTTPException
+
 from app.core.config import settings
+from app.services import tenancy
+from conftest import make_case
+
+
+def test_sqlite_multi_system_is_refused_outside_development_and_tests(monkeypatch):
+    monkeypatch.setattr(tenancy.settings, "environment", "production")
+    with pytest.raises(HTTPException) as exc:
+        tenancy.target_database_url("org-sqlite")
+    assert exc.value.status_code == 409
+    assert "PostgreSQL" in exc.value.detail
 
 ADMIN = {"username": "testadmin", "password": "TestAdmin-Password-123!"}
 SYSTEM_ADMIN_PASSWORD = "System-Admin-123!"
@@ -66,6 +78,19 @@ def test_system_has_its_own_database_and_users(client, admin_headers):
     # A tenant token cannot be pointed at another system by changing only the header.
     cross = client.get("/api/cases", headers={**tenant_headers, "X-System": "default"})
     assert cross.status_code == 200 and cross.json()[0]["declaration_number"] == "TENANT-1"
+
+
+def test_postgres_url_schemes_use_the_installed_psycopg_driver():
+    from app.core.config import Settings, normalize_database_url
+
+    assert normalize_database_url("postgresql://u:p@h:5432/db") == "postgresql+psycopg://u:p@h:5432/db"
+    assert normalize_database_url("postgres://u:p@h:5432/db") == "postgresql+psycopg://u:p@h:5432/db"
+    assert normalize_database_url("postgresql+psycopg2://u:p@h/db") == "postgresql+psycopg2://u:p@h/db"
+    assert normalize_database_url("sqlite:///local.db") == "sqlite:///local.db"
+    loaded = Settings(database_url="postgresql://u:p@h/db",
+                      systems_admin_database_url="postgres://admin:p@h/postgres")
+    assert loaded.database_url == "postgresql+psycopg://u:p@h/db"
+    assert loaded.systems_admin_database_url == "postgresql+psycopg://admin:p@h/postgres"
 
 
 def test_tenant_database_is_stamped_and_migrates_to_head(client, admin_headers):
@@ -233,6 +258,52 @@ def test_automatic_backup_includes_tenant_database_and_files(client, admin_heade
         assert own_docs and tenant_zip.read(own_docs[0]) == marker
 
 
+def test_tenant_automatic_backup_uses_its_own_settings(client, admin_headers, tmp_path):
+    import json
+    import zipfile
+
+    from app.db.session import SessionLocal
+    from app.services.backup import run_all_auto_backups
+
+    system, admin_username = _new_system(client, admin_headers)
+    tenant_headers = _tenant_headers(client, system, admin_username)
+    make_case(client, tenant_headers, tractor_plate="44-444ب44", declaration_number="TENANT-AUTO")
+
+    # Both systems use the same folder; each automatic backup must follow its own settings and files.
+    folder = tmp_path / "shared-backups"
+    common = {"auto_enabled": True, "interval_hours": 24, "keep_count": 1,
+              "folder": str(folder), "include_documents": False}
+    assert client.put("/api/settings/backup", headers=admin_headers, json=common).status_code == 200
+    assert client.put("/api/settings/backup", headers=tenant_headers, json=common).status_code == 200
+
+    results = run_all_auto_backups(SessionLocal)
+    names = {Path(item["name"]).name for item in results}
+    main_name = next(name for name in names if system["slug"] not in name)
+    tenant_name = f"Gomrok-Backup-{system['slug']}-" + main_name.removeprefix("Gomrok-Backup-")
+    assert names == {main_name, tenant_name}
+    assert (folder / main_name).is_file() and (folder / tenant_name).is_file()
+
+    with zipfile.ZipFile(folder / tenant_name) as zf:
+        info = json.loads(zf.read("backup-info.json"))
+        rows = json.loads(zf.read("data/truck_cases.json"))
+        assert info["backup_scope"] == "single_system"
+        assert [item["slug"] for item in info["systems"]] == [system["slug"]]
+        assert [row["declaration_number"] for row in rows] == ["TENANT-AUTO"]
+        assert not any(name.startswith("systems/") for name in zf.namelist())
+
+    # Each system lists only its own files, and pruning a tenant backup keeps the main backup.
+    main_list = [item["name"] for item in client.get("/api/settings/backup", headers=admin_headers).json()["backups"]]
+    tenant_list = [item["name"] for item in client.get("/api/settings/backup", headers=tenant_headers).json()["backups"]]
+    assert main_list == [main_name] and tenant_list == [tenant_name]
+    assert run_all_auto_backups(SessionLocal) == []
+
+    ran = client.post("/api/admin/backups/run", headers=tenant_headers)
+    assert ran.status_code == 200, ran.text
+    assert ran.json()["name"].startswith(f"Gomrok-Backup-{system['slug']}-")
+    assert (folder / main_name).is_file()
+    assert [item["name"] for item in ran.json()["backups"]] == [ran.json()["name"]]
+
+
 def test_tenant_documents_live_in_the_system_folder(client, admin_headers):
     system, admin_username = _new_system(client, admin_headers)
     tenant_headers = _tenant_headers(client, system, admin_username)
@@ -247,3 +318,221 @@ def test_tenant_documents_live_in_the_system_folder(client, admin_headers):
     folder = Path(settings.systems_dir) / system["slug"] / "documents" / case["case_number"]
     assert folder.is_dir() and any(folder.iterdir())
     assert Path(settings.systems_dir).is_dir()
+
+
+def test_membership_table_enforces_global_username_uniqueness(client, admin_headers):
+    import pytest
+    from sqlalchemy import func, select
+    from sqlalchemy.exc import IntegrityError
+
+    from app.db.session import SessionLocal
+    from app.models import AppSystem, SystemMembership
+
+    with SessionLocal() as db:
+        first = AppSystem(id=str(uuid4()), slug=f"db-a-{uuid4().hex[:6]}", name="اول",
+                          database_url="sqlite://", is_active=True, is_default=False)
+        second = AppSystem(id=str(uuid4()), slug=f"db-b-{uuid4().hex[:6]}", name="دوم",
+                           database_url="sqlite://", is_active=True, is_default=False)
+        db.add_all([first, second])
+        db.flush()
+        db.add(SystemMembership(id=str(uuid4()), system_id=first.id, user_id=str(uuid4()),
+                                username="db-unique-user", full_name="کاربر اول", role="ADMIN"))
+        db.commit()
+        # Different letter case is also the same username for the database.
+        db.add(SystemMembership(id=str(uuid4()), system_id=second.id, user_id=str(uuid4()),
+                                username="DB-UNIQUE-USER", full_name="کاربر دوم", role="ADMIN"))
+        with pytest.raises(IntegrityError):
+            db.commit()
+        db.rollback()
+        assert db.scalar(select(func.count()).select_from(SystemMembership).where(
+            func.lower(SystemMembership.username) == "db-unique-user")) == 1
+
+
+def test_duplicate_memberships_are_cleaned_up_before_adding_unique_indexes(tmp_path):
+    from datetime import datetime, timedelta, timezone
+
+    import pytest
+    from sqlalchemy import create_engine, func, select, text
+    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.orm import Session
+
+    from app.db.base import Base
+    from app.db.schema_guards import (GLOBAL_USERNAME_CI_INDEX, GLOBAL_USERNAME_INDEX,
+                                      ensure_global_username_uniqueness)
+    from app.models import AppSystem, SystemMembership
+
+    engine = create_engine(f"sqlite:///{(tmp_path / 'legacy.sqlite3').as_posix()}")
+    Base.metadata.create_all(engine)
+    with engine.begin() as connection:
+        connection.execute(text(f"DROP INDEX {GLOBAL_USERNAME_INDEX}"))
+        connection.execute(text(f"DROP INDEX {GLOBAL_USERNAME_CI_INDEX}"))
+    now = datetime.now(timezone.utc)
+    default_id = "00000000-0000-0000-0000-000000000001"
+    other_id = str(uuid4())
+    with Session(engine) as db:
+        db.add_all([
+            AppSystem(id=default_id, slug="default", name="اصلی", database_url="sqlite://",
+                      is_active=True, is_default=True),
+            AppSystem(id=other_id, slug="other", name="دیگر", database_url="sqlite://",
+                      is_active=True, is_default=False),
+        ])
+        db.flush()
+        db.add_all([
+            SystemMembership(id="membership-old", system_id=default_id, user_id=str(uuid4()),
+                             username="SharedUser", full_name="قدیمی", role="ADMIN", created_at=now),
+            SystemMembership(id="membership-new", system_id=other_id, user_id=str(uuid4()),
+                             username=" shareduser ", full_name="تکراری", role="RECORDER",
+                             created_at=now + timedelta(seconds=1)),
+            SystemMembership(id="membership-solo", system_id=other_id, user_id=str(uuid4()),
+                             username="solo", full_name="یکتا", role="RECORDER",
+                             created_at=now + timedelta(seconds=2)),
+        ])
+        db.commit()
+
+    with engine.begin() as connection:
+        assert ensure_global_username_uniqueness(connection) == 1
+    with engine.begin() as connection:
+        assert ensure_global_username_uniqueness(connection) == 0
+        index_names = {row[0] for row in connection.execute(text(
+            "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='system_memberships'"))}
+        assert {GLOBAL_USERNAME_INDEX, GLOBAL_USERNAME_CI_INDEX} <= index_names
+    with Session(engine) as db:
+        rows = db.scalars(select(SystemMembership)).all()
+        assert len(rows) == 2
+        kept = next(row for row in rows if row.id == "membership-old")
+        assert kept.username == "shareduser"
+        assert db.scalar(select(func.count()).select_from(SystemMembership).where(
+            func.lower(SystemMembership.username) == "shareduser")) == 1
+        # The old duplicate username cannot be inserted again after cleanup.
+        db.add(SystemMembership(id="membership-late", system_id=other_id, user_id=str(uuid4()),
+                                username="SHAREDUSER", full_name="بعدی", role="RECORDER"))
+        with pytest.raises(IntegrityError):
+            db.commit()
+        db.rollback()
+    engine.dispose()
+
+
+def test_database_prevents_duplicate_username_when_precheck_is_bypassed(client, admin_headers, monkeypatch):
+    from sqlalchemy import func, select
+
+    from app.db.session import SessionLocal
+    from app.models import SystemMembership, User
+    from app.services import tenancy
+
+    first, first_admin = _new_system(client, admin_headers)
+    second, second_admin = _new_system(client, admin_headers)
+    first_headers = _tenant_headers(client, first, first_admin)
+    second_headers = _tenant_headers(client, second, second_admin)
+    # Simulate two simultaneous requests that both passed the application pre-check.
+    monkeypatch.setattr(tenancy, "username_used_by_other_system", lambda *args, **kwargs: False)
+
+    created = client.post("/api/users", headers=first_headers, json={
+        "username": "race-tenant", "password": "Race-Pass-123!", "full_name": "کاربر اول",
+        "role": "RECORDER"})
+    assert created.status_code == 201, created.text
+    duplicate = client.post("/api/users", headers=second_headers, json={
+        "username": "race-tenant", "password": "Race-Pass-123!", "full_name": "کاربر دوم",
+        "role": "RECORDER"})
+    assert duplicate.status_code == 409, duplicate.text
+    with tenancy.session_factory_for_system_id(second["id"])() as tenant_db:
+        assert tenant_db.scalar(select(User.id).where(func.lower(User.username) == "race-tenant")) is None
+    with SessionLocal() as db:
+        rows = db.scalars(select(SystemMembership).where(
+            func.lower(SystemMembership.username) == "race-tenant")).all()
+        assert len(rows) == 1 and rows[0].system_id == first["id"]
+        assert db.scalar(select(User.id).where(func.lower(User.username) == "race-tenant")) is None
+
+    # Platform-admin member creation in a tenant also reserves before committing the local user.
+    member = client.post(f"/api/systems/{first['id']}/members", headers=admin_headers, json={
+        "username": "race-member", "password": "Race-Pass-123!", "full_name": "عضو اول",
+        "role": "RECORDER"})
+    assert member.status_code == 201, member.text
+    duplicate_member = client.post(f"/api/systems/{second['id']}/members", headers=admin_headers, json={
+        "username": "race-member", "password": "Race-Pass-123!", "full_name": "عضو دوم",
+        "role": "RECORDER"})
+    assert duplicate_member.status_code == 409, duplicate_member.text
+    with tenancy.session_factory_for_system_id(second["id"])() as tenant_db:
+        assert tenant_db.scalar(select(User.id).where(func.lower(User.username) == "race-member")) is None
+    with SessionLocal() as db:
+        assert db.scalar(select(func.count()).select_from(SystemMembership).where(
+            func.lower(SystemMembership.username) == "race-member")) == 1
+
+
+def test_concurrent_database_claims_have_exactly_one_winner(client, admin_headers):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from fastapi import HTTPException
+    from sqlalchemy import func, select
+
+    from app.db.session import SessionLocal
+    from app.models import AppSystem, SystemMembership
+    from app.services import tenancy
+
+    with SessionLocal() as db:
+        systems = [AppSystem(id=str(uuid4()), slug=f"conc-{uuid4().hex[:6]}", name="هم‌زمان",
+                             database_url="sqlite://", is_active=True, is_default=False) for _ in range(2)]
+        db.add_all(systems)
+        db.commit()
+        system_ids = [item.id for item in systems]
+    barrier = threading.Barrier(2)
+
+    def attempt(index):
+        barrier.wait(timeout=10)
+        try:
+            tenancy.claim_membership(system_ids[index], user_id=str(uuid4()),
+                                     username="concurrent-claim", full_name="کاربر هم‌زمان",
+                                     role="RECORDER")
+            return 201
+        except HTTPException as exc:
+            return exc.status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(attempt, range(2)))
+    assert sorted(results) == [201, 409]
+    with SessionLocal() as db:
+        rows = db.scalars(select(SystemMembership).where(
+            func.lower(SystemMembership.username) == "concurrent-claim")).all()
+        assert len(rows) == 1 and rows[0].system_id in system_ids
+
+
+def test_tenant_admin_cannot_read_global_service_log_or_change_ai_settings(client, admin_headers):
+    system, admin_username = _new_system(client, admin_headers)
+    tenant_headers = _tenant_headers(client, system, admin_username)
+    assert client.get("/api/admin/diagnostics", headers=tenant_headers).status_code == 200
+    assert client.get("/api/admin/service-log", headers=tenant_headers).status_code == 403
+    assert client.post("/api/admin/ai-settings", headers=tenant_headers,
+                       json={"token": "tenant-secret-123"}).status_code == 403
+    assert client.get("/api/admin/service-log", headers=admin_headers).status_code == 200
+
+
+def test_removed_member_cannot_return_after_username_moves_to_another_system(client, admin_headers):
+    first, first_admin = _new_system(client, admin_headers)
+    first_headers = _tenant_headers(client, first, first_admin)
+    member = client.post("/api/users", headers=first_headers, json={
+        "username": "moved-user", "password": "Moved-Pass-123!", "full_name": "کاربر جابه‌جا",
+        "role": "RECORDER"})
+    assert member.status_code == 201, member.text
+    user_id = member.json()["id"]
+    members = client.get(f"/api/systems/{first['id']}/members", headers=admin_headers).json()
+    assert any(item["user_id"] == user_id and item["username"] == "moved-user" for item in members)
+    assert client.delete(f"/api/systems/{first['id']}/members/{user_id}", headers=admin_headers).status_code == 200
+
+    second, second_admin = _new_system(client, admin_headers)
+    second_headers = _tenant_headers(client, second, second_admin)
+    moved = client.post("/api/users", headers=second_headers, json={
+        "username": "moved-user", "password": "Moved-Pass-123!", "full_name": "کاربر جدید",
+        "role": "RECORDER"})
+    assert moved.status_code == 201, moved.text
+    reactivated = client.patch(f"/api/users/{user_id}", headers=first_headers, json={"is_active": True})
+    assert reactivated.status_code == 409, reactivated.text
+    users = client.get("/api/users", headers=first_headers).json()
+    assert next(item for item in users if item["id"] == user_id)["is_active"] is False
+
+
+def test_tenant_error_fallback_file_is_per_system(client, admin_headers):
+    from app.services.errors import error_log_path
+
+    system, _ = _new_system(client, admin_headers)
+    assert error_log_path(system["id"]) == Path(settings.systems_dir) / system["slug"] / "errors.jsonl"
+    assert error_log_path() == Path(settings.export_dir).parent / "errors.jsonl"

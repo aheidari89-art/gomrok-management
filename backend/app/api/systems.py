@@ -269,16 +269,52 @@ def _save_member_user(ctrl: Session, target: AppSystem, actor: User, data: Syste
     full_name = (data.full_name or "").strip()
 
     if _is_default_system(target):
-        user = _save_user_account(ctrl, username, password, full_name, role_override)
-    else:
-        factory = tenancy.session_factory_for_system_id(target.id)
+        # Default users and memberships share the control database transaction.
+        try:
+            user = _save_user_account(ctrl, username, password, full_name, role_override)
+            membership = tenancy.upsert_membership(ctrl, target.id, user, role_override or user.role)
+            _audit(ctrl, actor, "SAVE_SYSTEM_MEMBER", target.id, new_value=_member_dict(membership))
+            ctrl.commit()
+        except HTTPException:
+            ctrl.rollback()
+            raise
+        except IntegrityError as exc:
+            ctrl.rollback()
+            raise HTTPException(409, "این نام کاربری قبلاً ثبت شده است") from exc
+        except Exception:
+            ctrl.rollback()
+            raise
+        ctrl.refresh(membership)
+        return membership
+
+    # Tenant database is separate: claim the username in the control database before committing
+    # the local account. A losing concurrent request rolls back its uncommitted tenant user.
+    factory = tenancy.session_factory_for_system_id(target.id)
+    try:
         with factory() as tenant_db:
             user = _save_user_account(tenant_db, username, password, full_name, role_override)
-            tenant_db.commit()
+            # Claim before committing the local account, including reactivating an existing local row.
+            with tenancy.claimed_membership(target.id, user, role=role_override or user.role):
+                tenant_db.commit()
             tenant_db.refresh(user)
-    membership = tenancy.upsert_membership(ctrl, target.id, user, role_override or user.role)
-    _audit(ctrl, actor, "SAVE_SYSTEM_MEMBER", target.id, new_value=_member_dict(membership))
-    ctrl.commit()
+    except HTTPException:
+        raise
+    except IntegrityError as exc:
+        raise HTTPException(409, "این نام کاربری قبلاً ثبت شده است") from exc
+
+    try:
+        membership = tenancy.upsert_membership(ctrl, target.id, user, role_override or user.role)
+        _audit(ctrl, actor, "SAVE_SYSTEM_MEMBER", target.id, new_value=_member_dict(membership))
+        ctrl.commit()
+    except HTTPException:
+        ctrl.rollback()
+        raise
+    except IntegrityError as exc:
+        ctrl.rollback()
+        raise HTTPException(409, "این نام کاربری قبلاً ثبت شده است") from exc
+    except Exception:
+        ctrl.rollback()
+        raise
     ctrl.refresh(membership)
     return membership
 

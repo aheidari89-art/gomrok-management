@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.models import BankAccount, BankLine, BankReconciliation, Expense, TruckCase, User, utcnow
 from app.services.audit import log_action
+from app.services.report_limits import enforce_report_limit, validate_report_range
 from app.services.jalali import jalali_date, sql_bound, stored_jalali_date, stored_local_time, stored_naive
 
 AUTO_MATCH_MAX_DAYS = 7
@@ -181,9 +182,11 @@ def _report_lines(db: Session, bank_account: str | None, from_date: datetime | N
 
 def build_reconciliation_report(db: Session, bank_account: str | None = None,
                                 from_date: datetime | None = None, to_date: datetime | None = None) -> dict:
+    validate_report_range(from_date, to_date)
     all_accounts = db.scalars(select(BankAccount).order_by(BankAccount.bank_name, BankAccount.account_title)).all()
     available_accounts = [{"id": a.id, "account_title": a.account_title, "bank_name": a.bank_name} for a in all_accounts]
     lines = _report_lines(db, bank_account, from_date, to_date)
+    enforce_report_limit(len(lines), "تراکنش بانکی")
     source_cases = _source_case_ids(db, lines)
     all_expenses = list(db.scalars(
         select(Expense).where(Expense.is_deleted.is_(False)).order_by(Expense.occurred_at.desc())).all())
@@ -210,6 +213,7 @@ def build_reconciliation_report(db: Session, bank_account: str | None = None,
     if to_date:
         without_statement = [expense for expense in without_statement
                              if stored_naive(expense.occurred_at) <= stored_naive(to_date)]
+    enforce_report_limit(len(without_statement), "هزینه بدون صورت‌حساب")
     unmatched_by_amount = _expenses_by_amount(without_statement)
     unmatched_by_case = _expenses_by_case(without_statement)
 

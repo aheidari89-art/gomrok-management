@@ -1,6 +1,7 @@
 const { app, BrowserWindow, dialog, shell, ipcMain } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
+const { fileURLToPath } = require('node:url');
 const { spawn } = require('node:child_process');
 const { randomBytes } = require('node:crypto');
 const { importLegacyData } = require('./legacy-import.cjs');
@@ -102,6 +103,25 @@ async function startBundledBackend() {
   if (!ready) throw new Error(`سرویس داخلی در مهلت مقرر آماده نشد. گزارش: ${logPath}`);
 }
 
+function isTrustedRendererUrl(target) {
+  try {
+    const url = new URL(target);
+    if (!app.isPackaged && process.env.ELECTRON_START_URL) {
+      return url.origin === new URL(process.env.ELECTRON_START_URL).origin;
+    }
+    if (url.protocol !== 'file:') return false;
+    const index = path.resolve(__dirname, '../dist/index.html');
+    return path.resolve(fileURLToPath(url)) === index;
+  } catch {
+    return false;
+  }
+}
+
+function isTrustedSender(event) {
+  const frameUrl = event?.senderFrame?.url || event?.sender?.getURL?.() || '';
+  return isTrustedRendererUrl(frameUrl);
+}
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1440, height: 940, minWidth: 1050, minHeight: 700,
@@ -126,19 +146,35 @@ function createWindow() {
       else dialog.showErrorBox('ذخیره فایل ناموفق بود', `فایل ذخیره نشد (${state}).\n${target}`);
     });
   });
+  const openExternalHttps = (url) => {
+    try {
+      if (new URL(url).protocol === 'https:') shell.openExternal(url);
+    } catch { /* ignore malformed links */ }
+  };
+  const guardNavigation = (event, url) => {
+    if (isTrustedRendererUrl(url)) return;
+    event.preventDefault();
+    openExternalHttps(url);
+  };
+  mainWindow.webContents.on('will-navigate', guardNavigation);
+  mainWindow.webContents.on('will-redirect', guardNavigation);
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('https://')) shell.openExternal(url);
+    openExternalHttps(url);
     return { action: 'deny' };
   });
 }
 
 ipcMain.on('gomrok:runtime', (event) => {
+  if (!isTrustedSender(event)) {
+    event.returnValue = {};
+    return;
+  }
   event.returnValue = { edition: EDITION, localToken };
 });
 
 // The multi-user app has no bundled service, so it reports the edition only.
-ipcMain.handle('gomrok:diagnostics', () => {
-  if (!SINGLE) return { edition: EDITION };
+ipcMain.handle('gomrok:diagnostics', (event) => {
+  if (!isTrustedSender(event) || !SINGLE) return { edition: EDITION };
   const exe = app.isPackaged ? backendExePath() : '(حالت توسعه: سرویس جداگانه اجرا می‌شود)';
   let logTail = '';
   try { logTail = fs.readFileSync(backendLogPath(), 'utf8').split(/\r?\n/).slice(-300).join('\n'); } catch { /* no log yet */ }

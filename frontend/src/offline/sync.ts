@@ -1,4 +1,4 @@
-import { api, serverReachable } from '../services/api';
+import { api, apiConditional, serverReachable } from '../services/api';
 import { clientErrorContext } from '../services/errorContext';
 import { getSyncIdentity } from '../services/session';
 import { allQueue, deleteQueue, deleteLocal, getAllLocal, putLocal, updateQueue } from './db';
@@ -138,12 +138,25 @@ async function runSync(ownerUserId: string, onProgress?: (done: number, total: n
   return { done, failed, offline: false };
 }
 
-export async function refreshLocalCache() {
+export async function refreshLocalCache(): Promise<boolean> {
   const identity = getSyncIdentity();
-  const cursorKey = `gm_sync_cursor_${identity.userId || 'anon'}_${identity.apiBase}${identity.systemSlug ? `_${identity.systemSlug}` : ''}`;
-  let cursor = '';
-  try { cursor = localStorage.getItem(cursorKey) || ''; } catch { /* storage unavailable */ }
-  const data = await api<any>(`/sync/bootstrap${cursor ? `?since=${encodeURIComponent(cursor)}` : ''}`);
+  const scope = `${identity.userId || 'anon'}_${identity.apiBase}${identity.systemSlug ? `_${identity.systemSlug}` : ''}`;
+  const cursorKey = `gm_sync_cursor_${scope}`;
+  const etagKey = `gm_sync_etag_${scope}`;
+  let cursor = '', etag = '';
+  try { cursor = localStorage.getItem(cursorKey) || ''; etag = localStorage.getItem(etagKey) || ''; } catch { /* storage unavailable */ }
+  const response = await apiConditional<any>(`/sync/bootstrap${cursor ? `?since=${encodeURIComponent(cursor)}` : ''}`,
+    { etag: etag || null });
+  if (response.notModified) {
+    if (response.etag) { try { localStorage.setItem(etagKey, response.etag); } catch { /* storage unavailable */ } }
+    return false;
+  }
+  const data = response.data || {};
+  if (response.etag) {
+    try { localStorage.setItem(etagKey, response.etag); } catch { /* storage unavailable */ }
+  } else {
+    try { localStorage.removeItem(etagKey); } catch { /* storage unavailable */ }
+  }
   if (data.server_time) {
     try { localStorage.setItem(cursorKey, data.server_time); } catch { /* storage unavailable */ }
   }
@@ -166,6 +179,7 @@ export async function refreshLocalCache() {
     for (const d of await getAllLocal('attachments')) if (removed.has((d as any).truck_case_id)) await deleteLocal('attachments', (d as any).id);
   }
   for (const id of data.deleted_expense_ids || []) if (!unsent.has(id)) await deleteLocal('expenses', id);
+  for (const id of data.deleted_category_ids || []) await deleteLocal('categories', id);
   for (const x of data.cases || []) {
     if (unsent.has(x.id)) continue;
     await putLocal('cases', { ...x, sync_status: 'SYNCED' });
@@ -183,6 +197,7 @@ export async function refreshLocalCache() {
     if (old?.sync_status === 'PENDING') continue;
     await putLocal('attachments', { ...old, ...x, filename: old?.filename || x.original_name, blob: old?.blob, sync_status: 'SYNCED' });
   }
+  return true;
 }
 
 

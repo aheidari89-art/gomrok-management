@@ -68,6 +68,13 @@ export async function clearOfflineData() {
   const tx = db.transaction(stores, 'readwrite');
   await Promise.all(stores.map((name) => tx.objectStore(name).clear()));
   await tx.done;
+  // A full reset must also forget the incremental cursor and ETag; otherwise the next
+  // sync would ask only for changes after an old cursor and never rebuild the cache.
+  try {
+    for (const key of Object.keys(localStorage)) {
+      if (key.startsWith('gm_sync_cursor_') || key.startsWith('gm_sync_etag_')) localStorage.removeItem(key);
+    }
+  } catch { /* storage unavailable */ }
 }
 export async function putImport(value: any) { const db = await localDB(); await db.put('imports', value); }
 export async function getAllImports() { const db = await localDB(); return db.getAll('imports'); }

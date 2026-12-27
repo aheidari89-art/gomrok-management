@@ -11,6 +11,9 @@ type MemberRow = {
   role: string; is_active: boolean;
 };
 
+const SLUG_PATTERN = '[a-z0-9][a-z0-9_\\-]{0,39}';
+const USERNAME_PATTERN = '[a-z0-9_\\-]{3,80}';
+
 export default function SystemsPage() {
   const [systems, setSystems] = useState<SystemRow[]>([]);
   const [selectedId, setSelectedId] = useState('');
@@ -129,14 +132,14 @@ export default function SystemsPage() {
               <input name="name" required minLength={2} maxLength={160} placeholder="مثلاً شرکت ساختمانی آقای حیدری" />
             </label>
             <label>شناسه انگلیسی (اختیاری)
-              <input name="slug" dir="ltr" maxLength={40} placeholder="مثلاً building" pattern="[a-z0-9][a-z0-9_\-]{0,39}" />
+              <input name="slug" dir="ltr" maxLength={40} placeholder="مثلاً building" pattern={SLUG_PATTERN} />
               <small>در صورت خالی گذاشتن، شناسه خودکار ساخته می‌شود. برای ورود، همین سیستم در صفحه ورود انتخاب می‌شود.</small>
             </label>
             <label>نام کامل مدیر این سیستم *
               <input name="admin_full_name" required minLength={2} maxLength={160} placeholder="مثلاً آقای حیدری" />
             </label>
             <label>نام کاربری مدیر این سیستم *
-              <input name="admin_username" dir="ltr" required minLength={3} maxLength={80} placeholder="heydari-admin" pattern="[a-z0-9_\-]{3,80}" />
+              <input name="admin_username" dir="ltr" required minLength={3} maxLength={80} placeholder="heydari-admin" pattern={USERNAME_PATTERN} />
               <small>این نام کاربری فقط در همین سیستم ثبت می‌شود و در سیستم دیگری قابل استفاده نیست.</small>
             </label>
             <label>رمز عبور مدیر این سیستم *
@@ -187,12 +190,12 @@ export default function SystemsPage() {
           <div className="panel-head">
             <div><h2>کاربران «{selected.name}»</h2><p>حساب‌های کاربری این سیستم فقط در دیتابیس همین سیستم ساخته می‌شوند و با سیستم‌های دیگر مشترک نیستند.</p></div>
           </div>
-          <form className="form-grid members-form" onSubmit={saveMember} style={{ marginBottom: 14 }}>
+          <form className="form-grid" onSubmit={saveMember} style={{ marginBottom: 14 }}>
             <label>نام کامل {selected.is_default ? '' : 'کاربر جدید'}
               <input name="full_name" maxLength={160} placeholder="نام و نام خانوادگی" />
             </label>
             <label>نام کاربری *
-              <input name="username" dir="ltr" required minLength={3} maxLength={80} placeholder="username" pattern="[a-z0-9_\-]{3,80}" />
+              <input name="username" dir="ltr" required minLength={3} maxLength={80} placeholder="username" pattern={USERNAME_PATTERN} />
             </label>
             <label>رمز عبور
               <input name="password" type="password" autoComplete="new-password" placeholder="برای کاربر جدید الزامی است" />

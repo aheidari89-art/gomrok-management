@@ -38,16 +38,17 @@ jobs:
           psql --host "$POSTGRES_HOST" --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" -v ON_ERROR_STOP=1 -c "CREATE TABLE drill (id integer, name text); INSERT INTO drill VALUES (1, 'before-backup');"
           psql --host "$POSTGRES_HOST" --username "$POSTGRES_USER" --dbname postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE gomrok_branch;"
           psql --host "$POSTGRES_HOST" --username "$POSTGRES_USER" --dbname gomrok_branch -v ON_ERROR_STOP=1 -c "CREATE TABLE drill (id integer, name text); INSERT INTO drill VALUES (1, 'tenant-before-backup');"
-          sudo mkdir -p /documents /exports /systems/branch/documents /backups
-          sudo chown -R "$(id -u):$(id -g)" /documents /exports /systems /backups
+          sudo mkdir -p /documents /exports /systems/branch/documents /accounting_inbox /backups
+          sudo chown -R "$(id -u):$(id -g)" /documents /exports /systems /accounting_inbox /backups
           echo "document-content" > /documents/a.txt
           echo "export-content" > /exports/b.txt
           echo "system-document-content" > /systems/branch/documents/c.txt
+          echo "accounting-inbox-content" > /accounting_inbox/d.txt
 
       - name: Run the encrypted backup
         run: |
           sudo mkdir -p /backups
-          sudo chmod 777 /backups /documents /exports /systems
+          sudo chmod 777 /backups /documents /exports /systems /accounting_inbox
           sh deployment/backup/backup_once.sh
           ls -l /backups /backups/tenants
 
@@ -56,7 +57,7 @@ jobs:
           export PGPASSWORD="$POSTGRES_PASSWORD"
           psql --host "$POSTGRES_HOST" --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" -v ON_ERROR_STOP=1 -c "DROP TABLE drill;"
           psql --host "$POSTGRES_HOST" --username "$POSTGRES_USER" --dbname gomrok_branch -v ON_ERROR_STOP=1 -c "DROP TABLE drill;"
-          sudo rm -f /documents/a.txt /exports/b.txt /systems/branch/documents/c.txt
+          sudo rm -f /documents/a.txt /exports/b.txt /systems/branch/documents/c.txt /accounting_inbox/d.txt
 
       - name: Restore from the backup
         run: |
@@ -72,4 +73,5 @@ jobs:
           test -f /documents/a.txt
           test -f /exports/b.txt
           test -f /systems/branch/documents/c.txt
+          grep -q accounting-inbox-content /accounting_inbox/d.txt
           echo "Backup restore drill passed."

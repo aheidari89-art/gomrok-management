@@ -19,12 +19,14 @@ import jwt
 from fastapi import HTTPException, Request
 from sqlalchemy import create_engine, func, or_, select, text
 from sqlalchemy.engine import Engine, make_url
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.core.config import settings
+from app.core.config import normalize_database_url, settings
 from app.db.base import Base
 from app.db.session import SessionLocal, make_engine, make_session_factory
 from app.models import AppSystem, SystemMembership, User, utcnow
+from app.services.labels import ensure_system_labels
 
 DEFAULT_SYSTEM_ID = "00000000-0000-0000-0000-000000000001"
 SYSTEM_ROLES = {"ADMIN", "OPERATIONS_MANAGER", "RECORDER", "ACCOUNTING"}
@@ -105,19 +107,30 @@ def seed_default_memberships() -> None:
         existing = {m.user_id: m for m in db.scalars(
             select(SystemMembership).where(SystemMembership.system_id == DEFAULT_SYSTEM_ID)).all()}
         for user in users:
+            username = (user.username or "").strip().lower()
             item = existing.get(user.id)
             if item is None:
+                other = db.scalar(select(SystemMembership.id).where(
+                    func.lower(SystemMembership.username) == username).limit(1))
+                if other is not None:
+                    log.warning("username %s already belongs to another system; default membership skipped",
+                                username)
+                    continue
                 item = SystemMembership(id=str(uuid4()), system_id=DEFAULT_SYSTEM_ID, user_id=user.id,
-                                        username=user.username, full_name=user.full_name, role=user.role,
+                                        username=username, full_name=user.full_name, role=user.role,
                                         is_active=bool(user.is_active))
                 db.add(item)
             else:
-                item.username = user.username
+                item.username = username
                 item.full_name = user.full_name
                 item.role = user.role
                 item.is_active = bool(user.is_active)
                 item.updated_at = utcnow()
-        db.commit()
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            log.warning("default membership sync skipped because of a username conflict", exc_info=True)
 
 
 def username_used_by_other_system(username: str, system_id: str | None = None) -> bool:
@@ -143,11 +156,11 @@ def upsert_membership(db: Session, system_id: str, user: User, role: str | None 
     username = user.username.strip().lower()
     item = db.scalar(select(SystemMembership).where(
         SystemMembership.system_id == system_id, SystemMembership.user_id == user.id))
-    duplicate = db.scalar(select(SystemMembership).where(
-        SystemMembership.system_id == system_id, func.lower(SystemMembership.username) == username,
-        SystemMembership.user_id != user.id))
-    if duplicate is not None:
-        raise HTTPException(409, "این نام کاربری در همین سیستم به حساب دیگری تعلق دارد")
+    duplicate_stmt = select(SystemMembership.id).where(func.lower(SystemMembership.username) == username)
+    if item is not None:
+        duplicate_stmt = duplicate_stmt.where(SystemMembership.id != item.id)
+    if db.scalar(duplicate_stmt.limit(1)) is not None:
+        raise HTTPException(409, "این نام کاربری قبلاً ثبت شده است")
     if item is None:
         item = SystemMembership(id=str(uuid4()), system_id=system_id, user_id=user.id,
                                 username=username, full_name=user.full_name, role=role or user.role,
@@ -160,6 +173,72 @@ def upsert_membership(db: Session, system_id: str, user: User, role: str | None 
         item.is_active = bool(active and user.is_active)
         item.updated_at = utcnow()
     return item
+
+
+def claim_membership(system_id: str, *, user_id: str, username: str, full_name: str,
+                     role: str | None = None, is_active: bool = True) -> tuple[SystemMembership, bool]:
+    """Reserve a username for one system in the control database.
+
+    The unique indexes on system_memberships make this the cross-system lock: two concurrent
+    requests for the same username cannot both commit. The caller creates the local user only
+    after this succeeds, and calls release_membership if the local write fails.
+    Returns (membership, created).
+    """
+    value = (username or "").strip().lower()
+    if not value:
+        raise HTTPException(422, "نام کاربری را وارد کنید")
+    with SessionLocal() as db:
+        item = db.scalar(select(SystemMembership).where(
+            SystemMembership.system_id == system_id, SystemMembership.user_id == user_id))
+        created = item is None
+        if item is None:
+            duplicate = db.scalar(select(SystemMembership.id).where(
+                func.lower(SystemMembership.username) == value).limit(1))
+            if duplicate is not None:
+                raise HTTPException(409, "این نام کاربری قبلاً ثبت شده است")
+            item = SystemMembership(id=str(uuid4()), system_id=system_id, user_id=user_id,
+                                    username=value, full_name=full_name, role=role or "RECORDER",
+                                    is_active=bool(is_active))
+            db.add(item)
+        else:
+            item.username = value
+            item.full_name = full_name
+            item.role = role or item.role
+            item.is_active = bool(is_active)
+            item.updated_at = utcnow()
+        try:
+            db.commit()
+        except IntegrityError as exc:
+            db.rollback()
+            raise HTTPException(409, "این نام کاربری قبلاً ثبت شده است") from exc
+        return item, created
+
+
+def release_membership(system_id: str, user_id: str) -> None:
+    """Best-effort undo of a new username claim when creating the local account fails."""
+    try:
+        with SessionLocal() as db:
+            item = db.scalar(select(SystemMembership).where(
+                SystemMembership.system_id == system_id, SystemMembership.user_id == user_id))
+            if item is not None:
+                db.delete(item)
+                db.commit()
+    except Exception:  # noqa: BLE001 - keep the original error visible to the caller
+        log.warning("could not release username claim for user %s", user_id, exc_info=True)
+
+
+@contextmanager
+def claimed_membership(system_id: str, user: User, *, role: str | None = None):
+    """Reserve a username in the registry and undo a new claim if the local write fails."""
+    _, claimed = claim_membership(system_id, user_id=user.id, username=user.username,
+                                  full_name=user.full_name, role=role or user.role,
+                                  is_active=bool(user.is_active))
+    try:
+        yield
+    except BaseException:
+        if claimed:
+            release_membership(system_id, user.id)
+        raise
 
 
 def sync_membership(system_id: str | None, user: User, *, active: bool = True) -> None:
@@ -280,6 +359,7 @@ def get_db_for_request(request: Request):
     factory = session_factory_for_system_id(system["id"])
     db = factory()
     set_request_system(request, db, system)
+    request.state.db_session = db
     try:
         yield db
     finally:
@@ -316,6 +396,8 @@ def tenant_context(slug: str | None, request: Request | None = None):
     factory = session_factory_for_system_id(system["id"])
     db = factory()
     set_request_system(request, db, system)
+    if request is not None:
+        request.state.db_session = db
     try:
         yield db, system
     finally:
@@ -404,9 +486,13 @@ def _grant_tenant_database_access(connection, admin_url, base, new_db: str) -> N
 
 def target_database_url(slug: str) -> str:
     """Create the empty database/file for a new system and return its SQLAlchemy URL."""
-    base = make_url(settings.database_url)
+    base = make_url(normalize_database_url(settings.database_url))
     backend = base.get_backend_name()
     if backend == "sqlite":
+        # SQLite is only for the single-user desktop edition and local dev/tests.
+        # Multi-user/multi-system production deployments must use PostgreSQL.
+        if settings.environment.lower() not in {"development", "test"}:
+            raise HTTPException(409, "چند سیستم روی SQLite پشتیبانی نمی‌شود؛ برای استقرار چندسیستمی PostgreSQL لازم است")
         database = base.database or ""
         if not database or database == ":memory:":
             raise HTTPException(409, "در حالت پایگاه داده حافظه‌ای امکان ساخت سیستم جدید وجود ندارد")
@@ -420,11 +506,11 @@ def target_database_url(slug: str) -> str:
         base_db = base.database or "gomrok"
         suffix = f"_{slug}"
         new_db = f"{base_db[:max(1, 63 - len(suffix))]}{suffix}"
-        admin_source = settings.systems_admin_database_url or settings.database_url
+        admin_source = normalize_database_url(settings.systems_admin_database_url or settings.database_url)
         admin_url = make_url(admin_source)
         if (admin_url.host, admin_url.port or 5432) != (base.host, base.port or 5432):
             raise HTTPException(500, "نشانی SYSTEMS_ADMIN_DATABASE_URL باید همان سرور PostgreSQL دیتابیس اصلی باشد")
-        admin_engine = create_engine(admin_source, isolation_level="AUTOCOMMIT", pool_pre_ping=True)
+        admin_engine = create_engine(admin_url, isolation_level="AUTOCOMMIT", pool_pre_ping=True)
         try:
             with admin_engine.connect() as connection:
                 exists = connection.execute(text("SELECT 1 FROM pg_database WHERE datname = :name"),
@@ -490,30 +576,40 @@ def upgrade_tenant_databases() -> None:
 
 
 def initialize_tenant_database(url: str, admin: dict) -> None:
-    """Create every table in a fresh system database and add its first ADMIN account."""
+    """Create every table in a fresh system database and add its first ADMIN account.
+
+    PostgreSQL databases run the same Alembic migrations as the main database so their schema,
+    indexes and audit triggers come from the production migration path. Local SQLite systems keep
+    the faster create_all + schema guards path and are stamped at head.
+    """
     from app.db.schema_guards import apply_development_guards
+    backend = make_url(normalize_database_url(url)).get_backend_name()
     tenant_engine = make_engine(url)
     try:
-        Base.metadata.create_all(bind=tenant_engine)
-        apply_development_guards(tenant_engine)
+        if backend == "postgresql":
+            from alembic import command
+            command.upgrade(_alembic_config(url), "head")
+        else:
+            Base.metadata.create_all(bind=tenant_engine)
+            apply_development_guards(tenant_engine)
         factory = make_session_factory(tenant_engine)
         with factory() as db:
             user = User(id=admin["id"], username=admin["username"], password_hash=admin["password_hash"],
                         full_name=admin["full_name"], mobile=admin.get("mobile"), role="ADMIN", is_active=True,
                         user_code="U-0001", allowed_modules=admin.get("allowed_modules"))
             db.add(user)
-            from app.services.labels import ensure_system_labels
             ensure_system_labels(db)
             db.commit()
     finally:
         tenant_engine.dispose()
-    _stamp_head(url)
+    if backend != "postgresql":
+        _stamp_head(url)
 
 
 def cleanup_new_database(url: str) -> None:
     """Best-effort cleanup when provisioning a system fails before it is registered."""
     try:
-        parsed = make_url(url)
+        parsed = make_url(normalize_database_url(url))
         backend = parsed.get_backend_name()
         if backend == "sqlite" and parsed.database:
             Path(parsed.database).unlink(missing_ok=True)
@@ -521,13 +617,13 @@ def cleanup_new_database(url: str) -> None:
         if backend != "postgresql" or not parsed.database:
             return
         target_db = parsed.database
-        base = make_url(settings.database_url)
+        base = make_url(normalize_database_url(settings.database_url))
         if target_db == (base.database or ""):
             log.warning("refusing to drop the main database %s", target_db)
             return
         candidates = []
         if settings.systems_admin_database_url:
-            candidates.append(make_url(settings.systems_admin_database_url))
+            candidates.append(make_url(normalize_database_url(settings.systems_admin_database_url)))
         candidates.append(base)
         candidates.append(parsed.set(database="postgres"))
         for candidate in candidates:

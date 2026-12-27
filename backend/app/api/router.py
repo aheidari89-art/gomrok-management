@@ -7,6 +7,7 @@ import logging
 import os
 import re
 import secrets
+import tempfile
 from collections import Counter
 from app.services.jalali import app_tz
 import zipfile
@@ -18,15 +19,17 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, Request, Header
 from pydantic import ValidationError
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import StreamingResponse, FileResponse, JSONResponse
+from fastapi.responses import StreamingResponse, FileResponse, JSONResponse, Response
 from openpyxl import Workbook
+from openpyxl.cell import WriteOnlyCell
+from openpyxl.utils import get_column_letter
 from openpyxl.chart import BarChart, Reference
 from openpyxl.chart.data_source import AxDataSource, StrRef
 from openpyxl.chart.series import SeriesLabel
 from openpyxl.chart.shapes import GraphicalProperties
 from openpyxl.drawing.line import LineProperties
 from openpyxl.styles import Font, PatternFill, Alignment
-from sqlalchemy import select, or_, func, delete
+from sqlalchemy import select, or_, and_, func, delete, case as sql_case, literal
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
@@ -36,7 +39,7 @@ from app.core.security import (get_current_user, require_roles, hash_password, v
                                create_access_token, require_case_access, new_refresh_token, refresh_token_hash)
 from app.db.session import get_db
 from app.models import (User, UserSession, Driver, CargoOwner, TruckCase, ExpenseCategory, Expense, Receipt,
-                        BankAccount, BankLine, BankReconciliation, Attachment, ExportBatch, ExportBatchItem, CaseDeletionRequest, AuditLog,
+                        BankAccount, BankLine, BankReconciliation, Attachment, ExportBatch, ExportBatchItem, ExportJob, CaseDeletionRequest, AuditLog,
                         ReceivableFollowUp, LoginThrottle, AppSetting, SavedSearchFilter, utcnow)
 from app.schemas import (ExportIn, DeletionRequestIn, DeletionDecisionIn, BackupSettingsIn, AuditRetentionIn, ClientErrorIn, ErrorResolveIn, LoginIn, UserCreate, UserUpdate, DriverIn, OwnerIn, CaseIn, CaseUpdate,
                          CategoryIn, ExpenseIn, ExpenseUpdate, ReceiptIn, ReceiptUpdate, BankIn, BankUpdate, BankLineIn, BankLineUpdate,
@@ -47,9 +50,10 @@ from app.services.jalali import (jalali_date, local_time, file_stamp, sql_bound,
                                   stored_local_time)
 from app.services.audit import current_device_id, log_action
 from app.services.backup import (build_backup, get_backup_settings, save_backup_settings, list_backups,
-                                 backup_folder, mirror_folder, save_backup_to_folder, last_auto_mirror_saved)
+                                 backup_folder, backup_scope, mirror_folder, save_backup_to_folder, last_auto_mirror_saved,
+                                 read_backup_from_folder, restore_backup, BackupRestoreError)
 from app.services.errors import (error_group_dict, get_error_group, list_error_groups, record_error,
-                                 resolve_error_group)
+                                 resolve_error_group, slowest_requests)
 from app.services.audit_retention import get_retention, retention_status, save_retention
 from app.services.serials import next_case_number
 from app.services.reports_pdf import (build_bank_reconciliation_pdf, build_bank_report_pdf, build_case_breakdown_pdf,
@@ -62,8 +66,9 @@ from app.services.receivables_aging import BUCKET_COLUMNS, DUE_DAYS, build_recei
 from app.services.receivables_followup import (FOLLOWUP_STATUS_PATTERN, TARGET_CASE, TARGET_OWNER,
                                                followup_fields)
 from app.services.case_profit import build_case_profit
-from app.services.case_breakdown import BREAKDOWN_DIMENSION_PATTERN, BREAKDOWN_DIMENSIONS, build_case_breakdown
-from app.services.dashboard import CARD_SPECS, build_dashboard, dashboard_window
+from app.services.case_breakdown import (BREAKDOWN_DIMENSION_PATTERN, BREAKDOWN_DIMENSIONS, build_case_breakdown,
+                                          build_case_breakdown_from_groups)
+from app.services.dashboard import (CARD_SPECS, build_dashboard, build_dashboard_from_aggregates, dashboard_periods)
 from app.services.bank_import import (SUPPORTED_BANK_IMPORT_FORMATS, BankImportError, parse_statement,
                                      row_fingerprint)
 from app.services.bank_reconcile import (auto_match_reconciliations, build_reconciliation_report,
@@ -72,9 +77,12 @@ from app.services.bank_reconcile import (auto_match_reconciliations, build_recon
 from app.services.health import check_data_health, fix_simple_health_issues
 from app.services.global_search import (SearchValidationError, delete_saved_filter, run_global_search,
                                         save_saved_filter, saved_filter_dict)
-from app.services.cache import report_cache
+from app.services.report_limits import enforce_report_limit, report_max_rows, validate_report_range
+from app.services.summaries import cached_summary
 from app.services.labels import (ensure_system_labels, labels_payload, load_labels, localize_text,
                                  save_system_labels, use_labels)
+from app.services.jobs import enqueue_job, job_dict
+from app.api.pagination import page_result, page_window
 
 router = APIRouter()
 log = logging.getLogger("gomrok")
@@ -86,6 +94,22 @@ BANK_ROLES = (*MANAGER_ROLES, "ACCOUNTING")
 ENTRY_ROLES = (*BANK_ROLES, "RECORDER")
 FOLLOWUP_ROLES = (*MANAGER_ROLES, "ACCOUNTING")
 CASE_READ_ROLES = ("ADMIN", "OPERATIONS_MANAGER", "ACCOUNTING", "RECORDER")
+CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def safe_csv_cell(value):
+    """Neutralize spreadsheet formulas in CSV exports (Excel opens these files)."""
+    if value is None:
+        return ""
+    text = str(value).replace("\x00", "")
+    return "'" + text if text[:1] in CSV_FORMULA_PREFIXES else text
+
+
+def _backup_password(query_password: str | None, header_password: str | None) -> str | None:
+    value = header_password if header_password is not None else query_password
+    if value is not None and len(value) > 200:
+        raise HTTPException(422, "رمز عبور فایل پشتیبان طولانی است")
+    return value or None
 
 
 def as_float(value):
@@ -557,9 +581,11 @@ def put_system_labels(data: SystemLabelsIn, db: Session = Depends(get_db),
 
 @router.get("/admin/backup")
 def admin_backup(password: str | None = Query(default=None, max_length=200),
+                header_password: str | None = Header(default=None, alias="X-Backup-Password"),
                 db: Session = Depends(get_db), user: User = Depends(require_roles(*ADMIN_ROLES))):
     """Full backup ZIP: every table as JSON plus the stored documents, named with a Jalali date-time.
-    When 'password' is given the ZIP is encrypted with AES-256 (WinZip-compatible)."""
+    When a password is given (X-Backup-Password header or legacy query) the ZIP uses AES-256."""
+    password = _backup_password(password, header_password)
     name, data = build_backup(db, password=password)
     log_action(db, user.id, "BACKUP", "System", "backup", new_value={"file": name, "encrypted": bool(password)})
     db.commit()
@@ -570,17 +596,20 @@ def admin_backup(password: str | None = Query(default=None, max_length=200),
 @router.get("/settings/backup")
 def read_backup_settings(db: Session = Depends(get_db), user: User = Depends(require_roles(*ADMIN_ROLES))):
     cfg = get_backup_settings(db)
-    return {"settings": {**cfg, "last_auto_mirror_saved": last_auto_mirror_saved(cfg)}, "backups": list_backups(cfg)}
+    scope = backup_scope(db)
+    return {"settings": {**cfg, "last_auto_mirror_saved": last_auto_mirror_saved(cfg, scope)},
+            "backups": list_backups(cfg, scope)}
 
 
 @router.put("/settings/backup")
 def update_backup_settings(data: BackupSettingsIn, db: Session = Depends(get_db), user: User = Depends(require_roles(*ADMIN_ROLES))):
     old = get_backup_settings(db)
+    scope = backup_scope(db)
     values = data.model_dump()
     values["mirror_folder"] = values["mirror_folder"].strip()
     try:
-        primary = backup_folder(values)
-        mirror = mirror_folder(values)
+        primary = backup_folder(values, scope)
+        mirror = mirror_folder(values, scope)
     except OSError:
         raise HTTPException(422, "پوشه پشتیبان قابل ساخت یا نوشتن نیست؛ مسیر دیگری انتخاب کنید")
     if mirror and mirror.resolve() == primary.resolve():
@@ -588,19 +617,69 @@ def update_backup_settings(data: BackupSettingsIn, db: Session = Depends(get_db)
     cfg = save_backup_settings(db, values)
     log_action(db, user.id, "UPDATE_BACKUP_SETTINGS", "AppSetting", "backup", old, cfg)
     db.commit()
-    return {"settings": {**cfg, "last_auto_mirror_saved": last_auto_mirror_saved(cfg)}, "backups": list_backups(cfg)}
+    return {"settings": {**cfg, "last_auto_mirror_saved": last_auto_mirror_saved(cfg, scope)},
+            "backups": list_backups(cfg, scope)}
 
 
 @router.post("/admin/backups/run")
 def run_backup_to_folder(password: str | None = Query(default=None, max_length=200),
+                        header_password: str | None = Header(default=None, alias="X-Backup-Password"),
                         db: Session = Depends(get_db), user: User = Depends(require_roles(*ADMIN_ROLES))):
+    password = _backup_password(password, header_password)
     try:
         result = save_backup_to_folder(db, password=password)
     except OSError:
         raise HTTPException(500, "ذخیره نسخه پشتیبان در پوشه انجام نشد؛ مسیر پوشه را در تنظیمات بررسی کنید")
     log_action(db, user.id, "BACKUP", "System", "backup", new_value={"file": result["name"], "folder": result["folder"], "encrypted": bool(password)})
     db.commit()
-    return {**result, "backups": list_backups(get_backup_settings(db))}
+    return {**result, "backups": list_backups(get_backup_settings(db), backup_scope(db))}
+
+
+def _run_restore(db: Session, user: User, data: bytes, password: str | None) -> dict:
+    try:
+        return restore_backup(db, data, password=password, actor=user)
+    except BackupRestoreError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        log.exception("restoring backup failed")
+        raise HTTPException(500, "بازیابی نسخه پشتیبان انجام نشد") from exc
+
+
+@router.post("/admin/backup/restore")
+async def restore_uploaded_backup(file: UploadFile = File(...),
+                                  password: str | None = Query(default=None, max_length=200),
+                                  form_password: str | None = Form(default=None, max_length=200),
+                                  header_password: str | None = Header(default=None, alias="X-Backup-Password"),
+                                  db: Session = Depends(get_db), user: User = Depends(require_roles(*ADMIN_ROLES))):
+    """Restore the database(s), documents and exports of all systems in an uploaded backup ZIP."""
+    data = await file.read(settings.max_upload_bytes + 1)
+    if len(data) > settings.max_upload_bytes:
+        raise HTTPException(413, "حجم فایل پشتیبان بیش از حد مجاز است")
+    effective = _backup_password(password or form_password, header_password)
+    return _run_restore(db, user, data, effective)
+
+
+def _restore_stored_backup(db: Session, user: User, filename: str, password: str | None) -> dict:
+    _, data = read_backup_from_folder(db, filename or "")
+    return _run_restore(db, user, data, password)
+
+
+@router.post("/admin/backups/restore")
+def restore_stored_backup(filename: str = Query(..., min_length=1, max_length=300),
+                          password: str | None = Query(default=None, max_length=200),
+                          header_password: str | None = Header(default=None, alias="X-Backup-Password"),
+                          db: Session = Depends(get_db), user: User = Depends(require_roles(*ADMIN_ROLES))):
+    """Restore one backup file already saved in this system's backup folder."""
+    return _restore_stored_backup(db, user, filename, _backup_password(password, header_password))
+
+
+@router.post("/admin/backups/{filename}/restore")
+def restore_stored_backup_by_path(filename: str, password: str | None = Query(default=None, max_length=200),
+                                  header_password: str | None = Header(default=None, alias="X-Backup-Password"),
+                                  db: Session = Depends(get_db), user: User = Depends(require_roles(*ADMIN_ROLES))):
+    return _restore_stored_backup(db, user, filename, _backup_password(password, header_password))
 
 
 def _error_monitor_query(
@@ -639,16 +718,24 @@ def export_admin_errors(export_format: str = Query(default="csv", alias="format"
         writer.writerow(["اولین مشاهده", "آخرین مشاهده", "منبع", "کد پیگیری", "تعداد تکرار", "وضعیت",
                          "آخرین کاربر", "دستگاه", "نسخه برنامه", "سیستم", "مسیر", "پیام", "یادداشت رفع"])
         for item in records:
-            writer.writerow([item["first_seen_at"] or "", item["last_seen_at"] or "", item["source"],
-                             item["last_ref"] or "", item["occurrence_count"],
-                             "رفع شد" if item["resolved"] else "باز", item["last_user"] or "",
-                             item["last_device_id"] or "", item["last_app_version"] or "",
-                             item["last_system_info"] or "", item["path"] or "", item["message"],
-                             item["resolution_note"] or ""])
+            writer.writerow([safe_csv_cell(item["first_seen_at"] or ""), safe_csv_cell(item["last_seen_at"] or ""),
+                             safe_csv_cell(item["source"]), safe_csv_cell(item["last_ref"] or ""), item["occurrence_count"],
+                             "رفع شد" if item["resolved"] else "باز", safe_csv_cell(item["last_user"] or ""),
+                             safe_csv_cell(item["last_device_id"] or ""), safe_csv_cell(item["last_app_version"] or ""),
+                             safe_csv_cell(item["last_system_info"] or ""), safe_csv_cell(item["path"] or ""),
+                             safe_csv_cell(item["message"]), safe_csv_cell(item["resolution_note"] or "")])
         data = ("﻿" + buffer.getvalue()).encode("utf-8")
         name, media = f"Gomrok-Errors-{stamp}.csv", "text/csv; charset=utf-8"
-    return StreamingResponse(io.BytesIO(data), media_type=media,
-                             headers={"Content-Disposition": f'attachment; filename="{name}"'})
+    return _bytes_file_response(data, media, name, ".json" if export_format == "json" else ".csv")
+
+
+@router.get("/admin/errors/slowest")
+def admin_slowest_requests(limit: int = Query(20, ge=1, le=100),
+                           hours: int | None = Query(default=24, ge=1, le=720),
+                           min_duration_ms: int | None = Query(default=None, ge=0),
+                           db: Session = Depends(get_db), user: User = Depends(require_roles(*ADMIN_ROLES))):
+    """Ranked slowest API requests recorded by the slow-request monitor."""
+    return slowest_requests(db, limit=limit, hours=hours, min_duration_ms=min_duration_ms)
 
 
 @router.get("/admin/errors/{group_id}")
@@ -676,7 +763,8 @@ def resolve_admin_error(group_id: str, data: ErrorResolveIn | None = None, db: S
 
 
 @router.post("/errors/client")
-def report_client_error(data: ClientErrorIn, request: Request, user: User = Depends(get_current_user)):
+def report_client_error(data: ClientErrorIn, request: Request, db: Session = Depends(get_db),
+                        user: User = Depends(get_current_user)):
     ref = record_error(
         data.source, data.message, data.detail, data.path, user.username,
         user_id=user.id,
@@ -686,6 +774,7 @@ def report_client_error(data: ClientErrorIn, request: Request, user: User = Depe
         user_agent=data.user_agent or request.headers.get("user-agent"),
         sync_info=data.sync_info, context=data.context,
         system_id=getattr(request.state, "system_id", DEFAULT_SYSTEM_ID),
+        db=db,
     )
     return {"ref": ref}
 
@@ -699,19 +788,53 @@ def list_users(db: Session = Depends(get_db), user: User = Depends(require_roles
 @router.post("/users", status_code=201)
 def create_user(data: UserCreate, request: Request, db: Session = Depends(get_db), user: User = Depends(require_roles(*ADMIN_ROLES))):
     single_user.forbid_in_single_user()
-    if data.role not in {"ADMIN", "OPERATIONS_MANAGER", "RECORDER", "ACCOUNTING"}:
+    if data.role not in tenancy.SYSTEM_ROLES:
         raise HTTPException(422, "نقش کاربر نامعتبر است")
-    if db.scalar(select(User).where(User.username == data.username)):
+    system_id = getattr(request.state, "system_id", DEFAULT_SYSTEM_ID)
+    if db.scalar(select(User).where(func.lower(User.username) == data.username)):
         raise HTTPException(409, "این نام کاربری قبلاً ثبت شده است")
-    if tenancy.username_used_by_other_system(data.username, getattr(request.state, "system_id", DEFAULT_SYSTEM_ID)):
+    if tenancy.username_used_by_other_system(data.username, system_id):
         raise HTTPException(409, "این نام کاربری در سیستم دیگری ثبت شده است؛ هر کاربر فقط به یک سیستم تعلق دارد")
-    obj = User(id=str(uuid4()), username=data.username, password_hash=hash_password(data.password),
+    password_hash = hash_password(data.password)
+    obj = User(id=str(uuid4()), username=data.username, password_hash=password_hash,
                full_name=data.full_name, mobile=data.mobile, role=data.role, is_active=True,
                user_code=next_user_code(db), allowed_modules=encode_modules(data.allowed_modules))
-    db.add(obj); db.flush()
-    log_action(db, user.id, "CREATE", "User", obj.id, new_value=user_dict(obj))
-    db.commit(); db.refresh(obj)
-    tenancy.sync_membership(getattr(request.state, "system_id", DEFAULT_SYSTEM_ID), obj, active=obj.is_active)
+    if system_id == DEFAULT_SYSTEM_ID:
+        # The main database holds both users and memberships, so one transaction is atomic.
+        try:
+            db.add(obj)
+            tenancy.upsert_membership(db, system_id, obj, active=obj.is_active)
+            log_action(db, user.id, "CREATE", "User", obj.id, new_value=user_dict(obj))
+            db.commit()
+        except HTTPException:
+            db.rollback()
+            raise
+        except IntegrityError as exc:
+            db.rollback()
+            raise HTTPException(409, "این نام کاربری قبلاً ثبت شده است") from exc
+        except Exception:
+            db.rollback()
+            raise
+        db.refresh(obj)
+        return user_dict(obj)
+    # Tenant databases are separate from the control database. Reserve the username in the
+    # control database first; the database unique index picks the winner in a race.
+    try:
+        with tenancy.claimed_membership(system_id, obj):
+            db.add(obj)
+            db.flush()
+            log_action(db, user.id, "CREATE", "User", obj.id, new_value=user_dict(obj))
+            db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(409, "این نام کاربری قبلاً ثبت شده است") from exc
+    except Exception:
+        db.rollback()
+        raise
+    db.refresh(obj)
     return user_dict(obj)
 
 
@@ -723,10 +846,13 @@ def update_user(user_id: str, data: UserUpdate, request: Request, db: Session = 
     old = user_dict(obj)
     values = data.model_dump(exclude_unset=True)
     password = values.pop("password", None)
+    system_id = getattr(request.state, "system_id", DEFAULT_SYSTEM_ID)
     if "allowed_modules" in values:
         values["allowed_modules"] = encode_modules(values["allowed_modules"])
-    if "role" in values and values["role"] not in {"ADMIN", "OPERATIONS_MANAGER", "RECORDER", "ACCOUNTING"}:
+    if "role" in values and values["role"] not in tenancy.SYSTEM_ROLES:
         raise HTTPException(422, "نقش نامعتبر است")
+    if values.get("is_active") is True and not obj.is_active and tenancy.username_used_by_other_system(obj.username, system_id):
+        raise HTTPException(409, "این نام کاربری در سیستم دیگری ثبت شده است؛ هر کاربر فقط به یک سیستم تعلق دارد")
     if obj.id == user.id and (values.get("is_active") is False or values.get("role", obj.role) != "ADMIN"):
         raise HTTPException(409, "مدیر واردشده نمی‌تواند حساب یا نقش خودش را غیرفعال/تنزل دهد")
     would_remove_admin = obj.role == "ADMIN" and obj.is_active and (values.get("is_active") is False or values.get("role", obj.role) != "ADMIN")
@@ -741,7 +867,7 @@ def update_user(user_id: str, data: UserUpdate, request: Request, db: Session = 
             session.revoked_at = utcnow()
     log_action(db, user.id, "UPDATE", "User", obj.id, old, {**values, "password_changed": bool(password)})
     db.commit(); db.refresh(obj)
-    tenancy.sync_membership(getattr(request.state, "system_id", DEFAULT_SYSTEM_ID), obj, active=obj.is_active)
+    tenancy.sync_membership(system_id, obj, active=obj.is_active)
     return user_dict(obj)
 
 
@@ -894,20 +1020,32 @@ def create_case(data: CaseIn, db: Session = Depends(get_db), user: User = Depend
 @router.get("/cases")
 def list_cases(q: str = Query(default="", max_length=100), status_filter: str | None = None, from_date: datetime | None = None,
                to_date: datetime | None = None, limit: int = Query(default=100, ge=1, le=500), offset: int = Query(default=0, ge=0),
+               page: int | None = Query(default=None, ge=1), page_size: int | None = Query(default=None, ge=1, le=200),
                db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    paged, resolved_page, resolved_size, resolved_offset = page_window(page, page_size, limit, offset)
     stmt = select(TruckCase).options(joinedload(TruckCase.driver), joinedload(TruckCase.cargo_owner),
                                      joinedload(TruckCase.expenses), joinedload(TruckCase.attachments))
-    if user.role == "RECORDER": stmt = stmt.where(TruckCase.created_by == user.id)
-    if user.role == "ACCOUNTING": stmt = stmt.where(or_(TruckCase.status.in_(["READY_FOR_ACCOUNTING", "EXPORTED", "CLOSED"]), TruckCase.created_by == user.id))
+    filters = []
+    if user.role == "RECORDER": filters.append(TruckCase.created_by == user.id)
+    if user.role == "ACCOUNTING": filters.append(or_(TruckCase.status.in_(["READY_FOR_ACCOUNTING", "EXPORTED", "CLOSED"]), TruckCase.created_by == user.id))
     if q:
-        stmt = stmt.outerjoin(Driver, TruckCase.driver_id == Driver.id).outerjoin(CargoOwner, TruckCase.cargo_owner_id == CargoOwner.id).where(
-            or_(TruckCase.case_number.ilike(f"%{q}%"), TruckCase.tractor_plate.ilike(f"%{q}%"),
-                TruckCase.declaration_number.ilike(f"%{q}%"), Driver.full_name.ilike(f"%{q}%"), CargoOwner.name.ilike(f"%{q}%")))
-    if status_filter: stmt = stmt.where(TruckCase.status == status_filter)
-    if from_date: stmt = stmt.where(TruckCase.entry_at >= sql_bound(db, from_date))
-    if to_date: stmt = stmt.where(TruckCase.entry_at <= sql_bound(db, to_date))
-    stmt = stmt.order_by(TruckCase.entry_at.desc()).offset(offset).limit(limit)
-    return [case_dict(c) for c in db.scalars(stmt).unique().all()]
+        stmt = stmt.outerjoin(Driver, TruckCase.driver_id == Driver.id).outerjoin(CargoOwner, TruckCase.cargo_owner_id == CargoOwner.id)
+        filters.append(or_(TruckCase.case_number.ilike(f"%{q}%"), TruckCase.tractor_plate.ilike(f"%{q}%"),
+                           TruckCase.declaration_number.ilike(f"%{q}%"), Driver.full_name.ilike(f"%{q}%"), CargoOwner.name.ilike(f"%{q}%")))
+    if status_filter: filters.append(TruckCase.status == status_filter)
+    if from_date: filters.append(TruckCase.entry_at >= sql_bound(db, from_date))
+    if to_date: filters.append(TruckCase.entry_at <= sql_bound(db, to_date))
+    if filters: stmt = stmt.where(*filters)
+    stmt = stmt.order_by(TruckCase.entry_at.desc()).offset(resolved_offset).limit(resolved_size)
+    items = [case_dict(c) for c in db.scalars(stmt).unique().all()]
+    if not paged:
+        return items
+    count_stmt = select(func.count(TruckCase.id)).select_from(TruckCase)
+    if q:
+        count_stmt = count_stmt.outerjoin(Driver, TruckCase.driver_id == Driver.id).outerjoin(CargoOwner, TruckCase.cargo_owner_id == CargoOwner.id)
+    if filters: count_stmt = count_stmt.where(*filters)
+    total = db.scalar(count_stmt) or 0
+    return page_result(items, total, resolved_page, resolved_size)
 
 
 @router.get("/cases/{case_id}")
@@ -1148,11 +1286,19 @@ def update_bank(bank_id: str, data: BankUpdate, db: Session = Depends(get_db), u
 
 @router.get("/bank-lines")
 def list_bank_lines(bank_account: str | None = None, limit: int = Query(default=1000, ge=1, le=5000),
+                    page: int | None = Query(default=None, ge=1), page_size: int | None = Query(default=None, ge=1, le=200),
                     db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    stmt = select(BankLine).where(BankLine.is_deleted.is_(False))
+    paged, resolved_page, resolved_size, resolved_offset = page_window(page, page_size, limit, 0)
+    filters = [BankLine.is_deleted.is_(False)]
     if bank_account:
-        stmt = stmt.where(BankLine.bank_account == bank_account)
-    return [bank_line_dict(x) for x in db.scalars(stmt.order_by(BankLine.occurred_at.desc()).limit(limit)).all()]
+        filters.append(BankLine.bank_account == bank_account)
+    stmt = (select(BankLine).where(*filters).order_by(BankLine.occurred_at.desc())
+            .offset(resolved_offset).limit(resolved_size))
+    items = [bank_line_dict(x) for x in db.scalars(stmt).all()]
+    if not paged:
+        return items
+    total = db.scalar(select(func.count(BankLine.id)).select_from(BankLine).where(*filters)) or 0
+    return page_result(items, total, resolved_page, resolved_size)
 
 
 @router.post("/bank-lines", status_code=201)
@@ -1366,57 +1512,110 @@ def _sync_utc_bound(db: Session, since: datetime) -> datetime:
     return since if since.tzinfo is not None else since.replace(tzinfo=timezone.utc)
 
 
+def _etag_matches(if_none_match: str | None, etag: str) -> bool:
+    """Weak comparison for If-None-Match (HTTP allows weak tags for GET revalidation)."""
+    if not if_none_match:
+        return False
+
+    def normalize(value: str) -> str:
+        value = value.strip()
+        return value[2:].strip() if value.startswith("W/") else value
+
+    target = normalize(etag)
+    return any(candidate.strip() == "*" or normalize(candidate) == target
+               for candidate in if_none_match.split(","))
+
+
 @router.get("/sync/bootstrap")
-def sync_bootstrap(since: datetime | None = Query(default=None), db: Session = Depends(get_db),
-                   user: User = Depends(get_current_user)):
+def sync_bootstrap(request: Request, since: datetime | None = Query(default=None),
+                   db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """Initial or incremental sync payload with gzip, ETag/304 and deletion tombstones.
+
+    Devices first call without ``since``, store ``server_time`` as the cursor, then call
+    ``?since=<cursor>`` to receive only rows changed after that cursor. Approved case
+    deletions and soft-deleted expenses/receipts/categories are listed by id so local
+    caches can remove them. A weak ETag over the payload (without the moving server_time)
+    lets unchanged requests return 304 Not Modified.
+    """
     now = utcnow()
     bound = _sync_utc_bound(db, since) if since is not None else None
     case_stmt = select(TruckCase).options(joinedload(TruckCase.driver), joinedload(TruckCase.cargo_owner),
                                           joinedload(TruckCase.expenses), joinedload(TruckCase.attachments))
-    if user.role == "RECORDER": case_stmt = case_stmt.where(TruckCase.created_by == user.id)
+    if user.role == "RECORDER":
+        case_stmt = case_stmt.where(TruckCase.created_by == user.id)
     if user.role == "ACCOUNTING":
         # An accountant only receives the trailers that were sent to their own inbox.
         mine = select(ExportBatchItem.truck_case_id).join(ExportBatch, ExportBatch.id == ExportBatchItem.export_batch_id).where(ExportBatch.recipient_id == user.id)
         case_stmt = case_stmt.where(TruckCase.id.in_(mine))
     deleted_expense_ids: list[str] = []
+    deleted_receipt_ids: list[str] = []
+    deleted_category_ids: list[str] = []
     if bound is not None:
-        # Incremental sync: rows whose business data changed after the device cursor.
+        # Incremental sync: only rows whose business data changed at or after the cursor.
         changed_ids: set[str] = set(db.scalars(select(TruckCase.id).where(TruckCase.updated_at >= bound)).all())
         changed_ids.update(db.scalars(select(Expense.truck_case_id).where(Expense.updated_at >= bound)).all())
         changed_ids.update(db.scalars(select(Receipt.truck_case_id).where(Receipt.updated_at >= bound)).all())
         changed_ids.update(db.scalars(select(Attachment.truck_case_id).where(Attachment.uploaded_at >= bound)).all())
+        # A new or decided deletion request changes the case's deletion_pending flag.
+        changed_ids.update(db.scalars(select(CaseDeletionRequest.truck_case_id).where(or_(
+            CaseDeletionRequest.created_at >= bound, CaseDeletionRequest.decided_at >= bound))).all())
         deleted_expense_ids = list(db.scalars(select(Expense.id).where(Expense.is_deleted.is_(True),
-                                                                    Expense.updated_at >= bound)).all())
-        case_rows = (db.scalars(case_stmt.where(TruckCase.id.in_(changed_ids)).order_by(TruckCase.entry_at.desc()))
-                     .unique().all() if changed_ids else [])
-        driver_rows = db.scalars(select(Driver).where(Driver.updated_at >= bound).order_by(Driver.full_name)).all()
-        owner_rows = db.scalars(select(CargoOwner).where(CargoOwner.updated_at >= bound).order_by(CargoOwner.name)).all()
+                                                                    Expense.updated_at >= bound)
+                                               .order_by(Expense.id)).all())
+        deleted_receipt_ids = list(db.scalars(select(Receipt.id).where(Receipt.is_deleted.is_(True),
+                                                                      Receipt.updated_at >= bound)
+                                               .order_by(Receipt.id)).all())
+        deleted_category_ids = list(db.scalars(select(ExpenseCategory.id).where(ExpenseCategory.is_active.is_(False),
+                                                                              ExpenseCategory.updated_at >= bound)
+                                                 .order_by(ExpenseCategory.id)).all())
+        case_rows = (db.scalars(case_stmt.where(TruckCase.id.in_(changed_ids))
+                                .order_by(TruckCase.entry_at.desc(), TruckCase.id.desc())).unique().all()
+                     if changed_ids else [])
+        driver_rows = db.scalars(select(Driver).where(Driver.updated_at >= bound)
+                                 .order_by(Driver.full_name, Driver.id)).all()
+        owner_rows = db.scalars(select(CargoOwner).where(CargoOwner.updated_at >= bound)
+                                .order_by(CargoOwner.name, CargoOwner.id)).all()
         category_rows = db.scalars(select(ExpenseCategory).where(ExpenseCategory.is_active.is_(True),
                                                                 ExpenseCategory.updated_at >= bound)
-                                   .order_by(ExpenseCategory.sort_order)).all()
+                                   .order_by(ExpenseCategory.sort_order, ExpenseCategory.id)).all()
     else:
         if settings.single_user_mode:
             # One database, one user, no device copy to keep in step: every unfinished trailer is always listed
             # and the most recent finished ones fill the rest, instead of cutting the whole list at 500.
             open_rows = db.scalars(case_stmt.where(TruckCase.status.in_(single_user.UNFINISHED_STATUSES))
-                                   .order_by(TruckCase.entry_at.desc())).unique().all()
+                                   .order_by(TruckCase.entry_at.desc(), TruckCase.id.desc())).unique().all()
             done_rows = db.scalars(case_stmt.where(TruckCase.status.notin_(single_user.UNFINISHED_STATUSES))
-                                   .order_by(TruckCase.entry_at.desc()).limit(single_user.FINISHED_CASES_IN_LIST)).unique().all()
-            case_rows = sorted([*open_rows, *done_rows], key=lambda c: c.entry_at, reverse=True)
+                                   .order_by(TruckCase.entry_at.desc(), TruckCase.id.desc())
+                                   .limit(single_user.FINISHED_CASES_IN_LIST)).unique().all()
+            case_rows = sorted([*open_rows, *done_rows], key=lambda c: (c.entry_at, c.id), reverse=True)
         else:
-            case_rows = db.scalars(case_stmt.order_by(TruckCase.entry_at.desc()).limit(500)).unique().all()
-        driver_rows = db.scalars(select(Driver).order_by(Driver.full_name)).all()
-        owner_rows = db.scalars(select(CargoOwner).order_by(CargoOwner.name)).all()
+            case_rows = db.scalars(case_stmt.order_by(TruckCase.entry_at.desc(), TruckCase.id.desc())
+                                   .limit(500)).unique().all()
+        driver_rows = db.scalars(select(Driver).order_by(Driver.full_name, Driver.id)).all()
+        owner_rows = db.scalars(select(CargoOwner).order_by(CargoOwner.name, CargoOwner.id)).all()
         category_rows = db.scalars(select(ExpenseCategory).where(ExpenseCategory.is_active.is_(True))
-                                   .order_by(ExpenseCategory.sort_order)).all()
+                                   .order_by(ExpenseCategory.sort_order, ExpenseCategory.id)).all()
     case_ids = [c.id for c in case_rows]
-    active_expenses = db.scalars(select(Expense).where(Expense.truck_case_id.in_(case_ids), Expense.is_deleted.is_(False))).all() if case_ids else []
-    receipt_totals = dict(db.execute(select(Receipt.truck_case_id, func.sum(Receipt.amount_rial))
-                                     .where(Receipt.truck_case_id.in_(case_ids), Receipt.is_deleted.is_(False))
-                                     .group_by(Receipt.truck_case_id)).all()) if case_ids else {}
-    attachment_rows = db.scalars(select(Attachment).where(Attachment.truck_case_id.in_(case_ids))).all() if case_ids else []
-    pending_delete_ids = set(db.scalars(select(CaseDeletionRequest.truck_case_id)
-                                        .where(CaseDeletionRequest.status == "PENDING")).all()) if case_ids else set()
+    if case_ids:
+        expense_stmt = select(Expense).where(Expense.truck_case_id.in_(case_ids), Expense.is_deleted.is_(False))
+        attachment_stmt = select(Attachment).where(Attachment.truck_case_id.in_(case_ids))
+        if bound is not None:
+            # Unchanged expenses/documents stay on the device; send only the changed rows.
+            expense_stmt = expense_stmt.where(Expense.updated_at >= bound)
+            attachment_stmt = attachment_stmt.where(Attachment.uploaded_at >= bound)
+        active_expenses = db.scalars(expense_stmt.order_by(Expense.occurred_at, Expense.id)).all()
+        receipt_totals = dict(db.execute(select(Receipt.truck_case_id, func.sum(Receipt.amount_rial))
+                                         .where(Receipt.truck_case_id.in_(case_ids), Receipt.is_deleted.is_(False))
+                                         .group_by(Receipt.truck_case_id)).all())
+        attachment_rows = db.scalars(attachment_stmt.order_by(Attachment.uploaded_at, Attachment.id)).all()
+        pending_delete_ids = set(db.scalars(select(CaseDeletionRequest.truck_case_id)
+                                            .where(CaseDeletionRequest.status == "PENDING",
+                                                   CaseDeletionRequest.truck_case_id.in_(case_ids))).all())
+    else:
+        active_expenses = []
+        receipt_totals = {}
+        attachment_rows = []
+        pending_delete_ids = set()
     case_items = []
     for c in case_rows:
         item = case_dict(c)
@@ -1426,11 +1625,21 @@ def sync_bootstrap(since: datetime | None = Query(default=None), db: Session = D
         item["sent_to_pc"] = bool(c.sent_to_pc)
         item["deletion_pending"] = c.id in pending_delete_ids
         case_items.append(item)
-    return {
+    deleted_cases_stmt = select(CaseDeletionRequest.truck_case_id).where(
+        CaseDeletionRequest.status == "APPROVED")
+    if bound is not None:
+        deleted_cases_stmt = deleted_cases_stmt.where(or_(
+            CaseDeletionRequest.decided_at >= bound,
+            and_(CaseDeletionRequest.decided_at.is_(None), CaseDeletionRequest.created_at >= bound)))
+    deleted_case_ids = list(db.scalars(deleted_cases_stmt.distinct()
+                                       .order_by(CaseDeletionRequest.truck_case_id)).all())
+    payload = {
         "cases": case_items,
         # Trailers removed after an approved deletion request, so devices drop their cached copy.
-        "deleted_case_ids": list(db.scalars(select(CaseDeletionRequest.truck_case_id).where(CaseDeletionRequest.status == "APPROVED")).all()),
+        "deleted_case_ids": deleted_case_ids,
         "deleted_expense_ids": deleted_expense_ids,
+        "deleted_receipt_ids": deleted_receipt_ids,
+        "deleted_category_ids": deleted_category_ids,
         "drivers": [driver_dict(x) for x in driver_rows],
         "owners": [owner_dict(x) for x in owner_rows],
         "categories": [category_dict(x) for x in category_rows],
@@ -1442,19 +1651,35 @@ def sync_bootstrap(since: datetime | None = Query(default=None), db: Session = D
         "incremental": bound is not None,
         "server_time": now.isoformat(),
     }
+    encoded = jsonable_encoder(payload)
+    etag_source = {key: value for key, value in encoded.items() if key != "server_time"}
+    digest = hashlib.sha256(json.dumps(etag_source, ensure_ascii=False, sort_keys=True,
+                                       separators=(",", ":")).encode("utf-8")).hexdigest()[:32]
+    etag = f'W/"{digest}"'
+    headers = {"ETag": etag, "Cache-Control": "private, no-cache", "Vary": "Authorization, X-System"}
+    if _etag_matches(request.headers.get("if-none-match"), etag):
+        return Response(status_code=304, headers=headers)
+    body = json.dumps(encoded, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return Response(content=body, media_type="application/json", headers=headers)
 
 
 @router.get("/dashboard")
 def dashboard(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    stmt = select(TruckCase)
-    if user.role == "RECORDER": stmt = stmt.where(TruckCase.created_by == user.id)
-    if user.role == "ACCOUNTING": stmt = stmt.where(TruckCase.status.in_(["READY_FOR_ACCOUNTING", "EXPORTED", "CLOSED"]))
-    cases = db.scalars(stmt).all()
+    # Compact counters are computed in SQL instead of loading all cases into Python.
+    conditions = []
+    if user.role == "RECORDER": conditions.append(TruckCase.created_by == user.id)
+    if user.role == "ACCOUNTING": conditions.append(TruckCase.status.in_(["READY_FOR_ACCOUNTING", "EXPORTED", "CLOSED"]))
     today = datetime.now(app_tz()).date()
-    return {"today_cases": sum(1 for c in cases if stored_local(c.entry_at).date() == today),
-            "in_progress": sum(1 for c in cases if c.status in {"OPEN", "IN_PROGRESS"}),
-            "ready_for_accounting": sum(1 for c in cases if c.status == "READY_FOR_ACCOUNTING"),
-            "exported": sum(1 for c in cases if c.status in {"EXPORTED", "CLOSED"}),
+    start = _day_start(db, today)
+    end = _day_start(db, today + timedelta(days=1))
+    today_cases = db.scalar(select(func.count(TruckCase.id)).where(*conditions, TruckCase.entry_at >= start,
+                                                                TruckCase.entry_at < end)) or 0
+    status_counts = dict(db.execute(select(TruckCase.status, func.count(TruckCase.id)).where(*conditions)
+                                    .group_by(TruckCase.status)).all())
+    return {"today_cases": int(today_cases),
+            "in_progress": sum(count for status, count in status_counts.items() if status in {"OPEN", "IN_PROGRESS"}),
+            "ready_for_accounting": int(status_counts.get("READY_FOR_ACCOUNTING", 0) or 0),
+            "exported": sum(count for status, count in status_counts.items() if status in {"EXPORTED", "CLOSED"}),
             "pending_sync": None, "sync_note": "وضعیت صف همگام‌سازی فقط در هر دستگاه محلی محاسبه می‌شود."}
 
 
@@ -1510,58 +1735,82 @@ def delete_search_filter(filter_id: str, db: Session = Depends(get_db),
     return {"deleted": True, "id": filter_id}
 
 
+def _expense_summary_report(db: Session, user: User, from_date: datetime | None, to_date: datetime | None,
+                            group_by: str) -> list[dict]:
+    validate_report_range(from_date, to_date)
+    filters = [Expense.is_deleted.is_(False), *_case_scope_conditions(user)]
+    if from_date: filters.append(Expense.occurred_at >= sql_bound(db, from_date))
+    if to_date: filters.append(Expense.occurred_at <= sql_bound(db, to_date))
+    count_stmt = (select(func.count(Expense.id)).select_from(Expense)
+                  .join(TruckCase, Expense.truck_case_id == TruckCase.id).where(*filters))
+    enforce_report_limit(int(db.scalar(count_stmt) or 0), "هزینه")
+
+    stmt = select(Expense.amount_rial).select_from(Expense).join(TruckCase, Expense.truck_case_id == TruckCase.id)
+    if group_by == "category":
+        key_expr = Expense.category_name_snapshot
+    elif group_by == "type":
+        key_expr = Expense.expense_type_snapshot
+    elif group_by == "user":
+        stmt = stmt.outerjoin(User, Expense.created_by == User.id)
+        key_expr = func.coalesce(User.full_name, "کاربر حذف‌شده")
+    else:
+        stmt = stmt.outerjoin(CargoOwner, TruckCase.cargo_owner_id == CargoOwner.id)
+        key_expr = func.coalesce(CargoOwner.name, "بدون صاحب بار")
+    stmt = (stmt.with_only_columns(key_expr.label("group_name"), func.coalesce(func.sum(Expense.amount_rial), 0).label("amount_rial"))
+            .where(*filters).group_by(key_expr))
+    grouped = {key: int(amount or 0) for key, amount in db.execute(stmt).all()}
+    return [{"group": key, "amount_rial": amount} for key, amount in sorted(grouped.items())]
+
+
 @router.get("/reports/expense-summary")
 def expense_summary(from_date: datetime | None = None, to_date: datetime | None = None,
                     group_by: str = Query(default="category", pattern="^(category|owner|type|user)$"),
                     db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    stmt = select(Expense).join(TruckCase, Expense.truck_case_id == TruckCase.id).where(Expense.is_deleted.is_(False))
-    if user.role == "RECORDER": stmt = stmt.where(TruckCase.created_by == user.id)
-    if user.role == "ACCOUNTING": stmt = stmt.where(TruckCase.status.in_(["READY_FOR_ACCOUNTING", "EXPORTED", "CLOSED"]))
-    if from_date: stmt = stmt.where(Expense.occurred_at >= sql_bound(db, from_date))
-    if to_date: stmt = stmt.where(Expense.occurred_at <= sql_bound(db, to_date))
-    rows = db.scalars(stmt).all()
-    grouped = {}
-    for e in rows:
-        case = db.get(TruckCase, e.truck_case_id)
-        if group_by == "category": key = e.category_name_snapshot
-        elif group_by == "type": key = e.expense_type_snapshot
-        elif group_by == "user":
-            creator = db.get(User, e.created_by) if e.created_by else None
-            key = creator.full_name if creator else "کاربر حذف‌شده"
-        else:
-            owner = db.get(CargoOwner, case.cargo_owner_id) if case.cargo_owner_id else None
-            key = owner.name if owner else "بدون صاحب بار"
-        grouped[key] = grouped.get(key, 0) + e.amount_rial
-    return [{"group": k, "amount_rial": v} for k, v in sorted(grouped.items())]
+    params = {"from_date": from_date.isoformat() if from_date else None,
+              "to_date": to_date.isoformat() if to_date else None, "group_by": group_by}
+    return cached_summary(db, "expense-summary", user, params,
+                          lambda: _expense_summary_report(db, user, from_date, to_date, group_by))
+
+
+def _owner_profit_report(db: Session, user: User, from_date: datetime | None, to_date: datetime | None) -> list[dict]:
+    """Profit per cargo owner: SQL totals and group by owner name."""
+    validate_report_range(from_date, to_date)
+    case_filters = _case_scope_conditions(user)
+    if from_date: case_filters.append(TruckCase.entry_at >= sql_bound(db, from_date))
+    if to_date: case_filters.append(TruckCase.entry_at <= sql_bound(db, to_date))
+    enforce_report_limit(int(db.scalar(select(func.count(TruckCase.id)).where(*case_filters)) or 0), "پرونده")
+    scope = (select(TruckCase.id.label("case_id"), CargoOwner.name.label("owner_name"))
+             .select_from(TruckCase).outerjoin(CargoOwner, TruckCase.cargo_owner_id == CargoOwner.id)
+             .where(*case_filters).subquery())
+    expense_totals = (select(Expense.truck_case_id.label("case_id"), func.sum(Expense.amount_rial).label("amount_rial"))
+                      .where(Expense.is_deleted.is_(False)).group_by(Expense.truck_case_id).subquery())
+    receipt_totals = (select(Receipt.truck_case_id.label("case_id"), func.sum(Receipt.amount_rial).label("amount_rial"))
+                      .where(Receipt.is_deleted.is_(False)).group_by(Receipt.truck_case_id).subquery())
+    owner_expr = func.coalesce(scope.c.owner_name, "بدون صاحب بار")
+    stmt = (select(owner_expr.label("owner"), func.count(scope.c.case_id).label("case_count"),
+                   func.coalesce(func.sum(expense_totals.c.amount_rial), 0).label("expenses_rial"),
+                   func.coalesce(func.sum(receipt_totals.c.amount_rial), 0).label("receipts_rial"))
+            .select_from(scope)
+            .outerjoin(expense_totals, scope.c.case_id == expense_totals.c.case_id)
+            .outerjoin(receipt_totals, scope.c.case_id == receipt_totals.c.case_id)
+            .group_by(owner_expr))
+    result = []
+    for owner, case_count, expenses, receipts in db.execute(stmt).all():
+        item = {"owner": owner, "case_count": int(case_count or 0),
+                "expenses_rial": int(expenses or 0), "receipts_rial": int(receipts or 0)}
+        item["profit_rial"] = item["receipts_rial"] - item["expenses_rial"]
+        result.append(item)
+    return sorted(result, key=lambda x: x["profit_rial"], reverse=True)
 
 
 @router.get("/reports/owner-profit")
 def owner_profit(from_date: datetime | None = None, to_date: datetime | None = None,
                  db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     """Profit per cargo owner: total receipts minus total expenses of the owner's cases."""
-    stmt = select(TruckCase).options(joinedload(TruckCase.cargo_owner))
-    if user.role == "RECORDER": stmt = stmt.where(TruckCase.created_by == user.id)
-    if user.role == "ACCOUNTING": stmt = stmt.where(TruckCase.status.in_(["READY_FOR_ACCOUNTING", "EXPORTED", "CLOSED"]))
-    if from_date: stmt = stmt.where(TruckCase.entry_at >= sql_bound(db, from_date))
-    if to_date: stmt = stmt.where(TruckCase.entry_at <= sql_bound(db, to_date))
-    cases = db.scalars(stmt).unique().all()
-    case_ids = [c.id for c in cases]
-    expense_totals = dict(db.execute(select(Expense.truck_case_id, func.sum(Expense.amount_rial))
-                                     .where(Expense.truck_case_id.in_(case_ids), Expense.is_deleted.is_(False))
-                                     .group_by(Expense.truck_case_id)).all()) if case_ids else {}
-    receipt_totals = dict(db.execute(select(Receipt.truck_case_id, func.sum(Receipt.amount_rial))
-                                     .where(Receipt.truck_case_id.in_(case_ids), Receipt.is_deleted.is_(False))
-                                     .group_by(Receipt.truck_case_id)).all()) if case_ids else {}
-    grouped: dict[str, dict] = {}
-    for c in cases:
-        name = c.cargo_owner.name if c.cargo_owner else "بدون صاحب بار"
-        item = grouped.setdefault(name, {"owner": name, "case_count": 0, "expenses_rial": 0, "receipts_rial": 0})
-        item["case_count"] += 1
-        item["expenses_rial"] += int(expense_totals.get(c.id, 0) or 0)
-        item["receipts_rial"] += int(receipt_totals.get(c.id, 0) or 0)
-    for item in grouped.values():
-        item["profit_rial"] = item["receipts_rial"] - item["expenses_rial"]
-    return sorted(grouped.values(), key=lambda x: x["profit_rial"], reverse=True)
+    params = {"from_date": from_date.isoformat() if from_date else None,
+              "to_date": to_date.isoformat() if to_date else None}
+    return cached_summary(db, "owner-profit", user, params,
+                          lambda: _owner_profit_report(db, user, from_date, to_date))
 
 
 @router.get("/reports/incomplete-documents")
@@ -1569,14 +1818,20 @@ def incomplete_documents(db: Session = Depends(get_db), user: User = Depends(get
     stmt = select(TruckCase).options(joinedload(TruckCase.expenses)).where(TruckCase.status.in_(["OPEN", "IN_PROGRESS", "READY_FOR_ACCOUNTING"]))
     if user.role == "RECORDER": stmt = stmt.where(TruckCase.created_by == user.id)
     if user.role == "ACCOUNTING": stmt = stmt.where(TruckCase.status == "READY_FOR_ACCOUNTING")
+    limit = report_max_rows()
+    if limit:
+        stmt = stmt.limit(limit + 1)
     cases = db.scalars(stmt).unique().all()
+    enforce_report_limit(len(cases), "پرونده")
     result = []
     for c in cases:
         for e in c.expenses:
             if e.is_deleted: continue
             if e.requires_attachment_snapshot:
                 count = db.scalar(select(func.count()).select_from(Attachment).where(Attachment.expense_id == e.id)) or 0
-                if count == 0: result.append({"case_number": c.case_number, "expense_id": e.id, "category": e.category_name_snapshot, "amount_rial": e.amount_rial})
+                if count == 0:
+                    result.append({"case_number": c.case_number, "expense_id": e.id, "category": e.category_name_snapshot, "amount_rial": e.amount_rial})
+                    enforce_report_limit(len(result), "سند ناقص")
     return result
 
 
@@ -1593,23 +1848,43 @@ def _parse_report_case_ids(raw: str | None) -> list[str]:
     return ids
 
 
+def _case_scope_conditions(user: User) -> list:
+    """TruckCase filter shared by report queries for the user's role."""
+    conditions = []
+    if user.role == "RECORDER":
+        conditions.append(TruckCase.created_by == user.id)
+    if user.role == "ACCOUNTING":
+        conditions.append(TruckCase.status.in_(["READY_FOR_ACCOUNTING", "EXPORTED", "CLOSED"]))
+    return conditions
+
+
 def _report_cases(db: Session, user: User, from_date: datetime | None, to_date: datetime | None, case_ids: list[str]):
     """Cases visible to this role in the date range; the recorder sees only their own cases."""
+    validate_report_range(from_date, to_date)
     stmt = select(TruckCase).options(joinedload(TruckCase.driver), joinedload(TruckCase.cargo_owner))
     if user.role == "RECORDER": stmt = stmt.where(TruckCase.created_by == user.id)
     if user.role == "ACCOUNTING": stmt = stmt.where(TruckCase.status.in_(["READY_FOR_ACCOUNTING", "EXPORTED", "CLOSED"]))
     if from_date: stmt = stmt.where(TruckCase.entry_at >= sql_bound(db, from_date))
     if to_date: stmt = stmt.where(TruckCase.entry_at <= sql_bound(db, to_date))
     if case_ids: stmt = stmt.where(TruckCase.id.in_(case_ids))
-    return db.scalars(stmt.order_by(TruckCase.entry_at.desc())).unique().all()
+    limit = report_max_rows()
+    if limit:
+        stmt = stmt.limit(limit + 1)
+    cases = db.scalars(stmt.order_by(TruckCase.entry_at.desc())).unique().all()
+    enforce_report_limit(len(cases), "پرونده")
+    return cases
 
 
 def _case_expenses(db: Session, case_ids: list[str]) -> dict[str, list[Expense]]:
     grouped: dict[str, list[Expense]] = {case_id: [] for case_id in case_ids}
     if not case_ids:
         return grouped
-    rows = db.scalars(select(Expense).where(Expense.truck_case_id.in_(case_ids), Expense.is_deleted.is_(False))
-                      .order_by(Expense.occurred_at.asc())).all()
+    stmt = select(Expense).where(Expense.truck_case_id.in_(case_ids), Expense.is_deleted.is_(False))
+    limit = report_max_rows()
+    if limit:
+        stmt = stmt.limit(limit + 1)
+    rows = db.scalars(stmt.order_by(Expense.occurred_at.asc())).all()
+    enforce_report_limit(len(rows), "هزینه")
     for expense in rows:
         grouped.setdefault(expense.truck_case_id, []).append(expense)
     return grouped
@@ -1654,9 +1929,45 @@ def _report_prepared_at() -> str:
     return f"{jalali_date(now)} {local_time(now)}"
 
 
-def _pdf_response(pdf: bytes, filename: str) -> StreamingResponse:
-    return StreamingResponse(io.BytesIO(pdf), media_type="application/pdf",
+STREAM_CHUNK_SIZE = 64 * 1024
+
+
+def _temp_report_path(suffix: str) -> Path:
+    handle, name = tempfile.mkstemp(prefix="gomrok-report-", suffix=suffix)
+    os.close(handle)
+    return Path(name)
+
+
+def _stream_file_response(path: Path, media_type: str, filename: str) -> StreamingResponse:
+    """Stream a prepared report file in chunks and delete it after the response."""
+    def chunks():
+        try:
+            with open(path, "rb") as handle:
+                while chunk := handle.read(STREAM_CHUNK_SIZE):
+                    yield chunk
+        finally:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+    return StreamingResponse(chunks(), media_type=media_type,
                              headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+def _bytes_file_response(data: bytes, media_type: str, filename: str, suffix: str = ".dat") -> StreamingResponse:
+    """Write bytes to a temporary file and stream the response from disk."""
+    path = _temp_report_path(suffix)
+    try:
+        with open(path, "wb") as handle:
+            handle.write(data)
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
+    return _stream_file_response(path, media_type, filename)
+
+
+def _pdf_response(pdf: bytes, filename: str) -> StreamingResponse:
+    return _bytes_file_response(pdf, "application/pdf", filename, ".pdf")
 
 
 def _localize_workbook(wb: Workbook, labels: dict[str, str]) -> Workbook:
@@ -1664,18 +1975,92 @@ def _localize_workbook(wb: Workbook, labels: dict[str, str]) -> Workbook:
         for row in ws.iter_rows():
             for cell in row:
                 if isinstance(cell.value, str):
-                    cell.value = localize_text(cell.value, labels)
+                    cell.value = safe_excel_text(localize_text(cell.value, labels))
     return wb
 
 
-def _xlsx_response(wb: Workbook, filename: str, db: Session | None = None) -> StreamingResponse:
-    if db is not None:
+class _StreamingSheet:
+    """Write-only sheet: localizes, escapes and formats each row as it is appended."""
+    format_on_write = True
+
+    def __init__(self, workbook: "_StreamingWorkbook", sheet):
+        self._workbook = workbook
+        self._sheet = sheet
+        self._header_done = False
+        self._money_columns: set[int] = set()
+
+    @property
+    def title(self):
+        return self._sheet.title
+
+    @title.setter
+    def title(self, value):
+        self._sheet.title = value
+
+    def append(self, row) -> None:
+        values = list(row)
+        labels = self._workbook.labels
+        if not self._header_done:
+            self._header_done = True
+            headers = [str(value or "") for value in values]
+            self._money_columns = {index for index, header in enumerate(headers, start=1)
+                                   if any(hint in header.lower() for hint in AMOUNT_COLUMN_HINTS)}
+            for index, header in enumerate(headers, start=1):
+                self._sheet.column_dimensions[get_column_letter(index)].width = min(max(len(header) + 2, 14), 48)
+            header_font = Font(bold=True, color="FFFFFF")
+            header_fill = PatternFill("solid", fgColor="1E3A8A")
+            cells = []
+            for value in values:
+                cell = WriteOnlyCell(self._sheet, value=safe_excel_text(localize_text(value, labels))
+                                     if isinstance(value, str) else value)
+                cell.font = header_font
+                cell.fill = header_fill
+                cells.append(cell)
+            self._sheet.append(cells)
+            return
+        cells = []
+        for index, value in enumerate(values, start=1):
+            if isinstance(value, str):
+                value = safe_excel_text(localize_text(value, labels))
+            if index in self._money_columns and isinstance(value, (int, float)) and not isinstance(value, bool):
+                cell = WriteOnlyCell(self._sheet, value=value)
+                cell.number_format = "#,##0"
+                cells.append(cell)
+            else:
+                cells.append(value)
+        self._sheet.append(cells)
+
+
+class _StreamingWorkbook:
+    """Openpyxl write-only workbook. Rows go to disk through temp XML files instead of RAM."""
+    streaming = True
+
+    def __init__(self, labels: dict[str, str]):
+        self.labels = labels
+        self._workbook = Workbook(write_only=True)
+        self._active = _StreamingSheet(self, self._workbook.create_sheet("Sheet"))
+
+    @property
+    def active(self) -> _StreamingSheet:
+        return self._active
+
+    def create_sheet(self, title: str | None = None) -> _StreamingSheet:
+        return _StreamingSheet(self, self._workbook.create_sheet(title or "Sheet"))
+
+    def save(self, filename: str) -> None:
+        self._workbook.save(filename)
+
+
+def _xlsx_response(wb: Workbook, filename: str, db: Session) -> StreamingResponse:
+    if not getattr(wb, "streaming", False):
         _localize_workbook(wb, load_labels(db))
-    output = io.BytesIO()
-    wb.save(output)
-    output.seek(0)
-    return StreamingResponse(output, media_type=XLSX_MEDIA_TYPE,
-                             headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+    path = _temp_report_path(".xlsx")
+    try:
+        wb.save(str(path))
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
+    return _stream_file_response(path, XLSX_MEDIA_TYPE, filename)
 
 
 def _is_trailer_payment_line(line: BankLine) -> bool:
@@ -1688,8 +2073,19 @@ def _block_trailer_payment_edit(user: User, line: BankLine) -> None:
         raise HTTPException(403, "تراکنش‌های ایجادشده از اعلام هزینه تریلی برای حسابدار قابل ویرایش یا حذف نیست")
 
 
-def _bank_report(db: Session, from_date: datetime | None, to_date: datetime | None, bank_account: str | None) -> dict:
+def _bank_report(db: Session, from_date: datetime | None, to_date: datetime | None, bank_account: str | None,
+                 user: User | None = None) -> dict:
     """Bank accounts summary and statement lines for a date range and optional account title."""
+    validate_report_range(from_date, to_date)
+    if user is None:
+        return _bank_report_data(db, from_date, to_date, bank_account)
+    params = {"from_date": from_date.isoformat() if from_date else None,
+              "to_date": to_date.isoformat() if to_date else None, "bank_account": bank_account}
+    return cached_summary(db, "bank-accounts", user, params,
+                          lambda: _bank_report_data(db, from_date, to_date, bank_account))
+
+
+def _bank_report_data(db: Session, from_date: datetime | None, to_date: datetime | None, bank_account: str | None) -> dict:
     all_accounts = db.scalars(select(BankAccount).order_by(BankAccount.bank_name, BankAccount.account_title)).all()
     accounts = [b for b in all_accounts if not bank_account or b.account_title == bank_account]
     available = [{"id": b.id, "account_title": b.account_title, "bank_name": b.bank_name} for b in all_accounts]
@@ -1698,42 +2094,76 @@ def _bank_report(db: Session, from_date: datetime | None, to_date: datetime | No
         empty_totals = {key: 0 for key in ("opening_balance_rial", "period_credit_rial", "period_debit_rial",
                                            "closing_balance_rial", "balance_rial")}
         return {"available_accounts": available, "accounts": [], "lines": [], "expense_items": [], "totals": empty_totals}
-    balances = bank_balances(db)
+    from_bound = sql_bound(db, from_date) if from_date else None
+    to_bound = sql_bound(db, to_date) if to_date else None
+    movement = func.coalesce(BankLine.credit_rial, 0) - func.coalesce(BankLine.debit_rial, 0)
+    line_filters = [BankLine.is_deleted.is_(False), BankLine.bank_account.in_(titles)]
+    period_conditions = []
+    if from_bound is not None: period_conditions.append(BankLine.occurred_at >= from_bound)
+    if to_bound is not None: period_conditions.append(BankLine.occurred_at <= to_bound)
 
-    # SQL filters the range; the Python pass computes the running balance from the full statement.
-    period_stmt = select(BankLine.id).where(BankLine.is_deleted.is_(False), BankLine.bank_account.in_(titles))
-    if from_date: period_stmt = period_stmt.where(BankLine.occurred_at >= sql_bound(db, from_date))
-    if to_date: period_stmt = period_stmt.where(BankLine.occurred_at <= sql_bound(db, to_date))
-    period_ids = set(db.scalars(period_stmt).all())
-    all_lines = db.scalars(select(BankLine).where(BankLine.is_deleted.is_(False), BankLine.bank_account.in_(titles))
-                           .order_by(BankLine.occurred_at, BankLine.created_at)).all()
-    names = {u.id: u.full_name for u in db.scalars(select(User)).all()}
+    def period_sum(value):
+        if period_conditions:
+            return func.coalesce(func.sum(sql_case((and_(*period_conditions), value), else_=0)), 0)
+        return func.coalesce(func.sum(value), 0)
+
+    # Opening/credit/debit/closing sums come from one grouped SQL query, not per-line Python loops.
+    before_expr = (func.coalesce(func.sum(sql_case((BankLine.occurred_at < from_bound, movement), else_=0)), 0)
+                   if from_bound is not None else literal(0))
+    through_expr = (func.coalesce(func.sum(sql_case((BankLine.occurred_at <= to_bound, movement), else_=0)), 0)
+                    if to_bound is not None else func.coalesce(func.sum(movement), 0))
+    summary_stmt = (select(BankLine.bank_account.label("bank_account"), before_expr.label("before_from"),
+                           period_sum(func.coalesce(BankLine.credit_rial, 0)).label("period_credit"),
+                           period_sum(func.coalesce(BankLine.debit_rial, 0)).label("period_debit"),
+                           through_expr.label("through_to"),
+                           func.coalesce(func.sum(movement), 0).label("all_movement"))
+                    .where(*line_filters).group_by(BankLine.bank_account))
+    summaries = {row.bank_account: row for row in db.execute(summary_stmt).all()}
+
+    count_stmt = select(func.count(BankLine.id)).where(*line_filters, *period_conditions)
+    enforce_report_limit(int(db.scalar(count_stmt) or 0), "تراکنش بانکی")
+    limit = report_max_rows()
+    running_expr = func.sum(movement).over(
+        partition_by=BankLine.bank_account,
+        order_by=(BankLine.occurred_at, BankLine.created_at, BankLine.id), rows=(None, 0)).label("running_movement")
+    line_stmt = (select(BankLine.id, BankLine.bank_account, BankLine.occurred_at, BankLine.description,
+                        BankLine.reference, BankLine.debit_rial, BankLine.credit_rial, BankLine.title,
+                        BankLine.reason, BankLine.created_by, BankLine.truck_case_id, running_expr)
+                 .where(*line_filters, *period_conditions))
+    if limit:
+        line_stmt = line_stmt.limit(limit + 1)
+    line_rows = db.execute(line_stmt.order_by(BankLine.occurred_at, BankLine.created_at, BankLine.id)).all()
+    enforce_report_limit(len(line_rows), "تراکنش بانکی")
+    creator_ids = {row.created_by for row in line_rows if row.created_by}
+    names = ({u.id: u.full_name for u in db.scalars(select(User).where(User.id.in_(creator_ids))).all()}
+             if creator_ids else {})
     opening = {b.account_title: int(b.opening_balance_rial or 0) for b in accounts}
-    running = dict(opening)
-    period_credit = {title: 0 for title in titles}
-    period_debit = {title: 0 for title in titles}
+    running_start: dict[str, int] = {}
     closing_movements: dict[str, int] = {}
+    period_credit: dict[str, int] = {}
+    period_debit: dict[str, int] = {}
+    all_movements: dict[str, int] = {}
     for b in accounts:
-        stmt = select(func.coalesce(func.sum(BankLine.credit_rial - BankLine.debit_rial), 0)).where(
-            BankLine.is_deleted.is_(False), BankLine.bank_account == b.account_title)
-        if to_date: stmt = stmt.where(BankLine.occurred_at <= sql_bound(db, to_date))
-        closing_movements[b.account_title] = int(db.scalar(stmt) or 0)
+        summary = summaries.get(b.account_title)
+        before = int(summary.before_from or 0) if summary is not None else 0
+        running_start[b.account_title] = opening[b.account_title] + before
+        closing_movements[b.account_title] = int(summary.through_to or 0) if summary is not None else 0
+        period_credit[b.account_title] = int(summary.period_credit or 0) if summary is not None else 0
+        period_debit[b.account_title] = int(summary.period_debit or 0) if summary is not None else 0
+        all_movements[b.account_title] = int(summary.all_movement or 0) if summary is not None else 0
 
     lines = []
     line_case_ids: dict[str, str | None] = {}
-    for line in all_lines:
-        debit = int(line.debit_rial or 0); credit = int(line.credit_rial or 0)
-        running[line.bank_account] = running.get(line.bank_account, opening.get(line.bank_account, 0)) + credit - debit
-        if line.id not in period_ids:
-            continue
-        period_credit[line.bank_account] += credit
-        period_debit[line.bank_account] += debit
-        line_case_ids[line.id] = line.truck_case_id
-        lines.append({"id": line.id, "bank_account": line.bank_account,
-                      "date_jalali": stored_jalali_date(line.occurred_at), "time": stored_local_time(line.occurred_at),
-                      "description": line.description, "reference": line.reference,
-                      "debit_rial": debit, "credit_rial": credit, "title": line.title, "reason": line.reason,
-                      "created_by_name": names.get(line.created_by), "balance_after_rial": running[line.bank_account]})
+    for row in line_rows:
+        debit = int(row.debit_rial or 0); credit = int(row.credit_rial or 0)
+        line_case_ids[row.id] = row.truck_case_id
+        lines.append({"id": row.id, "bank_account": row.bank_account,
+                      "date_jalali": stored_jalali_date(row.occurred_at), "time": stored_local_time(row.occurred_at),
+                      "description": row.description, "reference": row.reference,
+                      "debit_rial": debit, "credit_rial": credit, "title": row.title, "reason": row.reason,
+                      "created_by_name": names.get(row.created_by),
+                      "balance_after_rial": running_start.get(row.bank_account, opening.get(row.bank_account, 0))
+                      + int(row.running_movement or 0)})
 
     # Payment lines made by batch acknowledgement carry plate, owner and expense details.
     case_ids = {cid for cid in line_case_ids.values() if cid}
@@ -1742,11 +2172,19 @@ def _bank_report(db: Session, from_date: datetime | None, to_date: datetime | No
     conditions = []
     if case_ids: conditions.append(TruckCase.id.in_(case_ids))
     if case_numbers: conditions.append(TruckCase.case_number.in_(case_numbers))
-    linked_cases = db.scalars(select(TruckCase).options(joinedload(TruckCase.cargo_owner),
-                                                        joinedload(TruckCase.expenses))
-                              .where(or_(*conditions))).unique().all() if conditions else []
-    cases_by_id = {c.id: c for c in linked_cases}
-    cases_by_number = {c.case_number: c for c in linked_cases}
+    linked_cases = db.execute(
+        select(TruckCase.id, TruckCase.case_number, TruckCase.tractor_plate, CargoOwner.name.label("owner_name"))
+        .select_from(TruckCase).outerjoin(CargoOwner, TruckCase.cargo_owner_id == CargoOwner.id)
+        .where(or_(*conditions))).all() if conditions else []
+    cases_by_id = {row.id: row for row in linked_cases}
+    cases_by_number = {row.case_number: row for row in linked_cases}
+    expenses_by_case: dict[str, list] = {}
+    for expense in (db.execute(
+            select(Expense.truck_case_id, Expense.category_name_snapshot, Expense.expense_type_snapshot,
+                   Expense.description, Expense.occurred_at, Expense.amount_rial)
+            .where(Expense.truck_case_id.in_(list(cases_by_id)), Expense.is_deleted.is_(False))
+            .order_by(Expense.occurred_at, Expense.created_at)).all() if cases_by_id else []):
+        expenses_by_case.setdefault(expense.truck_case_id, []).append(expense)
     expense_items = []
     for line in lines:
         case = (cases_by_id.get(line_case_ids[line["id"]] or "")
@@ -1754,11 +2192,10 @@ def _bank_report(db: Session, from_date: datetime | None, to_date: datetime | No
         if not case:
             line.update({"case_number": None, "tractor_plate": None, "owner_name": None})
             continue
-        owner_name = case.cargo_owner.name if case.cargo_owner else None
+        owner_name = case.owner_name
         line.update({"case_number": case.case_number, "tractor_plate": case.tractor_plate,
                      "owner_name": owner_name})
-        for expense in sorted((e for e in (case.expenses or []) if not e.is_deleted),
-                              key=lambda e: (e.occurred_at, e.created_at)):
+        for expense in expenses_by_case.get(case.id, []):
             expense_items.append({
                 "bank_account": line["bank_account"], "line_date_jalali": line["date_jalali"],
                 "line_time": line["time"], "reference": line["reference"],
@@ -1776,7 +2213,7 @@ def _bank_report(db: Session, from_date: datetime | None, to_date: datetime | No
             "period_credit_rial": period_credit[b.account_title],
             "period_debit_rial": period_debit[b.account_title],
             "closing_balance_rial": opening_balance + closing_movements[b.account_title],
-            "balance_rial": balances.get(b.account_title, opening_balance),
+            "balance_rial": opening_balance + all_movements[b.account_title],
         })
     totals = {key: sum(int(a[key] or 0) for a in account_items) for key in
               ("opening_balance_rial", "period_credit_rial", "period_debit_rial", "closing_balance_rial", "balance_rial")}
@@ -1788,15 +2225,15 @@ def _bank_report(db: Session, from_date: datetime | None, to_date: datetime | No
 def report_bank_accounts(from_date: datetime | None = None, to_date: datetime | None = None,
                          bank_account: str | None = Query(default=None, max_length=120),
                          db: Session = Depends(get_db), user: User = Depends(require_roles("ADMIN", "ACCOUNTING"))):
-    return _bank_report(db, from_date, to_date, bank_account)
+    return _bank_report(db, from_date, to_date, bank_account, user)
 
 
 @router.get("/reports/bank-accounts/export.xlsx")
 def export_bank_report_xlsx(from_date: datetime | None = None, to_date: datetime | None = None,
                             bank_account: str | None = Query(default=None, max_length=120),
                             db: Session = Depends(get_db), user: User = Depends(require_roles("ADMIN", "ACCOUNTING"))):
-    report = _bank_report(db, from_date, to_date, bank_account)
-    wb = Workbook(); ws = wb.active; ws.title = "Accounts"
+    report = _bank_report(db, from_date, to_date, bank_account, user)
+    wb = _StreamingWorkbook(load_labels(db)); ws = wb.active; ws.title = "Accounts"
     ws.append(["account_id", "bank_name", "account_title", "account_number", "sheba", "card_number", "account_type",
                "holder_name", "branch", "opened_date_jalali", "opening_balance_rial", "opening_balance_usd",
                "period_credit_rial", "period_debit_rial", "closing_balance_rial", "balance_rial", "is_active", "note"])
@@ -1840,7 +2277,7 @@ def export_bank_report_xlsx(from_date: datetime | None = None, to_date: datetime
 def export_bank_report_pdf(from_date: datetime | None = None, to_date: datetime | None = None,
                            bank_account: str | None = Query(default=None, max_length=120),
                            db: Session = Depends(get_db), user: User = Depends(require_roles("ADMIN", "ACCOUNTING"))):
-    report = _bank_report(db, from_date, to_date, bank_account)
+    report = _bank_report(db, from_date, to_date, bank_account, user)
     if not report["accounts"]:
         raise HTTPException(404, "حساب بانکی برای گزارش یافت نشد")
     prepared_at = _report_prepared_at()
@@ -1850,17 +2287,27 @@ def export_bank_report_pdf(from_date: datetime | None = None, to_date: datetime 
     return _pdf_response(pdf, filename)
 
 
+def _reconciliation_report(db: Session, user: User, bank_account: str | None,
+                           from_date: datetime | None, to_date: datetime | None) -> dict:
+    validate_report_range(from_date, to_date)
+    params = {"from_date": from_date.isoformat() if from_date else None,
+              "to_date": to_date.isoformat() if to_date else None, "bank_account": bank_account}
+    return cached_summary(db, "bank-reconciliation", user, params,
+                          lambda: build_reconciliation_report(db, bank_account, from_date, to_date))
+
+
 @router.get("/reports/bank-reconciliation")
 def report_bank_reconciliation(from_date: datetime | None = None, to_date: datetime | None = None,
                                bank_account: str | None = Query(default=None, max_length=120),
                                db: Session = Depends(get_db), user: User = Depends(require_roles("ADMIN", "ACCOUNTING"))):
-    return build_reconciliation_report(db, bank_account, from_date, to_date)
+    return _reconciliation_report(db, user, bank_account, from_date, to_date)
 
 
 @router.post("/reports/bank-reconciliation/auto-match")
 def auto_match_bank_reconciliation(from_date: datetime | None = None, to_date: datetime | None = None,
                                    bank_account: str | None = Query(default=None, max_length=120),
                                    db: Session = Depends(get_db), user: User = Depends(require_roles("ADMIN", "ACCOUNTING"))):
+    validate_report_range(from_date, to_date)
     return auto_match_reconciliations(db, user, bank_account, from_date, to_date)
 
 
@@ -1880,9 +2327,9 @@ def unmatch_bank_reconciliation(bank_line_id: str, db: Session = Depends(get_db)
 def export_bank_reconciliation_xlsx(from_date: datetime | None = None, to_date: datetime | None = None,
                                     bank_account: str | None = Query(default=None, max_length=120),
                                     db: Session = Depends(get_db), user: User = Depends(require_roles("ADMIN", "ACCOUNTING"))):
-    report = build_reconciliation_report(db, bank_account, from_date, to_date)
+    report = _reconciliation_report(db, user, bank_account, from_date, to_date)
     summary = report["summary"]
-    wb = Workbook(); ws = wb.active; ws.title = "Summary"
+    wb = _StreamingWorkbook(load_labels(db)); ws = wb.active; ws.title = "Summary"
     ws.append(["metric", "count", "total_rial"])
     ws.append(["bank_lines", summary["lines_count"], summary["lines_total_rial"]])
     ws.append(["matched_lines", summary["matched_lines_count"], summary["matched_lines_total_rial"]])
@@ -1930,7 +2377,7 @@ def export_bank_reconciliation_xlsx(from_date: datetime | None = None, to_date: 
 def export_bank_reconciliation_pdf(from_date: datetime | None = None, to_date: datetime | None = None,
                                    bank_account: str | None = Query(default=None, max_length=120),
                                    db: Session = Depends(get_db), user: User = Depends(require_roles("ADMIN", "ACCOUNTING"))):
-    report = build_reconciliation_report(db, bank_account, from_date, to_date)
+    report = _reconciliation_report(db, user, bank_account, from_date, to_date)
     if not report["available_accounts"]:
         raise HTTPException(404, "حساب بانکی برای گزارش یافت نشد")
     prepared_at = _report_prepared_at()
@@ -1941,9 +2388,15 @@ def export_bank_reconciliation_pdf(from_date: datetime | None = None, to_date: d
     return _pdf_response(pdf, filename)
 
 
+def _data_health_report(db: Session) -> dict:
+    report = check_data_health(db)
+    enforce_report_limit(len(report["issues"]), "مورد مشکل")
+    return report
+
+
 @router.get("/reports/data-health")
 def report_data_health(db: Session = Depends(get_db), user: User = Depends(require_roles(*FOLLOWUP_ROLES))):
-    return check_data_health(db)
+    return _data_health_report(db)
 
 
 @router.post("/reports/data-health/fix")
@@ -1954,8 +2407,8 @@ def fix_data_health(db: Session = Depends(get_db), user: User = Depends(require_
 @router.get("/reports/data-health/export.xlsx")
 def export_data_health_xlsx(db: Session = Depends(get_db),
                             user: User = Depends(require_roles(*FOLLOWUP_ROLES))):
-    report = check_data_health(db)
-    wb = Workbook()
+    report = _data_health_report(db)
+    wb = _StreamingWorkbook(load_labels(db))
     summary_ws = wb.active; summary_ws.title = "Summary"
     summary_ws.append(["kind", "kind_label", "fixable", "count"])
     for count in report["counts"]:
@@ -1975,7 +2428,7 @@ def export_data_health_xlsx(db: Session = Depends(get_db),
 @router.get("/reports/data-health/export.pdf")
 def export_data_health_pdf(db: Session = Depends(get_db),
                            user: User = Depends(require_roles(*FOLLOWUP_ROLES))):
-    report = check_data_health(db)
+    report = _data_health_report(db)
     prepared_at = _report_prepared_at()
     with use_labels(load_labels(db)):
         pdf = build_data_health_pdf(report, prepared_at)
@@ -2027,21 +2480,27 @@ def _receivables_aging_report(db: Session, user: User, as_of: datetime | None, o
                               followup_status: str | None = None) -> dict:
     """Open case debts per cargo owner as of a date, with owner, bucket, text and follow-up filters."""
     as_of_dt = as_of or utcnow()
-    as_of_jalali = stored_jalali_date(as_of_dt) or ""
-    cases = _report_cases(db, user, None, None, [])
-    case_ids = [c.id for c in cases]
-    expense_totals = _expense_totals(db, case_ids)
-    receipt_totals = _receipt_totals(db, case_ids)
-    rows = [{"case_id": c.id, "case_number": c.case_number, "tractor_plate": c.tractor_plate,
-             "owner_id": c.cargo_owner_id,
-             "owner_name": c.cargo_owner.name if c.cargo_owner else "بدون صاحب بار",
-             "entry_date": stored_local(c.entry_at).date(),
-             "entry_date_jalali": stored_jalali_date(c.entry_at),
-             "expenses_rial": expense_totals.get(c.id, 0),
-             "receipts_rial": receipt_totals.get(c.id, 0)} for c in cases]
-    return build_receivables_aging(rows, stored_local(as_of_dt).date(), as_of_jalali, DUE_DAYS, owner_id, bucket, query,
-                                   followup_status,
-                                   _followup_map(db, TARGET_CASE, case_ids), _followup_map(db, TARGET_OWNER))
+    params = {"as_of": stored_jalali_date(as_of_dt), "owner_id": owner_id, "bucket": bucket,
+              "query": (query or "").strip(), "followup_status": followup_status}
+
+    def build() -> dict:
+        as_of_jalali = stored_jalali_date(as_of_dt) or ""
+        cases = _report_cases(db, user, None, None, [])
+        case_ids = [c.id for c in cases]
+        expense_totals = _expense_totals(db, case_ids)
+        receipt_totals = _receipt_totals(db, case_ids)
+        rows = [{"case_id": c.id, "case_number": c.case_number, "tractor_plate": c.tractor_plate,
+                 "owner_id": c.cargo_owner_id,
+                 "owner_name": c.cargo_owner.name if c.cargo_owner else "بدون صاحب بار",
+                 "entry_date": stored_local(c.entry_at).date(),
+                 "entry_date_jalali": stored_jalali_date(c.entry_at),
+                 "expenses_rial": expense_totals.get(c.id, 0),
+                 "receipts_rial": receipt_totals.get(c.id, 0)} for c in cases]
+        return build_receivables_aging(rows, stored_local(as_of_dt).date(), as_of_jalali, DUE_DAYS, owner_id, bucket, query,
+                                       followup_status,
+                                       _followup_map(db, TARGET_CASE, case_ids), _followup_map(db, TARGET_OWNER))
+
+    return cached_summary(db, "receivables-aging", user, params, build)
 
 
 AGING_BUCKET_PATTERN = "^(" + "|".join(BUCKET_COLUMNS) + ")$"
@@ -2067,7 +2526,7 @@ def export_receivables_aging_xlsx(filters: dict = Depends(_aging_query), db: Ses
                                   user: User = Depends(get_current_user)):
     aging = _receivables_aging_report(db, user, **filters)
     labels = {item["key"]: item["label"] for item in aging["buckets"]}
-    wb = Workbook()
+    wb = _StreamingWorkbook(load_labels(db))
     owners_ws = wb.active; owners_ws.title = "Owners"
     owners_ws.append(["owner_id", "owner_name", "case_count", "debt_rial", "overdue_rial",
                       "oldest_days", *BUCKET_COLUMNS, *FOLLOWUP_EXCEL_HEADERS])
@@ -2109,6 +2568,14 @@ def export_receivables_aging_pdf(filters: dict = Depends(_aging_query), db: Sess
 def _case_profit_report(db: Session, user: User, from_date: datetime | None, to_date: datetime | None,
                         owner_id: str | None) -> dict:
     """Per-case fixed/variable expenses, receipts, balance and margin for the visible cases."""
+    params = {"from_date": from_date.isoformat() if from_date else None,
+              "to_date": to_date.isoformat() if to_date else None, "owner_id": owner_id}
+    return cached_summary(db, "case-profit", user, params,
+                          lambda: _case_profit_data(db, user, from_date, to_date, owner_id))
+
+
+def _case_profit_data(db: Session, user: User, from_date: datetime | None, to_date: datetime | None,
+                      owner_id: str | None) -> dict:
     cases = _report_cases(db, user, from_date, to_date, [])
     case_ids = [c.id for c in cases]
     split: dict[str, dict[str, int]] = {"FIXED": {}, "VARIABLE": {}}
@@ -2142,7 +2609,7 @@ def export_case_profit_xlsx(from_date: datetime | None = None, to_date: datetime
                             owner_id: str | None = Query(default=None, max_length=36),
                             db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     report = _case_profit_report(db, user, from_date, to_date, owner_id)
-    wb = Workbook(); ws = wb.active
+    wb = _StreamingWorkbook(load_labels(db)); ws = wb.active
     ws.title = "Cases"
     ws.append(["case_id", "case_number", "tractor_plate", "owner_id", "owner_name", "entry_date_jalali",
                "fixed_rial", "variable_rial", "expenses_rial", "receipts_rial", "balance_rial",
@@ -2183,25 +2650,59 @@ def _breakdown_query(
     return {"dimension": dimension, "query": q, "from_date": from_date, "to_date": to_date}
 
 
-def _case_breakdown_rows(db: Session, user: User, from_date: datetime | None,
-                         to_date: datetime | None) -> list[dict]:
-    """Visible cases in the date range with their dimension labels and expense/receipt totals."""
-    cases = _report_cases(db, user, from_date, to_date, [])
-    case_ids = [c.id for c in cases]
-    expense_totals = _expense_totals(db, case_ids)
-    receipt_totals = _receipt_totals(db, case_ids)
-    return [{"cargo_type": c.cargo_type,
-             "cargo_owner": c.cargo_owner.name if c.cargo_owner else None,
-             "driver_name": c.driver.full_name if c.driver else None,
-             "tractor_plate": c.tractor_plate,
-             "expenses_rial": expense_totals.get(c.id, 0),
-             "receipts_rial": receipt_totals.get(c.id, 0)} for c in cases]
+def _case_breakdown_grouped_rows(db: Session, user: User, dimension: str, from_date: datetime | None,
+                                 to_date: datetime | None) -> list[dict]:
+    """Visible-case counts and sums grouped by one dimension in SQL."""
+    validate_report_range(from_date, to_date)
+    conditions = _case_scope_conditions(user)
+    if from_date: conditions.append(TruckCase.entry_at >= sql_bound(db, from_date))
+    if to_date: conditions.append(TruckCase.entry_at <= sql_bound(db, to_date))
+    enforce_report_limit(int(db.scalar(select(func.count(TruckCase.id)).where(*conditions)) or 0), "پرونده")
+    expense_totals = (select(Expense.truck_case_id.label("case_id"),
+                             func.coalesce(func.sum(Expense.amount_rial), 0).label("expenses_rial"))
+                      .where(Expense.is_deleted.is_(False)).group_by(Expense.truck_case_id).subquery())
+    receipt_totals = (select(Receipt.truck_case_id.label("case_id"),
+                             func.coalesce(func.sum(Receipt.amount_rial), 0).label("receipts_rial"))
+                      .where(Receipt.is_deleted.is_(False)).group_by(Receipt.truck_case_id).subquery())
+    stmt = (select()
+            .select_from(TruckCase)
+            .outerjoin(expense_totals, TruckCase.id == expense_totals.c.case_id)
+            .outerjoin(receipt_totals, TruckCase.id == receipt_totals.c.case_id))
+    if dimension == "cargo_owner":
+        stmt = stmt.outerjoin(CargoOwner, TruckCase.cargo_owner_id == CargoOwner.id)
+        label_column = CargoOwner.name
+    elif dimension == "driver_name":
+        stmt = stmt.outerjoin(Driver, TruckCase.driver_id == Driver.id)
+        label_column = Driver.full_name
+    elif dimension == "cargo_type":
+        label_column = TruckCase.cargo_type
+    else:
+        label_column = TruckCase.tractor_plate
+    label_expr = func.trim(label_column)
+    stmt = (stmt.with_only_columns(
+        label_expr.label("label"),
+        func.count(TruckCase.id).label("case_count"),
+        func.coalesce(func.sum(expense_totals.c.expenses_rial), 0).label("expenses_rial"),
+        func.coalesce(func.sum(receipt_totals.c.receipts_rial), 0).label("receipts_rial"))
+        .where(*conditions).group_by(label_expr))
+    return [{"label": label, "case_count": int(case_count or 0),
+             "expenses_rial": int(expenses or 0), "receipts_rial": int(receipts or 0)}
+            for label, case_count, expenses, receipts in db.execute(stmt).all()]
 
 
 def _case_breakdown_report(db: Session, user: User, dimension: str, query: str | None,
                            from_date: datetime | None, to_date: datetime | None) -> dict:
-    rows = _case_breakdown_rows(db, user, from_date, to_date)
-    return build_case_breakdown(rows, dimension, query, _report_range_label(from_date, to_date))
+    params = {"dimension": dimension, "query": query or "",
+              "from_date": from_date.isoformat() if from_date else None,
+              "to_date": to_date.isoformat() if to_date else None}
+    return cached_summary(db, "case-breakdown", user, params,
+                          lambda: _case_breakdown_data(db, user, dimension, query, from_date, to_date))
+
+
+def _case_breakdown_data(db: Session, user: User, dimension: str, query: str | None,
+                         from_date: datetime | None, to_date: datetime | None) -> dict:
+    rows = _case_breakdown_grouped_rows(db, user, dimension, from_date, to_date)
+    return build_case_breakdown_from_groups(rows, dimension, query, _report_range_label(from_date, to_date))
 
 
 @router.get("/reports/case-breakdown")
@@ -2214,10 +2715,10 @@ def report_case_breakdown(filters: dict = Depends(_breakdown_query),
 def export_case_breakdown_xlsx(filters: dict = Depends(_breakdown_query),
                                db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     """Excel workbook with one sheet per breakdown dimension; search and date filters apply to all sheets."""
-    rows = _case_breakdown_rows(db, user, filters["from_date"], filters["to_date"])
-    wb = Workbook()
+    wb = _StreamingWorkbook(load_labels(db))
     for index, dimension in enumerate(BREAKDOWN_DIMENSIONS):
-        report = build_case_breakdown(rows, dimension, filters["query"])
+        rows = _case_breakdown_grouped_rows(db, user, dimension, filters["from_date"], filters["to_date"])
+        report = build_case_breakdown_from_groups(rows, dimension, filters["query"])
         ws = wb.active if index == 0 else wb.create_sheet(dimension)
         ws.title = dimension
         ws.append([dimension, "case_count", "expenses_rial", "receipts_rial", "balance_rial", "avg_expense_rial"])
@@ -2255,33 +2756,66 @@ def _dashboard_report(db: Session, user: User, period: str, anchor: datetime | N
     """Period cards with comparison to the previous month/year, a 12-month trend and open debt."""
     anchor_dt = anchor or utcnow()
     anchor_jalali = tuple(int(part) for part in (stored_jalali_date(anchor_dt) or "").split("/"))
-    cache_key = ("dashboard", user.id, user.role, period, anchor_jalali)
-    cached = report_cache.get(cache_key)
-    if cached is not None:
-        return cached
-    start_day, end_day = dashboard_window(period, anchor_jalali)
-    start_bound, end_bound = _day_start(db, start_day), _day_start(db, end_day)
-    cases = _report_cases(db, user, None, None, [])
-    case_ids = [c.id for c in cases]
+    params = {"period": period, "anchor": list(anchor_jalali)}
+    return cached_summary(db, "dashboard", user, params,
+                          lambda: _build_dashboard_report(db, user, period, anchor_jalali))
 
-    def events(model) -> list[dict]:
-        if not case_ids:
-            return []
-        rows = db.execute(select(model.occurred_at, model.amount_rial).where(
-            model.truck_case_id.in_(case_ids), model.is_deleted.is_(False),
-            model.occurred_at >= start_bound, model.occurred_at < end_bound)).all()
-        return [{"at": moment, "amount_rial": int(amount or 0)} for moment, amount in rows]
 
-    # Open debt uses the cases already loaded above instead of building the whole aging report again.
-    expense_totals = _expense_totals(db, case_ids)
-    receipt_totals = _receipt_totals(db, case_ids)
+def _build_dashboard_report(db: Session, user: User, period: str, anchor_jalali: tuple[int, int, int]) -> dict:
+    current, previous, trend_months = dashboard_periods(period, anchor_jalali)
+    conditions = _case_scope_conditions(user)
+    ranges = {}
+    for bounds in (current, previous, *trend_months):
+        ranges[(bounds["start"], bounds["end"])] = (bounds["start"], bounds["end"])
+    range_keys = list(ranges)
+    range_bounds = [(start, _day_start(db, start), _day_start(db, end)) for start, end in range_keys]
+
+    def bucket_values(model, time_column, amount_column, extra_conditions) -> dict:
+        expressions = []
+        for _start, start_bound, end_bound in range_bounds:
+            in_bucket = and_(time_column >= start_bound, time_column < end_bound)
+            value = 1 if amount_column is None else amount_column
+            expressions.append(func.coalesce(func.sum(sql_case((in_bucket, value), else_=0)), 0))
+        if model is TruckCase:
+            stmt = select(*expressions).where(*extra_conditions)
+        else:
+            stmt = (select(*expressions).select_from(model)
+                    .join(TruckCase, model.truck_case_id == TruckCase.id)
+                    .where(model.is_deleted.is_(False), *extra_conditions))
+        row = db.execute(stmt).one()
+        return {key: int(value or 0) for key, value in zip(range_keys, row)}
+
+    case_values = bucket_values(TruckCase, TruckCase.entry_at, None, conditions)
+    expense_values = bucket_values(Expense, Expense.occurred_at, Expense.amount_rial, conditions)
+    receipt_values = bucket_values(Receipt, Receipt.occurred_at, Receipt.amount_rial, conditions)
+
+    def totals_for(bounds) -> dict:
+        key = (bounds["start"], bounds["end"])
+        return {"case_count": case_values[key], "expenses_rial": expense_values[key],
+                "receipts_rial": receipt_values[key]}
+
+    # Open debt is aggregated in SQL: only positive differences of active expenses and receipts,
+    # for visible cases entered up to today, are loaded as a single number.
     today = stored_local(utcnow()).date()
-    open_debt = sum(max(expense_totals.get(c.id, 0) - receipt_totals.get(c.id, 0), 0)
-                    for c in cases if stored_local(c.entry_at).date() <= today)
-    result = build_dashboard([{"at": c.entry_at} for c in cases], events(Expense), events(Receipt),
-                             open_debt, period, anchor_jalali)
-    report_cache.set(cache_key, result)
-    return result
+    tomorrow_bound = _day_start(db, today + timedelta(days=1))
+    expense_totals = select(Expense.truck_case_id.label("case_id"),
+                            func.sum(Expense.amount_rial).label("expense_total")) \
+        .join(TruckCase, Expense.truck_case_id == TruckCase.id) \
+        .where(Expense.is_deleted.is_(False), *conditions, TruckCase.entry_at < tomorrow_bound) \
+        .group_by(Expense.truck_case_id).subquery()
+    receipt_totals = select(Receipt.truck_case_id.label("case_id"),
+                            func.sum(Receipt.amount_rial).label("receipt_total")) \
+        .join(TruckCase, Receipt.truck_case_id == TruckCase.id) \
+        .where(Receipt.is_deleted.is_(False), *conditions, TruckCase.entry_at < tomorrow_bound) \
+        .group_by(Receipt.truck_case_id).subquery()
+    open_debt_expr = expense_totals.c.expense_total - func.coalesce(receipt_totals.c.receipt_total, 0)
+    open_debt = db.scalar(select(func.coalesce(func.sum(open_debt_expr), 0))
+                          .select_from(expense_totals)
+                          .outerjoin(receipt_totals, expense_totals.c.case_id == receipt_totals.c.case_id)
+                          .where(open_debt_expr > 0)) or 0
+    return build_dashboard_from_aggregates(
+        period, anchor_jalali, totals_for(current), totals_for(previous),
+        {month["key"]: totals_for(month) for month in trend_months}, int(open_debt or 0))
 
 
 def _dashboard_query(period: str = Query(default="month", pattern="^(month|year)$"),
@@ -2433,6 +2967,8 @@ def export_report_pdf(from_date: datetime | None = None, to_date: datetime | Non
 
 
 def _format_report_sheet(ws) -> None:
+    if getattr(ws, "format_on_write", False):
+        return
     for cell in ws[1]: cell.font = Font(bold=True, color="FFFFFF"); cell.fill = PatternFill("solid", fgColor="1E3A8A")
     apply_thousands_format(ws)
     for col in ws.columns:
@@ -2444,43 +2980,80 @@ def export_report_xlsx(report_type: str = Query(default="expenses", pattern="^(c
                        from_date: datetime | None = None, to_date: datetime | None = None,
                        case_ids: str | None = Query(default=None),
                        db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    wb = Workbook(); ws = wb.active
+    validate_report_range(from_date, to_date)
+    wb = _StreamingWorkbook(load_labels(db)); ws = wb.active
+    scope = _case_scope_conditions(user)
     if report_type == "cases":
         selected_ids = _parse_report_case_ids(case_ids)
+        case_filters = list(scope)
+        if from_date: case_filters.append(TruckCase.entry_at >= sql_bound(db, from_date))
+        if to_date: case_filters.append(TruckCase.entry_at <= sql_bound(db, to_date))
+        if selected_ids: case_filters.append(TruckCase.id.in_(selected_ids))
+        count_stmt = select(func.count(TruckCase.id)).where(*case_filters)
+        enforce_report_limit(int(db.scalar(count_stmt) or 0), "پرونده")
+        expense_count = db.scalar(
+            select(func.count(Expense.id)).select_from(Expense)
+            .join(TruckCase, Expense.truck_case_id == TruckCase.id)
+            .where(Expense.is_deleted.is_(False), *case_filters)) or 0
+        enforce_report_limit(int(expense_count), "هزینه")
         ws.title = "Trucks"
         ws.append(["case_id", "case_number", "tractor_plate", "entry_date_jalali", "entry_time", "declaration_number", "status", "created_by",
                    "driver_name", "cargo_owner", "expense_count", "total_expenses_rial"])
-        cases = _report_cases(db, user, from_date, to_date, selected_ids)
-        expenses_by_case = _case_expenses(db, [c.id for c in cases])
-        for c in cases:
-            c_expenses = expenses_by_case.get(c.id, [])
-            ws.append([c.id, safe_excel_text(c.case_number), safe_excel_text(c.tractor_plate), stored_jalali_date(c.entry_at), stored_local_time(c.entry_at),
-                       safe_excel_text(c.declaration_number), c.status, c.created_by,
-                       safe_excel_text(c.driver.full_name if c.driver else None),
-                       safe_excel_text(c.cargo_owner.name if c.cargo_owner else None),
-                       len(c_expenses), sum(int(e.amount_rial or 0) for e in c_expenses)])
+        expense_totals = (select(Expense.truck_case_id.label("case_id"),
+                                 func.count(Expense.id).label("expense_count"),
+                                 func.coalesce(func.sum(Expense.amount_rial), 0).label("total_expenses_rial"))
+                          .where(Expense.is_deleted.is_(False)).group_by(Expense.truck_case_id).subquery())
+        trucks_stmt = (select(TruckCase.id, TruckCase.case_number, TruckCase.tractor_plate, TruckCase.entry_at,
+                              TruckCase.declaration_number, TruckCase.status, TruckCase.created_by,
+                              Driver.full_name.label("driver_name"), CargoOwner.name.label("owner_name"),
+                              func.coalesce(expense_totals.c.expense_count, 0).label("expense_count"),
+                              func.coalesce(expense_totals.c.total_expenses_rial, 0).label("total_expenses_rial"))
+                       .select_from(TruckCase)
+                       .outerjoin(Driver, TruckCase.driver_id == Driver.id)
+                       .outerjoin(CargoOwner, TruckCase.cargo_owner_id == CargoOwner.id)
+                       .outerjoin(expense_totals, TruckCase.id == expense_totals.c.case_id)
+                       .where(*case_filters).order_by(TruckCase.entry_at.desc(), TruckCase.id))
+        for row in db.execute(trucks_stmt).yield_per(500):
+            ws.append([row.id, safe_excel_text(row.case_number), safe_excel_text(row.tractor_plate),
+                       stored_jalali_date(row.entry_at), stored_local_time(row.entry_at),
+                       safe_excel_text(row.declaration_number), row.status, row.created_by,
+                       safe_excel_text(row.driver_name), safe_excel_text(row.owner_name),
+                       int(row.expense_count or 0), int(row.total_expenses_rial or 0)])
         expense_ws = wb.create_sheet("Expenses")
         expense_ws.append(["expense_id", "client_uuid", "case_id", "case_number", "tractor_plate", "expense_category", "expense_type",
                            "amount_rial", "date_jalali", "time", "description", "created_by"])
-        for c in cases:
-            for e in expenses_by_case.get(c.id, []):
-                expense_ws.append([e.id, e.client_uuid, c.id, safe_excel_text(c.case_number), safe_excel_text(c.tractor_plate),
-                                   safe_excel_text(e.category_name_snapshot), e.expense_type_snapshot, e.amount_rial,
-                                   stored_jalali_date(e.occurred_at), stored_local_time(e.occurred_at), safe_excel_text(e.description), e.created_by])
+        expense_stmt = (select(Expense.id, Expense.client_uuid, TruckCase.id.label("case_id"), TruckCase.case_number,
+                               TruckCase.tractor_plate, Expense.category_name_snapshot, Expense.expense_type_snapshot,
+                               Expense.amount_rial, Expense.occurred_at, Expense.description, Expense.created_by)
+                        .select_from(Expense).join(TruckCase, Expense.truck_case_id == TruckCase.id)
+                        .where(Expense.is_deleted.is_(False), *case_filters)
+                        .order_by(TruckCase.entry_at.desc(), TruckCase.id, Expense.occurred_at, Expense.created_at))
+        for row in db.execute(expense_stmt).yield_per(500):
+            expense_ws.append([row.id, row.client_uuid, row.case_id, safe_excel_text(row.case_number),
+                               safe_excel_text(row.tractor_plate), safe_excel_text(row.category_name_snapshot),
+                               row.expense_type_snapshot, row.amount_rial, stored_jalali_date(row.occurred_at),
+                               stored_local_time(row.occurred_at), safe_excel_text(row.description), row.created_by])
         _format_report_sheet(ws)
         _format_report_sheet(expense_ws)
     else:
         ws.title = "Expenses"
         ws.append(["expense_id", "client_uuid", "case_id", "case_number", "tractor_plate", "expense_category", "expense_type", "amount_rial", "date_jalali", "time", "description", "created_by"])
-        stmt = select(Expense).join(TruckCase, Expense.truck_case_id == TruckCase.id).where(Expense.is_deleted.is_(False))
-        if user.role == "RECORDER": stmt = stmt.where(TruckCase.created_by == user.id)
-        if user.role == "ACCOUNTING": stmt = stmt.where(TruckCase.status.in_(["READY_FOR_ACCOUNTING", "EXPORTED", "CLOSED"]))
-        if from_date: stmt = stmt.where(Expense.occurred_at >= sql_bound(db, from_date))
-        if to_date: stmt = stmt.where(Expense.occurred_at <= sql_bound(db, to_date))
-        for e in db.scalars(stmt.order_by(Expense.occurred_at.desc())).all():
-            c = db.get(TruckCase, e.truck_case_id)
-            ws.append([e.id, e.client_uuid, c.id, safe_excel_text(c.case_number), safe_excel_text(c.tractor_plate), safe_excel_text(e.category_name_snapshot),
-                       e.expense_type_snapshot, e.amount_rial, stored_jalali_date(e.occurred_at), stored_local_time(e.occurred_at), safe_excel_text(e.description), e.created_by])
+        expense_filters = [Expense.is_deleted.is_(False), *scope]
+        if from_date: expense_filters.append(Expense.occurred_at >= sql_bound(db, from_date))
+        if to_date: expense_filters.append(Expense.occurred_at <= sql_bound(db, to_date))
+        count_stmt = (select(func.count(Expense.id)).select_from(Expense)
+                      .join(TruckCase, Expense.truck_case_id == TruckCase.id).where(*expense_filters))
+        enforce_report_limit(int(db.scalar(count_stmt) or 0), "هزینه")
+        stmt = (select(Expense.id, Expense.client_uuid, TruckCase.id.label("case_id"), TruckCase.case_number,
+                       TruckCase.tractor_plate, Expense.category_name_snapshot, Expense.expense_type_snapshot,
+                       Expense.amount_rial, Expense.occurred_at, Expense.description, Expense.created_by)
+                .select_from(Expense).join(TruckCase, Expense.truck_case_id == TruckCase.id)
+                .where(*expense_filters).order_by(Expense.occurred_at.desc()))
+        for row in db.execute(stmt).yield_per(500):
+            ws.append([row.id, row.client_uuid, row.case_id, safe_excel_text(row.case_number),
+                       safe_excel_text(row.tractor_plate), safe_excel_text(row.category_name_snapshot),
+                       row.expense_type_snapshot, row.amount_rial, stored_jalali_date(row.occurred_at),
+                       stored_local_time(row.occurred_at), safe_excel_text(row.description), row.created_by])
         _format_report_sheet(ws)
     filename = f"Gomrok-{report_type}-{file_stamp()}.xlsx"
     return _xlsx_response(wb, filename, db)
@@ -2488,7 +3061,9 @@ def export_report_xlsx(report_type: str = Query(default="expenses", pattern="^(c
 
 @router.get("/accounting/batches")
 def list_batches(tag: str | None = Query(default=None, max_length=40), recipient_id: str | None = None,
+                 page: int | None = Query(default=None, ge=1), page_size: int | None = Query(default=None, ge=1, le=200),
                  db: Session = Depends(get_db), user: User = Depends(require_roles(*ACCOUNTING_INBOX_ROLES))):
+    paged, resolved_page, resolved_size, resolved_offset = page_window(page, page_size, 200, 0)
     stmt = select(ExportBatch)
     if user.role == "ACCOUNTING":
         # Each accountant sees only their own inbox.
@@ -2497,11 +3072,24 @@ def list_batches(tag: str | None = Query(default=None, max_length=40), recipient
         # A recorder sees only the batches they sent, like the accountant's own-inbox rule.
         if user.role == "RECORDER": stmt = stmt.where(ExportBatch.created_by == user.id)
         if recipient_id: stmt = stmt.where(ExportBatch.recipient_id == recipient_id)
-    batches = db.scalars(stmt.order_by(ExportBatch.created_at.desc()).limit(200)).all()
-    result = _batch_summaries(db, batches)
+    if not paged:
+        batches = db.scalars(stmt.order_by(ExportBatch.created_at.desc()).limit(200)).all()
+        result = _batch_summaries(db, batches)
+        if tag:
+            result = [b for b in result if tag.strip() in b["tags"]]
+        return result
     if tag:
-        result = [b for b in result if tag.strip() in b["tags"]]
-    return result
+        # Tags are a JSON list; filter exactly before slicing for the requested page.
+        wanted = tag.strip()
+        all_batches = db.scalars(stmt.order_by(ExportBatch.created_at.desc())).all()
+        matching = [b for b in all_batches if wanted in parse_tags(b.tags)]
+        total = len(matching)
+        page_batches = matching[resolved_offset:resolved_offset + resolved_size]
+    else:
+        total = db.scalar(stmt.with_only_columns(func.count(ExportBatch.id)).order_by(None)) or 0
+        page_batches = db.scalars(stmt.order_by(ExportBatch.created_at.desc())
+                                  .offset(resolved_offset).limit(resolved_size)).all()
+    return page_result(_batch_summaries(db, page_batches), total, resolved_page, resolved_size)
 
 
 def parse_tags(raw: str | None) -> list[str]:
@@ -2801,6 +3389,111 @@ def create_export(
                                  "X-Export-SHA256": batch.archive_sha256 or ""})
 
 
+def _validate_export_job_request(db: Session, user: User, data: ExportIn, idempotency_key: str | None):
+    """Validate a queued export request before it waits in the queue."""
+    case_ids = data.case_ids
+    recipient = db.get(User, data.recipient_id)
+    own_inbox = settings.single_user_mode and recipient is not None and recipient.id == user.id
+    if not recipient or not recipient.is_active or (recipient.role != "ACCOUNTING" and not own_inbox):
+        raise HTTPException(422, "حسابدار گیرنده معتبر نیست")
+    tags = clean_tags(data.tags)
+    if len(case_ids) > 200:
+        raise HTTPException(422, "در هر بسته حداکثر ۲۰۰ پرونده قابل ارسال است")
+    if not case_ids:
+        raise HTTPException(422, "حداقل یک پرونده انتخاب کنید")
+    if len(set(case_ids)) != len(case_ids):
+        raise HTTPException(422, "شناسه پرونده تکراری است")
+    if idempotency_key and (len(idempotency_key) > 100 or not re.fullmatch(r"[A-Za-z0-9._:-]{8,100}", idempotency_key)):
+        raise HTTPException(422, "کلید Idempotency نامعتبر است")
+    cases = db.scalars(select(TruckCase).where(TruckCase.id.in_(case_ids))).all()
+    if len(cases) != len(case_ids) or (user.role == "RECORDER" and any(c.created_by != user.id for c in cases)):
+        raise HTTPException(404, "یک یا چند پرونده یافت نشد")
+    invalid = [c.case_number for c in cases if c.status != "READY_FOR_ACCOUNTING"]
+    if invalid:
+        raise HTTPException(409, {"message": "فقط پرونده‌های آماده حسابداری قابل ارسال هستند", "cases": invalid})
+    for case in cases:
+        for attachment in db.scalars(select(Attachment).where(Attachment.truck_case_id == case.id)).all():
+            stored_path = tenant_upload_dir(db) / case.case_number / attachment.stored_name
+            if not stored_path.is_file():
+                raise HTTPException(409, f"سند {attachment.original_name} روی سرور موجود نیست؛ بسته صادر نشد")
+    return recipient, tags, case_ids
+
+
+def execute_accounting_export_job(db: Session, job: ExportJob) -> dict:
+    """Worker entry point: run the existing accounting export builder for one queued job."""
+    user = db.get(User, job.created_by)
+    if not user or not user.is_active:
+        raise HTTPException(409, "کاربر ایجادکننده این خروجی غیرفعال یا حذف شده است")
+    try:
+        data = ExportIn.model_validate_json(job.payload)
+    except ValidationError as exc:
+        raise HTTPException(422, "داده‌های کار خروجی معتبر نیست") from exc
+    response = create_export(data=data, idempotency_key=job.idempotency_key, db=db, user=user)
+    headers = response.headers
+    return {"batch_id": headers.get("x-export-batch-id"), "batch_number": headers.get("x-export-batch-number"),
+            "archive_sha256": headers.get("x-export-sha256")}
+
+
+def _export_job_for(db: Session, user: User, job_id: str) -> ExportJob:
+    job = db.get(ExportJob, job_id)
+    if job is None or (user.role == "RECORDER" and job.created_by != user.id):
+        raise HTTPException(404, "کار خروجی یافت نشد")
+    return job
+
+
+@router.post("/accounting/export/jobs", status_code=202)
+def create_export_job(data: ExportIn, idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+                      db: Session = Depends(get_db), user: User = Depends(require_roles(*ACCOUNTING_SEND_ROLES))):
+    """Queue a heavy accounting export; the worker builds the ZIP in the background."""
+    recipient, tags, case_ids = _validate_export_job_request(db, user, data, idempotency_key)
+    payload = {**data.model_dump(mode="json"), "tags": tags}
+    job, created = enqueue_job(db, "accounting_export", payload, user, idempotency_key)
+    if created:
+        log_action(db, user.id, "ENQUEUE_EXPORT", "ExportJob", job.id,
+                   new_value={"kind": "accounting_export", "cases": len(case_ids), "recipient_id": recipient.id})
+        db.commit()
+    return job_dict(job)
+
+
+@router.get("/accounting/export/jobs")
+def list_export_jobs(page: int = Query(default=1, ge=1), page_size: int = Query(default=20, ge=1, le=200),
+                     db: Session = Depends(get_db), user: User = Depends(require_roles(*ACCOUNTING_INBOX_ROLES))):
+    stmt = select(ExportJob)
+    if user.role == "RECORDER":
+        stmt = stmt.where(ExportJob.created_by == user.id)
+    total = db.scalar(stmt.with_only_columns(func.count(ExportJob.id)).order_by(None)) or 0
+    jobs = db.scalars(stmt.order_by(ExportJob.created_at.desc())
+                      .offset((page - 1) * page_size).limit(page_size)).all()
+    return page_result([job_dict(job) for job in jobs], total, page, page_size)
+
+
+@router.get("/accounting/export/jobs/{job_id}")
+def read_export_job(job_id: str, db: Session = Depends(get_db),
+                    user: User = Depends(require_roles(*ACCOUNTING_INBOX_ROLES))):
+    return job_dict(_export_job_for(db, user, job_id))
+
+
+@router.get("/accounting/export/jobs/{job_id}/download")
+def download_export_job(job_id: str, db: Session = Depends(get_db),
+                        user: User = Depends(require_roles(*ACCOUNTING_INBOX_ROLES))):
+    job = _export_job_for(db, user, job_id)
+    if job.status != "DONE":
+        raise HTTPException(409, "خروجی هنوز آماده نیست")
+    try:
+        result = json.loads(job.result or "{}")
+    except ValueError:
+        result = {}
+    batch_id = result.get("batch_id")
+    if not batch_id:
+        raise HTTPException(404, "فایل بسته در مخزن موجود نیست")
+    batch = get_batch_for(db, user, batch_id)
+    if not batch.archive_path or not Path(batch.archive_path).is_file():
+        raise HTTPException(404, "فایل بسته در مخزن موجود نیست؛ بازیابی پشتیبان لازم است")
+    return FileResponse(batch.archive_path, media_type="application/zip", filename=f"{batch.batch_number}.zip",
+                        headers={"X-Export-Batch-Id": batch.id, "X-Export-Batch-Number": batch.batch_number,
+                                 "X-Export-SHA256": batch.archive_sha256 or ""})
+
+
 @router.get("/accounting/batches/{batch_id}")
 def accounting_batch(batch_id: str, db: Session = Depends(get_db), user: User = Depends(require_roles(*ACCOUNTING_INBOX_ROLES))):
     batch = get_batch_for(db, user, batch_id)
@@ -3086,6 +3779,7 @@ def decide_deletion_request(request_id: str, data: DeletionDecisionIn, db: Sessi
 
 
 def _audit_query(entity_type=None, entity_id=None, action=None, from_date=None, to_date=None):
+    validate_report_range(from_date, to_date)
     stmt = select(AuditLog)
     if entity_type: stmt = stmt.where(AuditLog.entity_type == entity_type)
     if entity_id: stmt = stmt.where(AuditLog.entity_id == entity_id)
@@ -3098,15 +3792,23 @@ def _audit_query(entity_type=None, entity_id=None, action=None, from_date=None, 
 @router.get("/audit-logs")
 def audit_logs(entity_type: str | None = None, entity_id: str | None = None, action: str | None = None,
               from_date: datetime | None = None, to_date: datetime | None = None,
-              limit: int = Query(default=100, ge=1, le=500),
+              limit: int = Query(default=100, ge=1, le=500), offset: int = Query(default=0, ge=0),
+              page: int | None = Query(default=None, ge=1), page_size: int | None = Query(default=None, ge=1, le=200),
               db: Session = Depends(get_db), user: User = Depends(require_roles(*MANAGER_ROLES))):
+    paged, resolved_page, resolved_size, resolved_offset = page_window(page, page_size, limit, offset)
     stmt = _audit_query(entity_type, entity_id, action, from_date, to_date)
     names = {u.id: (u.username, u.full_name) for u in db.scalars(select(User)).all()}
-    return [{"id": a.id, "user_id": a.user_id, "username": names.get(a.user_id, (None, None))[0],
-             "full_name": names.get(a.user_id, (None, None))[1], "action": a.action, "entity_type": a.entity_type,
-             "entity_id": a.entity_id, "old_value": a.old_value, "new_value": a.new_value,
-             "created_at": a.created_at, "date_jalali": jalali_date(a.created_at), "time": local_time(a.created_at),
-             "device_id": a.device_id} for a in db.scalars(stmt.order_by(AuditLog.created_at.desc()).limit(limit)).all()]
+    rows = db.scalars(stmt.order_by(AuditLog.created_at.desc())
+                      .offset(resolved_offset).limit(resolved_size)).all()
+    items = [{"id": a.id, "user_id": a.user_id, "username": names.get(a.user_id, (None, None))[0],
+              "full_name": names.get(a.user_id, (None, None))[1], "action": a.action, "entity_type": a.entity_type,
+              "entity_id": a.entity_id, "old_value": a.old_value, "new_value": a.new_value,
+              "created_at": a.created_at, "date_jalali": jalali_date(a.created_at), "time": local_time(a.created_at),
+              "device_id": a.device_id} for a in rows]
+    if not paged:
+        return items
+    total = db.scalar(stmt.with_only_columns(func.count(AuditLog.id)).order_by(None)) or 0
+    return page_result(items, total, resolved_page, resolved_size)
 
 
 @router.get("/audit-logs/retention")
@@ -3136,31 +3838,51 @@ def export_audit_logs(export_format: str = Query(default="csv", alias="format", 
     of the audit trail also has an audit trail.
     """
     stmt = _audit_query(entity_type, entity_id, action, from_date, to_date)
+    report_limit = report_max_rows()
+    if report_limit:
+        stmt = stmt.limit(report_limit + 1)
+    audit_rows = db.scalars(stmt.order_by(AuditLog.created_at.asc())).all()
+    enforce_report_limit(len(audit_rows), "ردیف لاگ")
     names = {u.id: (u.username, u.full_name) for u in db.scalars(select(User)).all()}
     records = [{"id": a.id, "created_at": a.created_at.isoformat(), "user_id": a.user_id,
                 "username": names.get(a.user_id, (None, None))[0], "full_name": names.get(a.user_id, (None, None))[1],
                 "action": a.action, "entity_type": a.entity_type, "entity_id": a.entity_id,
                 "old_value": a.old_value, "new_value": a.new_value, "device_id": a.device_id}
-               for a in db.scalars(stmt.order_by(AuditLog.created_at.asc())).all()]
+               for a in audit_rows]
     stamp = file_stamp()
     if export_format == "json":
-        data = json.dumps(records, ensure_ascii=False, indent=1).encode("utf-8")
+        path = _temp_report_path(".json")
+        try:
+            with open(path, "w", encoding="utf-8") as handle:
+                json.dump(records, handle, ensure_ascii=False, indent=1)
+        except Exception:
+            path.unlink(missing_ok=True)
+            raise
         name, media = f"Gomrok-Audit-{stamp}.json", "application/json"
     else:
-        buffer = io.StringIO()
-        writer = csv.writer(buffer)
-        writer.writerow(["زمان", "کاربر", "نام کامل", "رویداد", "بخش", "شناسه رکورد",
-                         "مقدار قبلی", "مقدار جدید", "دستگاه", "شناسه لاگ"])
-        for r in records:
-            writer.writerow([r["created_at"], r["username"] or "", r["full_name"] or "", r["action"],
-                             r["entity_type"], r["entity_id"], r["old_value"] or "", r["new_value"] or "",
-                             r["device_id"] or "", r["id"]])
-        # The BOM makes Excel open Persian text in the correct encoding.
-        data = ("\ufeff" + buffer.getvalue()).encode("utf-8")
+        path = _temp_report_path(".csv")
+        try:
+            with open(path, "w", encoding="utf-8", newline="") as handle:
+                handle.write("\ufeff")
+                writer = csv.writer(handle)
+                writer.writerow(["زمان", "کاربر", "نام کامل", "رویداد", "بخش", "شناسه رکورد",
+                                 "مقدار قبلی", "مقدار جدید", "دستگاه", "شناسه لاگ"])
+                for r in records:
+                    writer.writerow([safe_csv_cell(r["created_at"]), safe_csv_cell(r["username"] or ""),
+                                     safe_csv_cell(r["full_name"] or ""), safe_csv_cell(r["action"]),
+                                     safe_csv_cell(r["entity_type"]), safe_csv_cell(r["entity_id"]),
+                                     safe_csv_cell(r["old_value"] or ""), safe_csv_cell(r["new_value"] or ""),
+                                     safe_csv_cell(r["device_id"] or ""), safe_csv_cell(r["id"])])
+        except Exception:
+            path.unlink(missing_ok=True)
+            raise
         name, media = f"Gomrok-Audit-{stamp}.csv", "text/csv; charset=utf-8"
-    log_action(db, user.id, "EXPORT_AUDIT", "AuditLog", "export", new_value={
-        "file": name, "format": export_format, "rows": len(records),
-        "from": from_date.isoformat() if from_date else None, "to": to_date.isoformat() if to_date else None})
-    db.commit()
-    return StreamingResponse(io.BytesIO(data), media_type=media,
-                             headers={"Content-Disposition": f'attachment; filename="{name}"'})
+    try:
+        log_action(db, user.id, "EXPORT_AUDIT", "AuditLog", "export", new_value={
+            "file": name, "format": export_format, "rows": len(records),
+            "from": from_date.isoformat() if from_date else None, "to": to_date.isoformat() if to_date else None})
+        db.commit()
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
+    return _stream_file_response(path, media, name)

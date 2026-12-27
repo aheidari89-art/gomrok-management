@@ -1,5 +1,17 @@
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from pydantic import Field
+from pydantic import Field, field_validator
+
+
+def normalize_database_url(value: str) -> str:
+    """Use the installed psycopg 3 driver for standard PostgreSQL URL schemes."""
+    if not isinstance(value, str):
+        return value
+    text = value.strip()
+    if text.startswith("postgres://"):
+        text = "postgresql://" + text[len("postgres://"):]
+    if text.startswith("postgresql://"):
+        return "postgresql+psycopg://" + text[len("postgresql://"):]
+    return text
 
 
 class Settings(BaseSettings):
@@ -38,6 +50,11 @@ class Settings(BaseSettings):
     # Error monitoring (Sentry). Empty disables it.
     sentry_dsn: str = ""
     sentry_traces_sample_rate: float = 0.0
+    # Shared Redis store for rate limits across API workers and systems. Empty keeps
+    # the PostgreSQL/in-memory fallback (local development and tests).
+    redis_url: str = ""
+    rate_limit_redis_prefix: str = "gomrok:rate_limit"
+    redis_socket_timeout_seconds: float = 1.0
     # Per-client-IP request limit for /api paths, in a one-minute window. 0 disables it.
     rate_limit_per_minute: int = 600
     # Stricter per-client-IP limit for expensive actions (backup, file exports, AI diagnosis).
@@ -48,8 +65,17 @@ class Settings(BaseSettings):
     trusted_proxies: str = ""
     # API requests slower than this are recorded in the error monitor. 0 disables slow-request capture.
     slow_request_ms: int = 1500
+    # Keep slow-request ranking queries bounded to this many rows by default.
+    slow_request_top_default: int = 20
     # Short in-process cache for expensive report calculations; cleared after every commit.
     report_cache_seconds: int = 15
+    # Precomputed report summaries shared by all workers through the system database.
+    # Any write clears them; 0 turns the shared summary cache off.
+    report_summary_seconds: int = 60
+    report_summary_max_bytes: int = 1_000_000
+    # Report limits: maximum date span (days) and maximum rows in one report or export.
+    report_max_range_days: int = 366
+    report_max_rows: int = 50_000
     # Multi-system mode: registry lives in the main database, each extra system has its own database
     # (SQLite file or PostgreSQL database) and its own folder for documents/exports under this directory.
     systems_dir: str = "./var/systems"
@@ -57,8 +83,21 @@ class Settings(BaseSettings):
     default_system_name: str = "سامانه اصلی"
     # Optional admin PostgreSQL URL with CREATEDB permission used when creating a new system database.
     systems_admin_database_url: str = ""
+    # Per-worker SQLAlchemy connection pool for PostgreSQL (tune with the worker count).
+    db_pool_size: int = 10
+    db_max_overflow: int = 20
+    db_pool_timeout: int = 30
+    db_pool_recycle: int = 1800
+    # Start the automatic-backup and export-job loops in this process. Docker turns this off
+    # on the API workers and runs the dedicated `worker` service instead.
+    run_background_jobs: bool = True
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    @field_validator("database_url", "systems_admin_database_url", mode="before")
+    @classmethod
+    def _normalize_database_urls(cls, value):
+        return normalize_database_url(value)
 
     @property
     def cors_origin_list(self) -> list[str]:

@@ -1,14 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, getApiBase } from './services/api';
+import { desktopBridge } from './platform/desktop';
 
+export { desktopBridge };
 type DesktopDiag = { edition?: string; backendExe?: string; backendExists?: boolean; running?: boolean; startupError?: string; logPath?: string; logTail?: string; databasePath?: string; dataFolder?: string };
-type DesktopBridge = { platform?: string; backendOrigin?: string; edition?: string; diagnostics?: () => Promise<DesktopDiag> };
 type Check = { key: string; label: string; ok: boolean | null; detail: string; fix?: string };
 type Diagnosis = { cause: string; steps: string[]; severity: string };
-
-export function desktopBridge(): DesktopBridge | undefined {
-  return (window as unknown as { gomrokDesktop?: DesktopBridge }).gomrokDesktop;
-}
 
 /** Local checks that work without signing in: bundled service file, service process and API connection. */
 export async function runConnectionChecks(): Promise<{ checks: Check[]; log: string }> {

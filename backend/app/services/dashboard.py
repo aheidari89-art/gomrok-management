@@ -86,11 +86,63 @@ def _month_key(moment: datetime) -> str:
     return (stored_jalali_date(moment) or "")[:7]
 
 
-def build_dashboard(cases: list[dict], expenses: list[dict], receipts: list[dict], open_debt_rial: int,
-                    period: str, anchor_jalali: tuple[int, int, int]) -> dict:
-    jy, jm, jd = anchor_jalali
+def dashboard_periods(period: str, anchor_jalali: tuple[int, int, int]) -> tuple[dict, dict, list[dict]]:
+    """Current period, previous period and the 12 trend months with Gregorian bounds."""
+    jy, jm, _jd = anchor_jalali
     current = _period(period, jy, jm)
     previous = _previous_period(period, jy, jm)
+    trend_start = _shift_month(jy, jm, -(TREND_MONTHS - 1))
+    trend = []
+    for index in range(TREND_MONTHS):
+        year, month = _shift_month(*trend_start, index)
+        bounds = _period("month", year, month)
+        trend.append({"key": f"{year:04d}/{month:02d}", "start": bounds["start"], "end": bounds["end"]})
+    return current, previous, trend
+
+
+def build_dashboard_from_aggregates(period: str, anchor_jalali: tuple[int, int, int],
+                                    current_totals: dict, previous_totals: dict,
+                                    trend_totals: dict[str, dict], open_debt_rial: int) -> dict:
+    """Build the dashboard from totals already grouped in SQL by the caller."""
+    jy, jm, jd = anchor_jalali
+    current, previous, trend_months = dashboard_periods(period, anchor_jalali)
+
+    def totals(values: dict) -> dict:
+        return {key: int(values.get(key, 0) or 0) for key in ("case_count", "expenses_rial", "receipts_rial")}
+
+    current_values = totals(current_totals)
+    previous_values = totals(previous_totals)
+
+    def card(value: int, previous_value: int | None = None) -> dict:
+        return {"value": value, "previous": previous_value,
+                "delta_percent": delta_percent(value, previous_value)}
+
+    cards = {key: card(current_values[key], previous_values[key])
+             for key in ("case_count", "expenses_rial", "receipts_rial")}
+    cards["balance_rial"] = card(cards["receipts_rial"]["value"] - cards["expenses_rial"]["value"],
+                                 cards["receipts_rial"]["previous"] - cards["expenses_rial"]["previous"])
+    cards["open_debt_rial"] = card(int(open_debt_rial or 0))
+
+    trend = []
+    for month in trend_months:
+        key = month["key"]
+        values = totals(trend_totals.get(key, {}))
+        trend.append({"key": key, "label": _month_label(key), **values})
+
+    return {
+        "period": period,
+        "anchor_jalali": f"{jy:04d}/{jm:02d}/{jd:02d}",
+        "current": {key: current[key] for key in ("label", "from_jalali", "to_jalali")},
+        "previous": {key: previous[key] for key in ("label", "from_jalali", "to_jalali")},
+        "cards": cards,
+        "trend": trend,
+    }
+
+
+def build_dashboard(cases: list[dict], expenses: list[dict], receipts: list[dict], open_debt_rial: int,
+                    period: str, anchor_jalali: tuple[int, int, int]) -> dict:
+    """Compatibility helper for callers that already have event rows in memory."""
+    current, previous, trend_months = dashboard_periods(period, anchor_jalali)
 
     def totals(start: date, end: date) -> dict:
         return {
@@ -99,39 +151,18 @@ def build_dashboard(cases: list[dict], expenses: list[dict], receipts: list[dict
             "receipts_rial": _sum_period(receipts, start, end),
         }
 
-    current_totals = totals(current["start"], current["end"])
-    previous_totals = totals(previous["start"], previous["end"])
-
-    def card(value: int, previous_value: int | None = None) -> dict:
-        return {"value": value, "previous": previous_value,
-                "delta_percent": delta_percent(value, previous_value)}
-
-    cards = {key: card(current_totals[key], previous_totals[key])
-             for key in ("case_count", "expenses_rial", "receipts_rial")}
-    cards["balance_rial"] = card(cards["receipts_rial"]["value"] - cards["expenses_rial"]["value"],
-                                 cards["receipts_rial"]["previous"] - cards["expenses_rial"]["previous"])
-    cards["open_debt_rial"] = card(int(open_debt_rial or 0))
-
-    trend_start = _shift_month(jy, jm, -(TREND_MONTHS - 1))
-    trend_keys = [f"{y:04d}/{m:02d}" for y, m in (_shift_month(*trend_start, i) for i in range(TREND_MONTHS))]
-    trend = {key: {"key": key, "label": _month_label(key), "case_count": 0,
-                   "expenses_rial": 0, "receipts_rial": 0} for key in trend_keys}
+    trend_totals = {month["key"]: {"case_count": 0, "expenses_rial": 0, "receipts_rial": 0}
+                    for month in trend_months}
 
     def fill_trend(events: list[dict], field: str, count: bool = False) -> None:
         for item in events:
-            row = trend.get(_month_key(item["at"]))
+            row = trend_totals.get(_month_key(item["at"]))
             if row is not None:
                 row[field] += 1 if count else item["amount_rial"]
 
     fill_trend(cases, "case_count", count=True)
     fill_trend(expenses, "expenses_rial")
     fill_trend(receipts, "receipts_rial")
-
-    return {
-        "period": period,
-        "anchor_jalali": f"{jy:04d}/{jm:02d}/{jd:02d}",
-        "current": {key: current[key] for key in ("label", "from_jalali", "to_jalali")},
-        "previous": {key: previous[key] for key in ("label", "from_jalali", "to_jalali")},
-        "cards": cards,
-        "trend": [trend[key] for key in trend_keys],
-    }
+    return build_dashboard_from_aggregates(
+        period, anchor_jalali, totals(current["start"], current["end"]),
+        totals(previous["start"], previous["end"]), trend_totals, int(open_debt_rial or 0))

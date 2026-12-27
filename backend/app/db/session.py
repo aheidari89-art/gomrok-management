@@ -1,7 +1,7 @@
 from fastapi import Request
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
-from app.core.config import settings
+from app.core.config import normalize_database_url, settings
 
 
 def install_sqlite_pragmas(target_engine) -> None:
@@ -16,17 +16,29 @@ def install_sqlite_pragmas(target_engine) -> None:
     def _on_connect(dbapi_connection, _record):
         cursor = dbapi_connection.cursor()
         try:
+            # Keep the rollback journal explicitly: even a file previously switched to WAL
+            # goes back to one self-contained file after the next connection opens.
+            cursor.execute("PRAGMA journal_mode=DELETE")
             cursor.execute("PRAGMA busy_timeout=8000")
         finally:
             cursor.close()
 
 
 def make_engine(database_url: str):
+    database_url = normalize_database_url(database_url)
     is_sqlite = database_url.startswith("sqlite")
-    connect_args = {"check_same_thread": False} if is_sqlite else {}
-    target = create_engine(database_url, pool_pre_ping=True, connect_args=connect_args)
     if is_sqlite:
+        target = create_engine(database_url, pool_pre_ping=True, connect_args={"check_same_thread": False})
         install_sqlite_pragmas(target)
+    else:
+        # Several uvicorn workers share the PostgreSQL server; each worker keeps a small pool.
+        # Capacity rule: API_WORKERS * (DB_POOL_SIZE + DB_MAX_OVERFLOW) + worker pool +
+        # maintenance connections must stay below POSTGRES_MAX_CONNECTIONS.
+        target = create_engine(database_url, pool_pre_ping=True,
+                               pool_size=max(1, int(settings.db_pool_size)),
+                               max_overflow=max(0, int(settings.db_max_overflow)),
+                               pool_timeout=max(1, int(settings.db_pool_timeout)),
+                               pool_recycle=max(60, int(settings.db_pool_recycle)))
     return target
 
 

@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, BigInteger, Numeric, String, Text, UniqueConstraint, Index
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, BigInteger, Numeric, String, Text, UniqueConstraint, Index, false, func, true
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.base import Base
 
@@ -67,7 +67,9 @@ class ExpenseCategory(Base):
 
 class TruckCase(Base):
     __tablename__ = "truck_cases"
-    __table_args__ = (Index("ix_cases_plate_entry", "tractor_plate", "entry_at"),)
+    __table_args__ = (Index("ix_cases_plate_entry", "tractor_plate", "entry_at"),
+                      Index("ix_cases_created_entry", "created_by", "entry_at"),
+                      Index("ix_cases_updated_at", "updated_at"))
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     case_number: Mapped[str] = mapped_column(String(40), unique=True, index=True)
     tractor_plate: Mapped[str] = mapped_column(String(32), index=True)
@@ -93,7 +95,10 @@ class TruckCase(Base):
 
 class Expense(Base):
     __tablename__ = "expenses"
-    __table_args__ = (UniqueConstraint("client_uuid", name="uq_expenses_client_uuid"), Index("ix_expenses_case_date", "truck_case_id", "occurred_at"))
+    __table_args__ = (UniqueConstraint("client_uuid", name="uq_expenses_client_uuid"),
+                      Index("ix_expenses_case_active_date", "truck_case_id", "is_deleted", "occurred_at"),
+                      Index("ix_expenses_updated_at", "updated_at"),
+                      Index("ix_expenses_deleted_updated", "is_deleted", "updated_at"))
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     client_uuid: Mapped[str] = mapped_column(String(36), nullable=False)
     client_payload_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -121,7 +126,9 @@ class Expense(Base):
 class Receipt(Base):
     __tablename__ = "receipts"
     __table_args__ = (UniqueConstraint("client_uuid", name="uq_receipts_client_uuid"),
-                      Index("ix_receipts_case_date", "truck_case_id", "occurred_at"))
+                      Index("ix_receipts_case_active_date", "truck_case_id", "is_deleted", "occurred_at"),
+                      Index("ix_receipts_updated_at", "updated_at"),
+                      Index("ix_receipts_deleted_updated", "is_deleted", "updated_at"))
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     client_uuid: Mapped[str] = mapped_column(String(36), nullable=False)
     client_payload_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -199,7 +206,8 @@ class BankReconciliation(Base):
 class Attachment(Base):
     __tablename__ = "attachments"
     __table_args__ = (UniqueConstraint("truck_case_id", "expense_id", "checksum", name="uq_attachment_case_expense_checksum"),
-                      Index("ix_attachment_case", "truck_case_id"), Index("ix_attachment_expense", "expense_id"))
+                      Index("ix_attachment_case", "truck_case_id"), Index("ix_attachment_expense", "expense_id"),
+                      Index("ix_attachments_uploaded_at", "uploaded_at"))
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     truck_case_id: Mapped[str] = mapped_column(ForeignKey("truck_cases.id"), index=True)
     expense_id: Mapped[str | None] = mapped_column(ForeignKey("expenses.id"), nullable=True)
@@ -379,8 +387,8 @@ class AppSystem(Base):
     name: Mapped[str] = mapped_column(String(160))
     # SQLAlchemy URL of this system's own database; for the default system it equals DATABASE_URL.
     database_url: Mapped[str] = mapped_column(Text)
-    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
-    is_default: Mapped[bool] = mapped_column(Boolean, default=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
+    is_default: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
@@ -388,17 +396,22 @@ class AppSystem(Base):
 class SystemMembership(Base):
     """Which users belong to a system and with which role (snapshot of the tenant user account)."""
     __tablename__ = "system_memberships"
-    __table_args__ = (UniqueConstraint("system_id", "user_id", name="uq_system_memberships_user"),
-                      UniqueConstraint("system_id", "username", name="uq_system_memberships_username"))
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     system_id: Mapped[str] = mapped_column(ForeignKey("systems.id", ondelete="CASCADE"), index=True)
     user_id: Mapped[str] = mapped_column(String(36), index=True)
     username: Mapped[str] = mapped_column(String(80))
     full_name: Mapped[str] = mapped_column(String(160))
-    role: Mapped[str] = mapped_column(String(30), default="RECORDER")
-    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    role: Mapped[str] = mapped_column(String(30), default="RECORDER", server_default="RECORDER")
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+    __table_args__ = (
+        UniqueConstraint("system_id", "user_id", name="uq_system_memberships_user"),
+        UniqueConstraint("system_id", "username", name="uq_system_memberships_username"),
+        # A username belongs to exactly one system, regardless of letter case and concurrent requests.
+        Index("uq_system_memberships_username_global", "username", unique=True),
+        Index("uq_system_memberships_username_ci", func.lower(username), unique=True),
+    )
 
 
 class ErrorEvent(Base):
@@ -423,3 +436,38 @@ class ErrorEvent(Base):
     sync_info: Mapped[str | None] = mapped_column(Text, nullable=True)
     context_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+
+class ApiRateLimit(Base):
+    """Shared fixed-window rate-limit counter for all API workers on PostgreSQL."""
+    __tablename__ = "api_rate_limits"
+    bucket: Mapped[str] = mapped_column(String(60), primary_key=True)
+    key: Mapped[str] = mapped_column(String(200), primary_key=True)
+    window_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    hits: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+
+class ReportSummary(Base):
+    """Precomputed JSON summary of a report shared by all API workers of one system."""
+    __tablename__ = "report_summaries"
+    cache_key: Mapped[str] = mapped_column(String(128), primary_key=True)
+    payload: Mapped[str] = mapped_column(Text, nullable=False)
+    expires_epoch: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ExportJob(Base):
+    """Queued heavy export, one queue per system database; a worker claims jobs with SKIP LOCKED."""
+    __tablename__ = "export_jobs"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(40), nullable=False, default="accounting_export")
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="PENDING", index=True)
+    payload: Mapped[str] = mapped_column(Text, nullable=False)
+    idempotency_key: Mapped[str | None] = mapped_column(String(100), nullable=True, unique=True)
+    created_by: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    result: Mapped[str | None] = mapped_column(Text, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

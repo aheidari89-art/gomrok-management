@@ -8,7 +8,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -18,10 +18,17 @@ from app.core.security import require_roles
 from app.db.session import get_db
 from app.models import User
 from app.services.errors import get_error_group
-from app.services.tenancy import tenant_export_dir, tenant_upload_dir
+from app.services.tenancy import DEFAULT_SYSTEM_ID, tenant_export_dir, tenant_upload_dir
 
 router = APIRouter(prefix="/admin")
 admin_only = require_roles("ADMIN")
+
+
+def default_system_admin(request: Request, user: User = Depends(admin_only)) -> User:
+    """The shared service log and AI settings belong to the platform (default system) admin."""
+    if getattr(request.state, "system_id", DEFAULT_SYSTEM_ID) != DEFAULT_SYSTEM_ID:
+        raise HTTPException(403, "این بخش فقط برای مدیر سیستم اصلی مجاز است")
+    return user
 
 
 def _ai_token() -> str:
@@ -65,7 +72,7 @@ def diagnostics(db: Session = Depends(get_db), user: User = Depends(admin_only))
 
 
 @router.get("/service-log")
-def service_log(lines: int = 200, user: User = Depends(admin_only)):
+def service_log(lines: int = 200, user: User = Depends(default_system_admin)):
     lines = max(10, min(lines, 2000))
     log = Path(settings.service_log_file)
     if not log.exists():
@@ -79,7 +86,7 @@ class AiSettingsIn(BaseModel):
 
 
 @router.post("/ai-settings")
-def save_ai_settings(data: AiSettingsIn, user: User = Depends(admin_only)):
+def save_ai_settings(data: AiSettingsIn, user: User = Depends(default_system_admin)):
     path = Path(settings.ai_settings_file)
     path.write_text(json.dumps({"token": data.token.strip()}), "utf-8")
     try:

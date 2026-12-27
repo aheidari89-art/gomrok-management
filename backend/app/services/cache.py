@@ -2,7 +2,8 @@
 
 Any database commit clears the cache in this process, so a change made through
 the API is visible immediately. TTL limits staleness when another worker
-process changes the database.
+process changes the database. Commits also clear the shared precomputed report
+summaries in the system database, so all workers see the change immediately.
 """
 from __future__ import annotations
 
@@ -10,7 +11,7 @@ from copy import deepcopy
 from threading import Lock
 from time import monotonic
 
-from sqlalchemy import event
+from sqlalchemy import event, text
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -54,6 +55,22 @@ class TTLCache:
 report_cache = TTLCache(settings.report_cache_seconds)
 
 
+def _clear_persisted_summaries(session) -> None:
+    """Delete precomputed summaries from this system database after a write commit."""
+    try:
+        bind = session.get_bind()
+        if bind is None:
+            return
+        with bind.begin() as connection:
+            connection.execute(text("DELETE FROM report_summaries"))
+    except Exception:
+        # The table may not exist yet (for example in the main registry database).
+        pass
+
+
 @event.listens_for(Session, "after_commit")
-def _clear_report_cache_on_commit(_session) -> None:
+def _clear_report_cache_on_commit(session) -> None:
     report_cache.clear()
+    if session.info.get("skip_report_summary_invalidation"):
+        return
+    _clear_persisted_summaries(session)

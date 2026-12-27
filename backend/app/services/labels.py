@@ -18,6 +18,8 @@ from sqlalchemy.orm import Session
 from app.models import SystemLabel, utcnow
 
 MAX_LABEL_LENGTH = 120
+_UNSAFE_LABEL = re.compile(r"[<>\x00-\x1f\x7f]")
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 DEFAULT_LABELS: dict[str, str] = {
     "truck": "تریلی",
     "case": "پرونده",
@@ -33,11 +35,20 @@ DEFAULT_LABELS: dict[str, str] = {
 _current_labels: ContextVar[dict[str, str] | None] = ContextVar("current_labels", default=None)
 
 
+def _safe_label(key: str, value: str | None) -> str:
+    """Return a stored label only when it is safe for HTML, PDF and Excel output."""
+    text = ("" if value is None else str(value)).strip()
+    if (not text or len(text) > MAX_LABEL_LENGTH or _UNSAFE_LABEL.search(text)
+            or text.startswith(_FORMULA_PREFIXES)):
+        return DEFAULT_LABELS[key]
+    return text
+
+
 def load_labels(db: Session) -> dict[str, str]:
     """Current labels of one system: stored values merged over the defaults."""
     rows = db.scalars(select(SystemLabel)).all()
     stored = {row.key: row.value for row in rows if row.key in DEFAULT_LABELS}
-    return {key: (stored.get(key) or default) for key, default in DEFAULT_LABELS.items()}
+    return {key: _safe_label(key, stored.get(key)) for key in DEFAULT_LABELS}
 
 
 def ensure_system_labels(db: Session) -> bool:
@@ -76,6 +87,8 @@ def save_system_labels(db: Session, updates: dict[str, str], updated_by: str | N
         value = ("" if raw is None else str(raw)).strip()
         if len(value) > MAX_LABEL_LENGTH:
             raise HTTPException(422, f"عنوان «{DEFAULT_LABELS[key]}» حداکثر {MAX_LABEL_LENGTH} نویسه باشد")
+        if _UNSAFE_LABEL.search(value) or value.startswith(_FORMULA_PREFIXES):
+            raise HTTPException(422, f"عنوان «{DEFAULT_LABELS[key]}» شامل نویسه غیرمجاز است")
         value = value or DEFAULT_LABELS[key]
         row = existing.get(key)
         if row is None:

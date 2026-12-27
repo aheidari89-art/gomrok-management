@@ -14,18 +14,24 @@ function escapeRegExp(value: string) {
 
 function rebuild() {
   if (!current) { pattern = null; replacements = {}; return; }
-  const pairs = Object.keys(current.defaults)
-    .filter(key => current!.labels[key] && current!.labels[key] !== current!.defaults[key])
-    .map(key => [current!.defaults[key], current!.labels[key]] as const);
+  const { labels, defaults } = current;
+  const pairs = Object.keys(defaults)
+    .filter(key => labels[key] && labels[key] !== defaults[key])
+    .map(key => [defaults[key], labels[key]] as const);
   const all: Record<string, string> = {};
   for (const [from, to] of pairs) all[from] = to;
-  // Protect custom values that themselves contain a default title (keeps tr(tr(x)) stable).
+  // Keep custom titles that contain a default title, so tr(tr(text)) stays stable.
+  const defaultValueList = Object.values(defaults);
   for (const [, to] of pairs) {
-    if (!(to in all) && Object.keys(current.defaults).some(key => to.includes(current!.defaults[key]))) all[to] = to;
+    if (!(to in all) && defaultValueList.some(value => to.includes(value))) all[to] = to;
   }
   const tokens = Object.keys(all).sort((a, b) => b.length - a.length);
   replacements = all;
   pattern = tokens.length ? new RegExp(tokens.map(escapeRegExp).join('|'), 'g') : null;
+}
+
+function escapeHtml(value: string) {
+  return value.replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch] ?? ch));
 }
 
 /** Replace default titles with this system's titles in one pass. Safe when called twice. */
@@ -34,11 +40,17 @@ export function tr(text: string): string {
   return text.replace(pattern, match => replacements[match] ?? match);
 }
 
-export function setActiveLabels(data: LabelSet | null) {
+/** Localize print HTML: replacement titles are escaped so a custom title cannot inject markup. */
+export function trHtml(text: string): string {
+  if (!text || !pattern) return text;
+  return text.replace(pattern, match => escapeHtml(replacements[match] ?? match));
+}
+
+export function setActiveLabels(data: LabelSet | null, slug?: string) {
   current = data;
   rebuild();
   if (!data) return;
-  try { localStorage.setItem(`${CACHE_PREFIX}${getSystemSlug() || 'default'}`, JSON.stringify(data)); } catch { /* storage unavailable */ }
+  try { localStorage.setItem(`${CACHE_PREFIX}${slug || getSystemSlug() || 'default'}`, JSON.stringify(data)); } catch { /* storage unavailable */ }
 }
 
 export function loadCachedLabels(slug?: string): LabelSet | null {

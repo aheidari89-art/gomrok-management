@@ -213,10 +213,10 @@ export default function GlobalSearchPage({ onOpenCase, onOpenBanks }: {
       </div>
 
       {showAdvanced && <div className="search-filters">
-        <Field label={tr("شماره پرونده")}><input value={filters.case_number} onChange={e => update('case_number', e.target.value)} placeholder="مثلاً TR-1405-0001" /></Field>
+        <Field label="شماره پرونده"><input value={filters.case_number} onChange={e => update('case_number', e.target.value)} placeholder="مثلاً TR-1405-0001" /></Field>
         <Field label="پلاک"><input value={filters.plate} onChange={e => update('plate', e.target.value)} placeholder="بخشی از پلاک…" /></Field>
-        <Field label={tr("صاحب بار")}><input list="global-search-owners" value={filters.owner} onChange={e => update('owner', e.target.value)} placeholder={tr("نام صاحب بار…")} /></Field>
-        <Field label={tr("حساب بانکی")}><input list="global-search-accounts" value={filters.account} onChange={e => update('account', e.target.value)} placeholder="عنوان حساب یا بانک…" /></Field>
+        <Field label="صاحب بار"><input list="global-search-owners" value={filters.owner} onChange={e => update('owner', e.target.value)} placeholder={tr("نام صاحب بار…")} /></Field>
+        <Field label="حساب بانکی"><input list="global-search-accounts" value={filters.account} onChange={e => update('account', e.target.value)} placeholder="عنوان حساب یا بانک…" /></Field>
         <Field label="از تاریخ شمسی"><JalaliDateInput value={filters.date_from} onChange={value => update('date_from', value)} /></Field>
         <Field label="تا تاریخ شمسی"><JalaliDateInput value={filters.date_to} onChange={value => update('date_to', value)} /></Field>
         <Field label="کمینه مبلغ (ریال)"><input dir="ltr" inputMode="numeric" value={filters.amount_min} onChange={e => update('amount_min', e.target.value)} placeholder="۰" /></Field>

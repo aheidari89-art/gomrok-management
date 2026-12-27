@@ -4,7 +4,15 @@ The desktop build runs with ENVIRONMENT=development and uses create_all instead 
 Alembic, so anything a migration adds beyond the ORM metadata (triggers, constraint
 changes on existing databases) must also be applied here, idempotently.
 """
+import logging
+
 from sqlalchemy import inspect, text
+
+log = logging.getLogger("gomrok")
+
+GLOBAL_USERNAME_INDEX = "uq_system_memberships_username_global"
+GLOBAL_USERNAME_CI_INDEX = "uq_system_memberships_username_ci"
+DEFAULT_SYSTEM_ID = "00000000-0000-0000-0000-000000000001"
 
 OLD_ATTACHMENT_UNIQUE = "uq_attachment_case_checksum"
 NEW_ATTACHMENT_UNIQUE = "uq_attachment_case_expense_checksum"
@@ -194,6 +202,109 @@ def ensure_followup_schema(connection) -> None:
     connection.execute(text("DROP TABLE receivable_followups_old"))
 
 
+def cleanup_duplicate_memberships(connection) -> int:
+    """Keep the oldest membership for each case-insensitive username and normalize stored usernames.
+
+    A duplicate membership is the same username (after trim/lower) in more than one system.
+    The oldest row keeps the username; the default system and row id break timestamp ties.
+    """
+    insp = inspect(connection)
+    tables = set(insp.get_table_names())
+    if "system_memberships" not in tables:
+        return 0
+    default_id = None
+    if "systems" in tables:
+        default_id = connection.execute(text(
+            "SELECT id FROM systems WHERE is_default = :flag LIMIT 1"), {"flag": True}).scalar()
+    rows = connection.execute(text(
+        "SELECT id, system_id, username, created_at FROM system_memberships"
+    )).mappings().all()
+    if not rows:
+        return 0
+
+    def priority(row):
+        created = row["created_at"]
+        return ((row["username"] or "").strip().lower(), str(created) if created is not None else "",
+                0 if default_id and row["system_id"] == default_id else 1, str(row["id"]))
+
+    keep: dict[str, dict] = {}
+    duplicates: list[str] = []
+    for row in sorted(rows, key=priority):
+        key = (row["username"] or "").strip().lower()
+        if key in keep:
+            duplicates.append(row["id"])
+        else:
+            keep[key] = row
+    for row_id in duplicates:
+        connection.execute(text("DELETE FROM system_memberships WHERE id = :id"), {"id": row_id})
+    for key, row in keep.items():
+        if (row["username"] or "") != key:
+            connection.execute(text("UPDATE system_memberships SET username = :username WHERE id = :id"),
+                               {"username": key, "id": row["id"]})
+    if duplicates:
+        log.warning("removed %d duplicate system membership row(s)", len(duplicates))
+    return len(duplicates)
+
+
+NEW_QUERY_INDEXES = (
+    ("ix_cases_created_entry", "truck_cases", ("created_by", "entry_at")),
+    ("ix_cases_updated_at", "truck_cases", ("updated_at",)),
+    ("ix_expenses_case_active_date", "expenses", ("truck_case_id", "is_deleted", "occurred_at")),
+    ("ix_expenses_updated_at", "expenses", ("updated_at",)),
+    ("ix_expenses_deleted_updated", "expenses", ("is_deleted", "updated_at")),
+    ("ix_receipts_case_active_date", "receipts", ("truck_case_id", "is_deleted", "occurred_at")),
+    ("ix_receipts_updated_at", "receipts", ("updated_at",)),
+    ("ix_receipts_deleted_updated", "receipts", ("is_deleted", "updated_at")),
+    ("ix_attachments_uploaded_at", "attachments", ("uploaded_at",)),
+)
+QUERY_INDEXES = NEW_QUERY_INDEXES + (
+    ("ix_bank_lines_account_date", "bank_lines", ("bank_account", "occurred_at")),
+)
+REPLACED_QUERY_INDEXES = (
+    ("ix_expenses_case_date", "expenses"),
+    ("ix_receipts_case_date", "receipts"),
+)
+
+
+def ensure_query_indexes(connection) -> None:
+    """Create the composite/date indexes idempotently for create_all (desktop) databases.
+
+    Existing SQLite files are not altered by create_all, so missing indexes are added here.
+    The old two-column case/date indexes are dropped after their wider replacement exists.
+    """
+    insp = inspect(connection)
+    tables = set(insp.get_table_names())
+    for name, table, columns in QUERY_INDEXES:
+        if table not in tables:
+            continue
+        existing_columns = {column["name"] for column in insp.get_columns(table)}
+        if not set(columns) <= existing_columns:
+            continue
+        cols = ", ".join(columns)
+        connection.execute(text(f"CREATE INDEX IF NOT EXISTS {name} ON {table} ({cols})"))
+    for old_name, table in REPLACED_QUERY_INDEXES:
+        if table not in tables:
+            continue
+        existing_columns = {column["name"] for column in insp.get_columns(table)}
+        required = {"truck_case_id", "is_deleted", "occurred_at"}
+        if not required <= existing_columns:
+            continue
+        connection.execute(text(f"DROP INDEX IF EXISTS {old_name}"))
+
+
+def ensure_global_username_uniqueness(connection) -> int:
+    """Enforce one membership per username in the database across all systems (case-insensitive)."""
+    insp = inspect(connection)
+    if "system_memberships" not in insp.get_table_names():
+        return 0
+    removed = cleanup_duplicate_memberships(connection)
+    connection.execute(text(
+        f"CREATE UNIQUE INDEX IF NOT EXISTS {GLOBAL_USERNAME_INDEX} ON system_memberships (username)"))
+    connection.execute(text(
+        f"CREATE UNIQUE INDEX IF NOT EXISTS {GLOBAL_USERNAME_CI_INDEX} ON system_memberships (lower(username))"))
+    return removed
+
+
 def apply_development_guards(engine) -> None:
     """Bring a create_all database (desktop) up to the guarantees Alembic gives production."""
     from alembic.migration import MigrationContext
@@ -215,3 +326,7 @@ def apply_development_guards(engine) -> None:
         ensure_bank_line_columns(connection)
         ensure_accounting_columns(connection)
         ensure_case_columns(connection)
+    with engine.begin() as connection:
+        ensure_query_indexes(connection)
+    with engine.begin() as connection:
+        ensure_global_username_uniqueness(connection)

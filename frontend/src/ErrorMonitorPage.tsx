@@ -15,6 +15,12 @@ type ErrorEvent = {
   system?: string | null; user_agent?: string | null; sync_info?: string | null; context?: string | null;
 };
 type ErrorDetail = ErrorGroup & { events: ErrorEvent[] };
+type SlowRequest = {
+  id: string; ref: string; at: string; method?: string | null; path: string;
+  status_code?: number | null; duration_ms?: number | null; user?: string | null; context?: string | null;
+};
+type SlowPath = { method?: string | null; path: string; count: number; max_duration_ms: number; avg_duration_ms: number };
+type Slowest = { threshold_ms: number; window_hours?: number | null; total_slow: number; items: SlowRequest[]; by_path: SlowPath[] };
 type Diagnosis = { cause: string; steps: string[]; severity: string; group_id?: string };
 
 const SOURCES: Record<string, string> = { server: 'سرور', app: 'برنامه', sync: 'همگام‌سازی', slow: 'درخواست کند' };
@@ -39,6 +45,12 @@ export default function ErrorMonitorPage() {
   const [detail, setDetail] = useState<ErrorDetail | null>(null);
   const [busy, setBusy] = useState('');
   const [suggestion, setSuggestion] = useState<Diagnosis | null>(null);
+  const [slowest, setSlowest] = useState<Slowest | null>(null);
+
+  const loadSlowest = useCallback(async () => {
+    try { setSlowest(await api<Slowest>('/admin/errors/slowest?limit=10')); }
+    catch { /* the ranking stays empty when nothing is recorded yet */ }
+  }, []);
 
   const params = useCallback(() => {
     const p = new URLSearchParams();
@@ -53,9 +65,10 @@ export default function ErrorMonitorPage() {
     try {
       const p = params(); p.set('limit', '200');
       setItems(await api<ErrorGroup[]>(`/admin/errors?${p}`));
+      void loadSlowest();
     } catch (e: any) { setMessage(e?.message || 'دریافت فهرست خطاها انجام نشد.'); }
     finally { setLoading(false); }
-  }, [params]);
+  }, [params, loadSlowest]);
   useEffect(() => { void load(); }, [load]);
 
   async function openDetail(item: ErrorGroup) {
@@ -109,6 +122,26 @@ export default function ErrorMonitorPage() {
         <button className="secondary" onClick={() => exportList('csv')} disabled={!!busy}>{busy === 'export-csv' ? '…' : 'خروجی CSV'}</button>
         <button className="secondary" onClick={() => exportList('json')} disabled={!!busy}>{busy === 'export-json' ? '…' : 'خروجی JSON'}</button>
       </div></div>
+    <div className="panel">
+      <div className="panel-head"><div><h2>کندترین درخواست‌ها</h2>
+        <p className="muted">درخواست‌های کندتر از {slowest?.threshold_ms ?? '—'} میلی‌ثانیه از دید سرور، مرتب‌شده بر اساس مدت پاسخ.</p></div>
+        <button className="secondary" onClick={() => { void loadSlowest(); }}>بازخوانی</button></div>
+      {slowest && slowest.items.length ? <div className="table-wrap" style={{ maxHeight: 320 }}>
+        <table>
+          <thead><tr><th>مدت</th><th>روش</th><th>مسیر</th><th>وضعیت</th><th>کاربر</th><th>زمان</th><th>کد پیگیری</th></tr></thead>
+          <tbody>
+            {slowest.items.map(item => <tr key={item.id}>
+              <td className="mono">{item.duration_ms != null ? `${item.duration_ms} ms` : '—'}</td>
+              <td className="mono">{item.method || '—'}</td>
+              <td className="mono" title={item.context || ''}>{item.path || '—'}</td>
+              <td className="mono">{item.status_code ?? '—'}</td>
+              <td>{item.user || '—'}</td>
+              <td>{formatJalaliDateTime(item.at)}</td>
+              <td className="mono">{item.ref}</td>
+            </tr>)}
+          </tbody>
+        </table></div> : <p className="muted">هنوز درخواست کندی ثبت نشده است.</p>}
+    </div>
     <div className="panel">
       <div className="inline-actions" style={{ marginBottom: 12 }}>
         <label>منبع <select value={source} onChange={e => setSource(e.target.value)}>
