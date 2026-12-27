@@ -5,8 +5,11 @@ every user would share one rate-limit bucket or could spoof a fresh one.
 """
 from pathlib import Path
 
+from app.main import CONTENT_SECURITY_POLICY
+
 ROOT = Path(__file__).resolve().parents[2]
 NGINX = ROOT / "deployment" / "nginx" / "default.conf"
+NGINX_ASSETS = ROOT / "deployment" / "nginx" / "assets-headers.conf"
 COMPOSE = ROOT / "deployment" / "docker-compose.yml"
 
 
@@ -110,6 +113,24 @@ def test_tls_scripts_validate_before_changing_nginx():
     assert "--cert-name" in renew
 
 
+def test_nginx_sets_strict_csp_and_closes_api_docs():
+    nginx = NGINX.read_text(encoding="utf-8")
+    assets = NGINX_ASSETS.read_text(encoding="utf-8")
+    csp_header = f'add_header Content-Security-Policy "{CONTENT_SECURITY_POLICY}" always;'
+    assert csp_header in nginx
+    assert csp_header in assets
+
+    marker = "location ~ ^/(docs|redoc)(/|$)|^/openapi\\.json$ {"
+    assert marker in nginx
+    block = nginx[nginx.index(marker):]
+    block = block[:block.index("}")]
+    assert "return 404;" in block
+    # Docs must never be proxied to the API or fall through to the SPA index.html.
+    for path in ("/docs", "/redoc", "/openapi.json"):
+        assert f"proxy_pass http://api_backend{path}" not in nginx
+    assert "try_files" not in block
+
+
 def test_nginx_assets_keep_the_security_headers():
     # An add_header in a location replaces every security header inherited from the server block.
     text = NGINX.read_text(encoding="utf-8")
@@ -139,3 +160,52 @@ def test_uvicorn_trusts_proxy_headers_only_from_the_same_list():
     command = next(line for line in text.splitlines() if "--forwarded-allow-ips" in line)
     assert "--forwarded-allow-ips=${TRUSTED_PROXIES:-172.16.0.0/12}" in command
     assert "forwarded-allow-ips='*'" not in text
+
+
+def test_backup_is_copied_to_a_separate_offsite_folder():
+    script = (ROOT / "deployment" / "backup" / "backup_once.sh").read_text(encoding="utf-8")
+    restore = (ROOT / "deployment" / "backup" / "restore_backup.sh").read_text(encoding="utf-8")
+    loop = (ROOT / "deployment" / "backup" / "backup_loop.sh").read_text(encoding="utf-8")
+    compose = (ROOT / "deployment" / "docker-compose.yml").read_text(encoding="utf-8")
+    workflow = (ROOT / ".github" / "workflows" / "backup-drill.yml").read_text(encoding="utf-8")
+    env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
+    assert "BACKUP_OFFSITE_DIR:=/offsite" in script
+    assert "BACKUP_OFFSITE_DIR must be a different folder from BACKUPS_DIR" in script
+    assert 'cp -R "$stage/." "$offstage/"' in script
+    assert 'publish_set "$offstage" "$BACKUP_OFFSITE_DIR"' in script
+    assert "BACKUP_OFFSITE_DIR:=/offsite" in loop
+    assert 'cleanup_folder "$BACKUP_OFFSITE_DIR"' in loop
+    assert "BACKUPS_DIR:=/backups" in restore
+    assert "DOCUMENTS_DIR:=/documents" in restore
+    assert "SYSTEMS_DIR:=/systems" in restore
+    assert "BACKUP_OFFSITE_DIR: /offsite" in compose
+    assert "BACKUP_OFFSITE_PATH:?" in compose and ":/offsite" in compose
+    assert compose.count("BACKUP_ENCRYPTION_KEY: ${BACKUP_ENCRYPTION_KEY:?Set BACKUP_ENCRYPTION_KEY in .env}") == 3
+    assert "BACKUP_OFFSITE_PATH=" in env_example
+    assert "BACKUP_OFFSITE_DIR: /offsite" in workflow
+    assert "BACKUPS_DIR=/offsite sh deployment/backup/restore_backup.sh" in workflow
+    assert 'grep -rq "before-backup" /offsite' in workflow
+
+
+def test_security_workflow_runs_dependency_audits():
+    workflow = (ROOT / ".github" / "workflows" / "security.yml").read_text(encoding="utf-8")
+    requirements = (ROOT / "backend" / "requirements.txt").read_text(encoding="utf-8")
+    dev_requirements = (ROOT / "backend" / "requirements-dev.txt").read_text(encoding="utf-8")
+    package = (ROOT / "frontend" / "package.json").read_text(encoding="utf-8")
+    assert "schedule:" in workflow and "workflow_dispatch:" in workflow
+    assert "python -m pip_audit -r backend/requirements-dev.txt --ignore-vuln CVE-2026-137940" in workflow
+    assert "npm audit --audit-level=moderate" in workflow
+    assert "node-version: '22'" in workflow
+    assert "uses: anchore/scan-action@v7" in workflow
+    assert "fail-build: true" in workflow and "only-fixed: true" in workflow
+    assert "severity-cutoff: high" in workflow
+    for image in ("python:3.12-slim", "node:22-alpine", "nginx:1.27-alpine", "alpine:3.20",
+                  "postgres:16-alpine", "redis:7-alpine", "certbot/certbot:v3.1.0"):
+        assert f"- {image}" in workflow
+    assert "pypdf>=7.2,<8" in requirements
+    assert "pip-audit" in dev_requirements
+    assert '"node": ">=22.12.0"' in package
+    assert '"vitest": "^5.1.2"' in package
+    assert '"electron": "^45.8.2"' in package
+    assert '"@capacitor/core": "^8.7.2"' in package
+    assert '"minimatch": "11.0.28"' in package

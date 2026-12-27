@@ -6,6 +6,11 @@ umask 077
 : "${POSTGRES_USER:?POSTGRES_USER is required}"
 : "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}"
 : "${BACKUP_ENCRYPTION_KEY:?BACKUP_ENCRYPTION_KEY is required}"
+: "${BACKUPS_DIR:=/backups}"
+: "${DOCUMENTS_DIR:=/documents}"
+: "${EXPORTS_DIR:=/exports}"
+: "${SYSTEMS_DIR:=/systems}"
+: "${ACCOUNTING_INBOX_DIR:=/accounting_inbox}"
 if [ "$#" -ne 1 ]; then
   echo "Usage: restore_backup.sh YYYYMMDDTHHMMSSZ" >&2
   exit 2
@@ -56,33 +61,33 @@ restore_database() {
 }
 
 # Phase 1: verify the complete backup before touching any live schema or folder.
-manifest="/backups/SHA256-${stamp}.txt"
+manifest="$BACKUPS_DIR/SHA256-${stamp}.txt"
 [ -f "$manifest" ] || { echo "Missing backup manifest: $manifest (backup is incomplete)" >&2; exit 1; }
-if ! (cd /backups && tr -d '\r' < "$manifest" | sha256sum -c - >/dev/null); then
+if ! (cd "$BACKUPS_DIR" && tr -d '\r' < "$manifest" | sha256sum -c - >/dev/null); then
   echo "Checksum verification failed for backup: ${stamp}" >&2
   exit 1
 fi
 
-verify_and_decrypt "/backups/database-${stamp}.sql.gz.enc" "$tmpdir/database.sql.gz"
+verify_and_decrypt "$BACKUPS_DIR/database-${stamp}.sql.gz.enc" "$tmpdir/database.sql.gz"
 gzip -t "$tmpdir/database.sql.gz"
-verify_tar "/backups/documents-${stamp}.tar.gz.enc" "$tmpdir/documents.tar.gz"
-verify_tar "/backups/exports-${stamp}.tar.gz.enc" "$tmpdir/exports.tar.gz"
+verify_tar "$BACKUPS_DIR/documents-${stamp}.tar.gz.enc" "$tmpdir/documents.tar.gz"
+verify_tar "$BACKUPS_DIR/exports-${stamp}.tar.gz.enc" "$tmpdir/exports.tar.gz"
 
 has_systems=0
-if [ -f "/backups/systems-${stamp}.tar.gz.enc" ]; then
-  verify_tar "/backups/systems-${stamp}.tar.gz.enc" "$tmpdir/systems.tar.gz"
+if [ -f "$BACKUPS_DIR/systems-${stamp}.tar.gz.enc" ]; then
+  verify_tar "$BACKUPS_DIR/systems-${stamp}.tar.gz.enc" "$tmpdir/systems.tar.gz"
   has_systems=1
 fi
 
 has_accounting=0
-if [ -f "/backups/accounting-inbox-${stamp}.tar.gz.enc" ]; then
-  verify_tar "/backups/accounting-inbox-${stamp}.tar.gz.enc" "$tmpdir/accounting-inbox.tar.gz"
+if [ -f "$BACKUPS_DIR/accounting-inbox-${stamp}.tar.gz.enc" ]; then
+  verify_tar "$BACKUPS_DIR/accounting-inbox-${stamp}.tar.gz.enc" "$tmpdir/accounting-inbox.tar.gz"
   has_accounting=1
 fi
 
 : > "$tmpdir/tenant-databases.txt"
-if [ -d /backups/tenants ]; then
-  find /backups/tenants -maxdepth 1 -type f -name "tenant-*-${stamp}.sql.gz.enc" | sort > "$tmpdir/tenant-files.txt"
+if [ -d "$BACKUPS_DIR/tenants" ]; then
+  find "$BACKUPS_DIR/tenants" -maxdepth 1 -type f -name "tenant-*-${stamp}.sql.gz.enc" | sort > "$tmpdir/tenant-files.txt"
 else
   : > "$tmpdir/tenant-files.txt"
 fi
@@ -115,23 +120,23 @@ while IFS= read -r tenant_db; do
   restore_database "$tenant_db" "$tmpdir/tenant-${tenant_db}.sql.gz"
 done < "$tmpdir/tenant-databases.txt"
 
-mkdir -p /documents /exports
-find /documents -mindepth 1 -maxdepth 1 -exec rm -rf {} +
-find /exports -mindepth 1 -maxdepth 1 -exec rm -rf {} +
-tar -xzf "$tmpdir/documents.tar.gz" -C /documents
-tar -xzf "$tmpdir/exports.tar.gz" -C /exports
+mkdir -p "$DOCUMENTS_DIR" "$EXPORTS_DIR"
+find "$DOCUMENTS_DIR" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+find "$EXPORTS_DIR" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+tar -xzf "$tmpdir/documents.tar.gz" -C "$DOCUMENTS_DIR"
+tar -xzf "$tmpdir/exports.tar.gz" -C "$EXPORTS_DIR"
 if [ "$has_systems" = "1" ]; then
-  mkdir -p /systems
-  find /systems -mindepth 1 -maxdepth 1 -exec rm -rf {} +
-  tar -xzf "$tmpdir/systems.tar.gz" -C /systems
+  mkdir -p "$SYSTEMS_DIR"
+  find "$SYSTEMS_DIR" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+  tar -xzf "$tmpdir/systems.tar.gz" -C "$SYSTEMS_DIR"
 else
-  echo "This backup has no systems archive (older format); /systems was left unchanged."
+  echo "This backup has no systems archive (older format); $SYSTEMS_DIR was left unchanged."
 fi
 if [ "$has_accounting" = "1" ]; then
-  mkdir -p /accounting_inbox
-  find /accounting_inbox -mindepth 1 -maxdepth 1 -exec rm -rf {} +
-  tar -xzf "$tmpdir/accounting-inbox.tar.gz" -C /accounting_inbox
+  mkdir -p "$ACCOUNTING_INBOX_DIR"
+  find "$ACCOUNTING_INBOX_DIR" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+  tar -xzf "$tmpdir/accounting-inbox.tar.gz" -C "$ACCOUNTING_INBOX_DIR"
 else
-  echo "This backup has no accounting inbox archive (older format); /accounting_inbox was left unchanged."
+  echo "This backup has no accounting inbox archive (older format); $ACCOUNTING_INBOX_DIR was left unchanged."
 fi
 echo "Restore finished. Validate database, tenant databases, attachments, accounting inbox and accounting archive hashes before restarting API."

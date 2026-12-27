@@ -6,23 +6,39 @@ umask 077
 : "${POSTGRES_USER:?POSTGRES_USER is required}"
 : "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}"
 : "${BACKUP_ENCRYPTION_KEY:?BACKUP_ENCRYPTION_KEY is required}"
-mkdir -p /backups /backups/tenants /documents /exports /systems /accounting_inbox
+: "${BACKUPS_DIR:=/backups}"
+: "${BACKUP_OFFSITE_DIR:=/offsite}"
+: "${DOCUMENTS_DIR:=/documents}"
+: "${EXPORTS_DIR:=/exports}"
+: "${SYSTEMS_DIR:=/systems}"
+: "${ACCOUNTING_INBOX_DIR:=/accounting_inbox}"
+mkdir -p "$BACKUPS_DIR" "$BACKUPS_DIR/tenants" "$BACKUP_OFFSITE_DIR" "$BACKUP_OFFSITE_DIR/tenants" \
+  "$DOCUMENTS_DIR" "$EXPORTS_DIR" "$SYSTEMS_DIR" "$ACCOUNTING_INBOX_DIR"
+primary_real="$(cd "$BACKUPS_DIR" && pwd -P)"
+offsite_real="$(cd "$BACKUP_OFFSITE_DIR" && pwd -P)"
+if [ "$primary_real" = "$offsite_real" ]; then
+  echo "BACKUP_OFFSITE_DIR must be a different folder from BACKUPS_DIR" >&2
+  exit 1
+fi
 export PGPASSWORD="$POSTGRES_PASSWORD"
 stamp="$(date -u +%Y%m%dT%H%M%SZ)"
 tmpdir="$(mktemp -d /tmp/gomrok-backup.XXXXXX)"
 stage=""
+offstage=""
 cleanup() {
   rm -rf "$tmpdir"
   if [ -n "$stage" ]; then rm -rf "$stage"; fi
+  if [ -n "$offstage" ]; then rm -rf "$offstage"; fi
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# Build the complete backup in a staging folder. Files move to /backups only after
-# every dump, archive and checksum succeeds; the manifest moves last.
-stage="$(mktemp -d /backups/.staging.XXXXXX)"
-mkdir -p "$stage/tenants"
+# Build the complete backup in a staging folder. Files move to the live folders only after
+# every dump, archive and checksum succeeds and the offsite copy exists; manifests move last.
+stage="$(mktemp -d "$BACKUPS_DIR/.staging.XXXXXX")"
+offstage="$(mktemp -d "$BACKUP_OFFSITE_DIR/.staging.XXXXXX")"
+mkdir -p "$stage/tenants" "$offstage/tenants"
 
 encrypt_file() {
   source_file="$1"; target="$2"
@@ -44,19 +60,19 @@ dump_database "$POSTGRES_DB" "$tmpdir/database-${stamp}.sql.gz"
 encrypt_file "$tmpdir/database-${stamp}.sql.gz" "$stage/database-${stamp}.sql.gz.enc"
 rm -f "$tmpdir/database-${stamp}.sql.gz"
 
-tar -czf "$tmpdir/documents-${stamp}.tar.gz" -C /documents .
+tar -czf "$tmpdir/documents-${stamp}.tar.gz" -C "$DOCUMENTS_DIR" .
 encrypt_file "$tmpdir/documents-${stamp}.tar.gz" "$stage/documents-${stamp}.tar.gz.enc"
 rm -f "$tmpdir/documents-${stamp}.tar.gz"
 
-tar -czf "$tmpdir/exports-${stamp}.tar.gz" -C /exports .
+tar -czf "$tmpdir/exports-${stamp}.tar.gz" -C "$EXPORTS_DIR" .
 encrypt_file "$tmpdir/exports-${stamp}.tar.gz" "$stage/exports-${stamp}.tar.gz.enc"
 rm -f "$tmpdir/exports-${stamp}.tar.gz"
 
-tar -czf "$tmpdir/systems-${stamp}.tar.gz" -C /systems .
+tar -czf "$tmpdir/systems-${stamp}.tar.gz" -C "$SYSTEMS_DIR" .
 encrypt_file "$tmpdir/systems-${stamp}.tar.gz" "$stage/systems-${stamp}.tar.gz.enc"
 rm -f "$tmpdir/systems-${stamp}.tar.gz"
 
-tar -czf "$tmpdir/accounting-inbox-${stamp}.tar.gz" -C /accounting_inbox .
+tar -czf "$tmpdir/accounting-inbox-${stamp}.tar.gz" -C "$ACCOUNTING_INBOX_DIR" .
 encrypt_file "$tmpdir/accounting-inbox-${stamp}.tar.gz" "$stage/accounting-inbox-${stamp}.tar.gz.enc"
 rm -f "$tmpdir/accounting-inbox-${stamp}.tar.gz"
 
@@ -93,16 +109,26 @@ done < "$tmpdir/tenant-databases.txt"
     "exports-${stamp}.tar.gz.enc" \
     "systems-${stamp}.tar.gz.enc" \
     "accounting-inbox-${stamp}.tar.gz.enc"
-  for file in tenants/tenant-*-"${stamp}.sql.gz.enc"; do
+  for file in tenants/tenant-*"${stamp}.sql.gz.enc"; do
     if [ -e "$file" ]; then sha256sum "$file"; fi
   done
 ) > "$stage/SHA256-${stamp}.txt"
 
-for file in "$stage"/*.enc "$stage"/*.hmac; do
-  if [ -e "$file" ]; then mv "$file" /backups/; fi
-done
-for file in "$stage"/tenants/*; do
-  if [ -e "$file" ]; then mv "$file" /backups/tenants/; fi
-done
-mv "$stage/SHA256-${stamp}.txt" /backups/
-echo "Encrypted and authenticated backup completed: ${stamp}"
+# Copy the complete encrypted set to the separate storage first. If this copy fails, no
+# manifest is published and the backup command fails so an operator notices.
+cp -R "$stage/." "$offstage/"
+
+publish_set() {
+  from="$1"; to="$2"
+  for file in "$from"/*.enc "$from"/*.hmac; do
+    if [ -e "$file" ]; then mv "$file" "$to/"; fi
+  done
+  for file in "$from"/tenants/*; do
+    if [ -e "$file" ]; then mv "$file" "$to/tenants/"; fi
+  done
+  mv "$from/SHA256-${stamp}.txt" "$to/"
+}
+
+publish_set "$offstage" "$BACKUP_OFFSITE_DIR"
+publish_set "$stage" "$BACKUPS_DIR"
+echo "Encrypted and authenticated backup completed: ${stamp} (primary: ${BACKUPS_DIR}, offsite: ${BACKUP_OFFSITE_DIR})"

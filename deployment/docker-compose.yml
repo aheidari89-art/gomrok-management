@@ -51,6 +51,7 @@ services:
       # Optional: only needed when the main database user cannot CREATE DATABASE for new systems.
       SYSTEMS_ADMIN_DATABASE_URL: ${SYSTEMS_ADMIN_DATABASE_URL:-}
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:?Set JWT_SECRET_KEY in .env}
+      BACKUP_ENCRYPTION_KEY: ${BACKUP_ENCRYPTION_KEY:?Set BACKUP_ENCRYPTION_KEY in .env}
       BOOTSTRAP_ADMIN_USERNAME: ${BOOTSTRAP_ADMIN_USERNAME:-admin}
       BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-admin}
       BOOTSTRAP_ADMIN_NAME: ${BOOTSTRAP_ADMIN_NAME:-مدیر سامانه}
@@ -59,6 +60,10 @@ services:
       ACCOUNTING_INBOX_DIR: /app/var/accounting_inbox
       SYSTEMS_DIR: /app/var/systems
       MAX_UPLOAD_BYTES: 15728640
+      # Optional ClamAV daemon for upload scanning. Empty CLAMAV_HOST skips scanning.
+      CLAMAV_HOST: ${CLAMAV_HOST:-}
+      CLAMAV_PORT: ${CLAMAV_PORT:-3310}
+      CLAMAV_TIMEOUT_SECONDS: ${CLAMAV_TIMEOUT_SECONDS:-10}
       SERVICE_LOG_FILE: /app/var/logs/backend.log
       SERVICE_LOG_TO_FILE: "true"
       AI_SETTINGS_FILE: /app/var/config/ai-settings.json
@@ -120,6 +125,7 @@ services:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-gomrok}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-gomrok}
       SYSTEMS_ADMIN_DATABASE_URL: ${SYSTEMS_ADMIN_DATABASE_URL:-}
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:?Set JWT_SECRET_KEY in .env}
+      BACKUP_ENCRYPTION_KEY: ${BACKUP_ENCRYPTION_KEY:?Set BACKUP_ENCRYPTION_KEY in .env}
       BOOTSTRAP_ADMIN_USERNAME: ${BOOTSTRAP_ADMIN_USERNAME:-admin}
       BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-admin}
       UPLOAD_DIR: /app/var/documents
@@ -127,6 +133,10 @@ services:
       ACCOUNTING_INBOX_DIR: /app/var/accounting_inbox
       SYSTEMS_DIR: /app/var/systems
       MAX_UPLOAD_BYTES: 15728640
+      # Optional ClamAV daemon for upload scanning. Empty CLAMAV_HOST skips scanning.
+      CLAMAV_HOST: ${CLAMAV_HOST:-}
+      CLAMAV_PORT: ${CLAMAV_PORT:-3310}
+      CLAMAV_TIMEOUT_SECONDS: ${CLAMAV_TIMEOUT_SECONDS:-10}
       SERVICE_LOG_FILE: /app/var/logs/backend.log
       SERVICE_LOG_TO_FILE: "true"
       AI_SETTINGS_FILE: /app/var/config/ai-settings.json
@@ -196,12 +206,14 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       BACKUP_ENCRYPTION_KEY: ${BACKUP_ENCRYPTION_KEY:?Set BACKUP_ENCRYPTION_KEY in .env}
       RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
+      BACKUP_OFFSITE_DIR: /offsite
     volumes:
       - documents:/documents
       - exports:/exports
       - accounting_inbox:/accounting_inbox
       - systems:/systems
       - ./backups:/backups
+      - ${BACKUP_OFFSITE_PATH:?Set BACKUP_OFFSITE_PATH to a separate disk or network share}:/offsite
     depends_on:
       db:
         condition: service_healthy
