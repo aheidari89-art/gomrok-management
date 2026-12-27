@@ -8,12 +8,15 @@ import subprocess
 import sys
 from pathlib import Path
 
+import yaml
+
 from app.main import CONTENT_SECURITY_POLICY
 
 ROOT = Path(__file__).resolve().parents[2]
 NGINX = ROOT / "deployment" / "nginx" / "default.conf"
 NGINX_ASSETS = ROOT / "deployment" / "nginx" / "assets-headers.conf"
 COMPOSE = ROOT / "deployment" / "docker-compose.yml"
+SECURITY_WORKFLOW = ROOT / ".github" / "workflows" / "security.yml"
 
 
 def test_nginx_overwrites_forwarded_for_with_the_real_client():
@@ -197,7 +200,7 @@ def _declared_base_images():
     for dockerfile in dockerfiles:
         for line in dockerfile.read_text(encoding="utf-8").splitlines():
             parts = line.split()
-            if parts and parts[0].upper() == "FROM" and not parts[1].startswith("$"):
+            if parts and parts[0].upper() == "FROM" and len(parts) > 1 and not parts[1].startswith("$"):
                 images.add(parts[1])
     for line in COMPOSE.read_text(encoding="utf-8").splitlines():
         stripped = line.strip()
@@ -215,27 +218,17 @@ def _script_base_images():
     return set(json.loads(result.stdout.split("=", 1)[1]))
 
 
-def _built_scan_matrix(workflow):
-    block = workflow.split("\n  built-image-scan:\n", 1)[1].split("steps:", 1)[0]
-    images = [line.split(":", 1)[1].strip() for line in block.splitlines()
-              if line.strip().startswith("- image:")]
-    dockerfiles = [line.split(":", 1)[1].strip() for line in block.splitlines()
-                   if line.strip().startswith("dockerfile:")]
-    return dict(zip(images, dockerfiles))
+def _security_jobs():
+    data = yaml.safe_load(SECURITY_WORKFLOW.read_text(encoding="utf-8"))
+    return data["jobs"]
 
 
-def _published_images():
-    workflow = (ROOT / ".github" / "workflows" / "docker.yml").read_text(encoding="utf-8")
-    block = workflow.split("matrix:", 1)[1].split("steps:", 1)[0]
-    images = [line.split(":", 1)[1].strip() for line in block.splitlines()
-              if line.strip().startswith("- image:")]
-    dockerfiles = [line.split(":", 1)[1].strip() for line in block.splitlines()
-                   if line.strip().startswith("dockerfile:")]
-    return dict(zip(images, dockerfiles))
+def _image_dockerfiles(matrix):
+    return {item["image"]: item["dockerfile"] for item in matrix}
 
 
 def test_security_workflow_runs_dependency_audits():
-    workflow = (ROOT / ".github" / "workflows" / "security.yml").read_text(encoding="utf-8")
+    workflow = SECURITY_WORKFLOW.read_text(encoding="utf-8")
     requirements = (ROOT / "backend" / "requirements.txt").read_text(encoding="utf-8")
     dev_requirements = (ROOT / "backend" / "requirements-dev.txt").read_text(encoding="utf-8")
     package = (ROOT / "frontend" / "package.json").read_text(encoding="utf-8")
@@ -252,32 +245,50 @@ def test_security_workflow_runs_dependency_audits():
     assert '"minimatch": "11.0.28"' in package
 
 
+def _assert_grype_scan(step):
+    assert step["uses"] == "anchore/scan-action@v7"
+    options = step["with"]
+    assert options["fail-build"] is True
+    assert options["severity-cutoff"] == "high"
+    assert options["only-fixed"] is True
+    assert options["output-format"] == "table"
+
+
 def test_security_workflow_scans_every_declared_base_image():
-    workflow = (ROOT / ".github" / "workflows" / "security.yml").read_text(encoding="utf-8")
-    assert "uses: anchore/scan-action@v7" in workflow
-    assert "image: ${{ matrix.image }}" in workflow
-    assert "fail-build: true" in workflow
-    assert "severity-cutoff: high" in workflow
-    assert "only-fixed: true" in workflow
-    assert "output-format: table" in workflow
-    assert "run: python3 scripts/list_base_images.py >> \"$GITHUB_OUTPUT\"" in workflow
-    assert "image: ${{ fromJSON(needs.base-images.outputs.images) }}" in workflow
+    jobs = _security_jobs()
+    images = jobs["base-images"]
+    assert images["outputs"]["images"] == "${{ steps.list.outputs.images }}"
+    assert images["steps"][1]["run"] == 'python3 scripts/list_base_images.py >> "$GITHUB_OUTPUT"'
+    scan = jobs["image-scan"]
+    assert scan["needs"] == "base-images"
+    assert scan["strategy"]["matrix"]["image"] == "${{ fromJSON(needs.base-images.outputs.images) }}"
+    assert scan["steps"][0]["with"]["image"] == "${{ matrix.image }}"
+    _assert_grype_scan(scan["steps"][0])
     assert _script_base_images() == _declared_base_images()
 
 
 def test_security_workflow_scans_every_built_image():
-    workflow = (ROOT / ".github" / "workflows" / "security.yml").read_text(encoding="utf-8")
-    block = workflow.split("\n  built-image-scan:\n", 1)[1]
-    assert "uses: docker/build-push-action@v6" in block
-    assert "load: true" in block
-    assert "uses: anchore/scan-action@v7" in block
-    assert "image: gomrok-scan-${{ matrix.image }}:ci" in block
-    assert "fail-build: true" in block
-    assert "severity-cutoff: high" in block
-    assert "only-fixed: true" in block
-    assert "output-format: table" in block
-    assert _built_scan_matrix(workflow) == _published_images() == {
+    job = _security_jobs()["built-image-scan"]
+    scan_matrix = _image_dockerfiles(job["strategy"]["matrix"]["include"])
+    assert scan_matrix == {
         "api": "backend/Dockerfile",
         "web": "deployment/Dockerfile.frontend",
         "backup": "deployment/Dockerfile.backup",
     }
+    docker_workflow = (ROOT / ".github" / "workflows" / "docker.yml").read_text(encoding="utf-8")
+    published = yaml.safe_load(docker_workflow)["jobs"]["build-and-push"]["strategy"]["matrix"]["include"]
+    assert scan_matrix == _image_dockerfiles(published)
+    uses = [step.get("uses") for step in job["steps"]]
+    assert "docker/setup-buildx-action@v3" in uses and "docker/build-push-action@v6" in uses
+    build = next(step for step in job["steps"] if step.get("uses") == "docker/build-push-action@v6")
+    assert build["with"]["file"] == "${{ matrix.dockerfile }}" and build["with"]["load"] is True
+    scan = next(step for step in job["steps"] if step.get("uses") == "anchore/scan-action@v7")
+    assert scan["with"]["image"] == "gomrok-scan-${{ matrix.image }}:ci"
+    _assert_grype_scan(scan)
+
+
+def test_dependabot_covers_dockerfiles_and_compose_images():
+    config = yaml.safe_load((ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8"))
+    entries = {(item["package-ecosystem"], item["directory"]) for item in config["updates"]}
+    assert {("docker", "/backend"), ("docker", "/deployment"),
+            ("docker-compose", "/deployment")} <= entries
