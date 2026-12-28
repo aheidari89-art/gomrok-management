@@ -1,34 +1,26 @@
 # گزارش آزمون نسخه 0.6.21
 
-تاریخ اجرا: 2026-12-26. همه داده‌های این آزمون‌ها ساختگی و در پوشه موقت بوده‌اند؛ دیتابیس اصلی کاربر و سرویس‌های روی پورت 8000 دست‌نخورده ماندند.
+آخرین به‌روزرسانی: 2026-12-28. همه داده‌های این آزمون‌ها ساختگی و در پوشه موقت بوده‌اند؛ دیتابیس اصلی کاربر و سرویس‌های روی پورت 8000 دست‌نخورده ماندند.
 
 ## ۱. تست‌های خودکار بک‌اند
 
-فرمان: `cd backend && PYTHONPATH=. ./.venv/Scripts/python.exe -m pytest -q`
+فرمان: `cd backend && PYTHONPATH=. ./.venv/Scripts/python.exe -m pytest -q --tb=short -p no:warnings`
 
-- نتیجه: **۱۵۱ تست پاس** در ۳۴۹٫۶۴ ثانیه (۱ هشدار deprecation مربوط به `httpx` در `TestClient`).
-- تست‌های امنیتی production در `backend/tests/test_production_security.py` اضافه شدند: رد کلید JWT نمونه (`CHANGE_ME`)، الزام PostgreSQL در production، بسته بودن `/docs`، `/redoc` و `/openapi.json` در production. اجرای هدفمند `test_production_security.py` + `test_system.py`: **۳۷ تست پاس**.
-- پوشش تست‌های پیشین و جدید: ورود و نقش‌ها، پرونده‌ها و هزینه‌ها، واریزی‌ها، حساب‌ها و صورتحساب بانکی، ایمپورت Excel/CSV/PDF، مغایرت‌گیری بانکی، بسته‌های حسابداری و انتقال، سن بدهی و پیگیری مطالبات، سود و زیان پرونده، داشبورد، سلامت داده، جست‌وجوی سراسری و فیلتر ذخیره‌شده، گزارش تفکیکی، پشتیبان و بازیابی، امنیت و زمان‌های SQLite.
+- نتیجه آخرین اجرای کامل: **۲۵۷ تست پاس و ۴ تست skip** از ۲۶۱ تست در ۵۷۵٫۹۳ ثانیه. تست‌های PostgreSQL واقعی بدون `GOMROK_TEST_POSTGRES_URL` skip می‌شوند.
+- تست `test_tenant_automatic_backup_uses_its_own_settings` در `tests/test_multi_system.py` اصلاح شد تا نام پشتیبان هر tenant را با پیشوند `Gomrok-Backup-{slug}-` پیدا کند و به ثانیهٔ مشترک با پشتیبان اصلی وابسته نباشد. این اصلاح در همین شمارش تست آمده است.
+- پوشش: ورود و نقش‌ها، پرونده‌ها و هزینه‌ها، واریزی‌ها، حساب‌ها و صورتحساب بانکی، ایمپورت Excel/CSV/PDF، مغایرت‌گیری بانکی، بسته‌های حسابداری و انتقال، سن بدهی و پیگیری مطالبات، سود و زیان پرونده، داشبورد، سلامت داده، جست‌وجوی سراسری و فیلتر ذخیره‌شده، گزارش تفکیکی، پشتیبان و بازیابی، امنیت آپلود و نوع واقعی فایل‌ها، CSP و تنظیمات production، جداسازی سیستم‌ها، عناوین قابل ویرایش هر سیستم، و هماهنگی CI و اسکن ایمیج‌ها.
 
 ## ۲. فرانت‌اند
 
-- `npm test` در `frontend`: **۴ فایل، ۲۰ تست پاس**.
-- `npx tsc --noEmit -p .`: پاس.
-- `npm run build` در مرحله ساخت ویندوز: پاس (Vite: `✓ built in 5.38s`).
+- `npm test` در `frontend`: **۵ فایل، ۲۶ تست پاس** (شامل تست‌های کش و ترجمهٔ عناوین هر سیستم و آزمون‌های `labels.test.ts`).
+- `npm run build` (`tsc -b && vite build`): پاس.
+- `npm run electron:dist`: پاس؛ نصب‌کنندهٔ NSIS ساخته شد و هوک‌های بسته‌بندی بک‌اند را تأیید کردند (جزئیات در بخش ۶).
 
 ## ۳. مایگریشن و ارتقای دیتابیس
 
-- **SQLite Alembic:** دیتابیس موقت از صفر تا `0011_batch_item_bank_account` و سپس تا `0018_saved_search_filters (head)` ارتقا یافت؛ هر دو مرحله موفق بودند.
-- **کپی دیتابیس واقعی دسکتاپ:** از `backend/dev_gomrok.sqlite3` کپی موقت گرفته شد (فایل اصلی دست‌نخورده). اجرای برنامه در حالت development با `create_all` و `schema_guards`:
-  - تعداد پرونده‌ها قبل و بعد: **۸ → ۸**.
-  - همه جدول‌ها و ستون‌های مدل‌های ORM موجود بودند؛ جدول‌های جدید `receivable_followups`، `bank_reconciliations` و `saved_search_filters` ساخته شدند.
-  - `/api/health` و ورود `admin/admin` روی کپی: ۲۰۰؛ گزارش‌های `case-breakdown`، `receivables-aging`، `data-health`، `bank-accounts` و `search`: همه ۲۰۰.
-- **PostgreSQL 16.2 واقعی:** روی سرور موقت PostgreSQL 16.2 (باینری pgserver 0.1.4، بدون Docker، روی `127.0.0.1:55432` و پوشه temp) اجرا شد:
-  - **ارتقای کامل از صفر:** `alembic upgrade head` از `0001_initial` تا `0018_saved_search_filters (head)` موفق شد؛ اجرای دوباره `upgrade head` هم بدون خطا بود.
-  - **آزمون واقعی 0012 تا 0018:** دیتابیس به `0011_batch_item_bank_account` برگشت و سپس 0012 تا 0018 اجرا شد. اجرای اول در 0013 با خطای PostgreSQL `type "datetime" does not exist` شکست خورد، چون `schema_guards.py` برای ستون‌های `export_batches` نوع `DATETIME` تولید می‌کرد. اصلاح شد: در PostgreSQL نوع `DATETIME` به `TIMESTAMP WITH TIME ZONE` تبدیل می‌شود و ستون `truck_cases.sent_to_pc` با `BOOLEAN NOT NULL DEFAULT FALSE` ساخته می‌شود. اجرای دوم همه 0012 تا 0018 موفق شد و نسخه نهایی `0018_saved_search_filters (head)` بود. یک ردیف موجود در `truck_cases` هم در 0014 مقدار `false` گرفت.
-  - **بررسی ساختار و رفتار:** ستون‌های `bank_lines.truck_case_id`، ستون‌های انتقال/تأیید `export_batches` (با نوع `timestamp with time zone`)، `truck_cases.sent_to_pc` و جدول‌های `receivable_followups`، `bank_reconciliations` و `saved_search_filters` ساخته شدند. قیدها و ایندکس‌ها درست بودند: `uq_bank_reconciliations_expense`، ایندکس `ix_bank_reconciliations_line` (به‌جای یکتایی قبلی خط)، `ix_saved_search_filters_user_id`، کلید یکتای `(user_id, name)` و `ON DELETE CASCADE` برای فیلترهای کاربر. در تست SQL، دو مغایرت برای یک خط بانکی پذیرفته شد، مغایرت تکراری برای یک هزینه رد شد، نام تکراری فیلتر برای یک کاربر رد شد و حذف کاربر فیلتر او را حذف کرد.
-  - **SQLite:** چرخه `0011 → 0018` روی فایل موقت SQLite هم پس از اصلاح پاس شد؛ نوع‌ها در SQLite دست‌نخورده (`DATETIME`) ماندند.
-  - **محدودیت:** این آزمون فقط مایگریشن و قیدهای PostgreSQL 16.2 را پوشش می‌دهد؛ اجرای کامل API روی PostgreSQL، PostgreSQL 18 (CI)، Docker Compose و آزمون بار اجرا نشد.
+- **SQLite:** تست‌های خودکار migration روی SQLite پاس می‌شوند. آخرین migration `0025_query_indexes` است که ایندکس‌های ترکیبی کوئری‌های داغ و همگام‌سازی افزایشی را می‌سازد. migrationهای پیش از آن: `0021_system_labels` (جدول `system_labels` و عناوین پیش‌فرض)، `0022_global_username_uniqueness` (یکتایی نام کاربری در همه سیستم‌ها)، `0023_scale_infrastructure` (شمارنده‌های rate limit و صف کارهای سنگین خروجی) و `0024_report_summaries` (خلاصه‌های از پیش محاسبه‌شده گزارش‌ها).
+- **PostgreSQL:** کار CI «Database migrations (PostgreSQL)» در `.github/workflows/ci.yml` با سرویس `postgres:16` ارتقای migration و ساخت دیتابیس سیستم جدید را با `tests/test_postgres_multi_system.py` اجرا می‌کند. این کار در اجرای CI روی PR #122 پاس شد. این تست‌ها در این محیط بدون `GOMROK_TEST_POSTGRES_URL` skip شدند.
+- **انجام‌نشده در این محیط:** اجرای کامل API روی PostgreSQL واقعی، بررسی سازگاری runtime و رقابت هم‌زمان چند worker. این موارد باید در staging تأیید شوند.
 
 ## ۴. بازبینی امنیتی سریع
 
@@ -36,25 +28,21 @@
 - کلید JWT شامل `CHANGE_ME`، `CHANGE_THIS`، `REPLACE_WITH` یا `change-me` در production رد می‌شود.
 - `scripts/start_windows.bat` علاوه بر `REPLACE_WITH`، مقدار `CHANGE_ME` در `.env` را هم رد می‌کند.
 - در `deployment/nginx/default.conf` هدر `Cache-Control` مسیرهای `/`، `/sw.js` و `/manifest.webmanifest` با `expires -1;` جایگزین شد تا هدرهای امنیتی server block (CSP/HSTS و...) حذف نشوند.
+- تست‌های امنیتی جدید بررسی نوع واقعی فایل‌های آپلودشده (PNG/PDF/XLSX/CSV)، محدودیت حجم بدنه، مسیر ذخیره‌سازی، CSP در Nginx و FastAPI و تنظیمات production را پوشش می‌دهند.
 - حساب پیش‌فرض `admin/admin` طبق قرارداد `AGENTS.md` عمداً دست‌نخورده ماند. این یک ریسک شناخته‌شده است و در استقرار واقعی باید بلافاصله رمز آن تغییر کند.
 
-## ۵. پشتیبان
+## ۵. پشتیبان و بازیابی
 
 - `sh scripts/test_backup_integrity.sh` پاس شد: رمزگذاری AES/PBKDF2، رمزگشایی، بررسی HMAC و تشخیص دست‌کاری بایت فایل ساختگی.
-- تمرین بازیابی واقعی PostgreSQL (`restore_backup.sh` با `pg_dump`/`psql`) در این دور اجرا نشد.
+- تست‌های `test_backup_scripts.py`، `test_backup_encryption.py` و `test_backup_restore.py` رمزگذاری، دست‌کاری، کپی offsite و بازیابی با `pg_dump`/`psql` ساختگی را پوشش می‌دهند.
+- workflow تمرین بازیابی PostgreSQL 16 در `.github/workflows/backup-drill.yml` تعریف شده است. در اجرای CI روی PR #122، این تمرین در مرحلهٔ `Restore from the backup` شکست خورد: خروجی `pg_dump` جدید پارامتر `transaction_timeout` را دارد که PostgreSQL 16 سرویس تمرین آن را نمی‌شناسد (`unrecognized configuration parameter "transaction_timeout"`). این ناسازگاری نسخهٔ ابزار پشتیبان با سرور مقصد باید رفع و تمرین دوباره اجرا شود. بازیابی destructive روی PostgreSQL واقعی در این محیط اجرا نشد و باید در staging هم انجام شود.
 
 ## ۶. بسته ویندوز و آزمون نسخه بسته‌بندی‌شده
 
-- `scripts/build_windows.bat` با موفقیت کامل شد (exit 0): PyInstaller 6.22.3، `npm install`، `npm run build`، electron-builder و NSIS.
-- `pypdf` با `collect_all('pypdf')` در بسته قرار گرفت (`_internal/pypdf`، نسخه 5.9.0).
-- `verify_windows_backend.cjs` و `verify_windows_installer.cjs` پاس شدند.
-- خروجی‌ها: `frontend/release/Gomrok-Management-0.6.21-Setup.exe` (۱۳۲٬۹۷۳٬۶۰۱ بایت) و `backend/dist/gomrok-backend/gomrok-backend.exe` (۲۲٬۴۵۳٬۹۲۸ بایت)؛ `latest.yml` نسخه `0.6.21` را نشان می‌دهد.
-- آزمون `gomrok-backend.exe` بسته‌بندی‌شده روی کپی دیتابیس موقت ۶۰ پرونده‌ای (۳۰۰ هزینه، ۶۰ واریزی، ۶۰ ردیف بانکی، ۱۵ مغایرت) در حالت development:
-  - نسخه پاسخ ریشه `0.6.21`؛ ورود `admin/admin` و ۱۵ مسیر پنل/گزارش/جست‌وجو/انتقال همه ۲۰۰؛ `/api/sync/bootstrap` با ۶۰ پرونده ۲۰۰.
-  - خروجی Excel و PDF گزارش‌ها معتبر بود: `case-breakdown` xlsx (۲۲۱ms) و pdf (۳۹۹ms)، `bank-accounts` xlsx (۴۰۶ms) و pdf (۱۵٬۵۲۷ms)، `receivables-aging` xlsx (۲۳۸ms).
-  - ایمپورت PDF بانکی: پیش‌نمایش `format=pdf` با ۲ ردیف معتبر و ۰ خطا؛ ذخیره با `imported_count=2`؛ ارجاع‌های `REF-PDF-1` و `REF-PDF-2` در ردیف‌های بانکی پیدا شدند.
-  - مغایرت‌گیری: گزارش ۲۰۰ و `auto-match` ۲۰۰؛ انتقال/تحویل: `/api/transfer/batches` ۲۰۰.
-- **انجام‌نشده:** نصب واقعی فایل Setup روی سیستم کاربر، اجرای رابط Electron/نصب‌کننده، و آزمون UI بسته‌بندی‌شده. APK اندروید هم در این دور ساخته نشد.
+- `npm run electron:dist` در `frontend` با موفقیت کامل شد (exit 0): build فرانت‌اند، Electron 45.8.2، electron-builder 26.18.0 و NSIS.
+- هوک‌های `beforePack`/`afterPack` در `frontend/electron-builder.hooks.cjs` بک‌اند بسته‌بندی‌شده را در `release/win-unpacked/resources/backend` تأیید کردند.
+- خروجی‌ها: `frontend/release/Gomrok-Management-0.6.21-Setup.exe` (حدود ۱۶۰ مگابایت)، فایل `.blockmap`، و `gomrok-backend.exe` (حدود ۲۲ مگابایت) همراه پوشهٔ `_internal` در `resources/backend`.
+- **انجام‌نشده:** نصب واقعی فایل Setup روی سیستم کاربر، اجرای رابط Electron و آزمون UI بسته‌بندی‌شده. نصب‌کننده امضای کد ندارد. APK اندروید در این دور ساخته نشد.
 
 ## ۷. خط پایه سرعت (SQLite محلی)
 
@@ -92,10 +80,15 @@
 
 این اعداد فقط خط پایه SQLite محلی و داده ساختگی‌اند و ادعای سرعت production یا PostgreSQL نیستند.
 
-## ۸. آزمون‌هایی که در این دور انجام نشدند
+## ۸. آزمون‌های انجام‌نشده در این محیط و وضعیت CI
 
-- اجرای کامل API روی PostgreSQL واقعی، PostgreSQL 18 (CI)، Docker Compose، Nginx با TLS و آزمون بار/هم‌زمانی چند worker.
-- تمرین بازیابی مخرب روی PostgreSQL واقعی.
-- نصب و اجرای واقعی نصب‌کننده ویندوز روی سیستم کاربر و رابط Electron.
-- APK اندروید، دستگاه فیزیکی و PWA.
-- Playwright/axe و آزمون end-to-end مرورگر. (پیش‌تر در همین نسخه، صفحه گزارش تفکیکی در مرورگر واقعی بررسی شده بود، اما در این دور تکرار نشد.)
+آزمون‌های زیر در این محیط اجرا نشدند. نتیجهٔ آخرین اجرای CI روی PR #122 هم آمده است:
+
+- **اجرای کامل API روی PostgreSQL واقعی، Redis، Docker Compose و Nginx با TLS:** در این محیط انجام نشد. در CI روی PR #122، کار «Database migrations (PostgreSQL)» و کار «Docker images» پاس شدند؛ اما کار «Docker deployment (rate limit behind nginx)» شکست خورد چون `BACKUP_OFFSITE_PATH` برای Compose تنظیم نشده بود. آزمون بار و هم‌زمانی چند worker هنوز انجام نشده و باید در staging انجام شود.
+- **تمرین بازیابی مخرب روی PostgreSQL واقعی:** باید در staging انجام شود. کار CI «PostgreSQL backup and restore drill» در مرحلهٔ بازیابی با خطای `transaction_timeout` شکست خورد (بخش ۵).
+- **اسکن Grype روی ایمیج‌ها:** در CI اجرا شد و شکست خورد. ایمیج‌های پایهٔ `postgres:16-alpine`، `node:22-alpine`، `certbot/certbot:v3.1.0`، `redis:7-alpine`، `alpine:3.20` و `nginx:1.27-alpine` و ایمیج‌های ساخته‌شدهٔ `web` و `backup` آسیب‌پذیری‌های High/Critical قابل رفع دارند؛ اسکن ایمیج `api` و `python:3.12-slim` پاس شد. کارهای «Dependency audit» و «Dependency review» پاس شدند و کار «Generate SBOM» skip شد.
+- **Dependabot:** برای npm، pip، Docker و Docker Compose تنظیم شده است؛ اجرای واقعی به‌روزرسانی‌های آن در این محیط دیده نشد.
+- **قرارداد OpenAPI:** کار CI «API contract (OpenAPI)» شکست خورد چون `openapi.json` موجود با خروجی `scripts/export_openapi.py` هم‌خوان نیست و باید بازتولید شود.
+- **نصب و اجرای واقعی نصب‌کننده ویندوز روی سیستم کاربر و رابط Electron:** انجام نشد؛ نصب‌کننده هم امضای کد ندارد.
+- **APK اندروید، دستگاه فیزیکی و PWA:** کارهای CI ساخت APK دیباگ و ریلیز پاس شدند، اما نصب و آزمون APK روی دستگاه واقعی و آزمون PWA انجام نشد.
+- **Playwright/axe و آزمون end-to-end مرورگر:** کار CI «Accessibility (axe)» پاس شد. کار «End-to-end tests (optional)» ۲۳ تست پاس و ۳ تست شکست داشت: قانون `scrollable-region-focusable` در axe روی ناحیهٔ `div[aria-label="گردش حساب‌ها"]`، سه‌گانه بودن برچسب «از تاریخ شمسی» در گزارش دستگاه ثبت‌کننده، و دیده نشدن پروندهٔ جدید در آزمون live-refresh تا ۳۵ ثانیه. این سه مورد باید رفع شوند. Playwright/axe در این محیط اجرا نشد.
