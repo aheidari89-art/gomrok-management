@@ -57,18 +57,21 @@ test('recorder selects cases in a date range and downloads Excel and PDF with th
   await expect(page.getByText('داشبورد عملیاتی')).toBeVisible();
   await page.locator('nav').getByRole('button', { name: /گزارش‌ها/ }).click();
 
-  await page.getByLabel('از تاریخ شمسی').fill('1405/09/01');
-  await page.getByLabel('تا تاریخ شمسی').fill('1405/09/30');
+  // The report filter panel has its own date fields; other panels on this page reuse the same labels.
+  const reportFilter = page.locator('.report-filter');
+  await reportFilter.getByLabel('از تاریخ شمسی').fill('1405/09/01');
+  await reportFilter.getByLabel('تا تاریخ شمسی').fill('1405/09/30');
   await page.getByRole('button', { name: 'اجرای گزارش' }).click();
 
   await expect(page.getByRole('heading', { name: 'گزارش پرونده‌ها و هزینه‌ها' })).toBeVisible();
-  await expect(page.locator('table tbody tr').filter({ hasText: caseA.case_number })).toBeVisible();
-  await expect(page.locator('table tbody tr').filter({ hasText: caseB.case_number })).toBeVisible();
-  await expect(page.locator('table tbody tr').filter({ hasText: caseOut.case_number })).toHaveCount(0);
-  await expect(page.getByLabel(`انتخاب پرونده ${caseA.case_number}`)).not.toBeChecked();
+  const caseReport = page.getByRole('region', { name: 'گزارش پرونده‌ها و هزینه‌ها', exact: true });
+  await expect(caseReport.locator('tbody tr').filter({ hasText: caseA.case_number })).toBeVisible();
+  await expect(caseReport.locator('tbody tr').filter({ hasText: caseB.case_number })).toBeVisible();
+  await expect(caseReport.locator('tbody tr').filter({ hasText: caseOut.case_number })).toHaveCount(0);
+  await expect(caseReport.getByLabel(`انتخاب پرونده ${caseA.case_number}`)).not.toBeChecked();
 
   // One by one selection, then Excel output.
-  await page.getByLabel(`انتخاب پرونده ${caseA.case_number}`).check();
+  await caseReport.getByLabel(`انتخاب پرونده ${caseA.case_number}`).check();
   const [xlsxDownload] = await Promise.all([
     page.waitForEvent('download'),
     page.getByRole('button', { name: /خروجی Excel پرونده‌های انتخاب‌شده/ }).click(),
@@ -87,8 +90,8 @@ test('recorder selects cases in a date range and downloads Excel and PDF with th
   expect(pdfBytes.length).toBeGreaterThan(5000);
 
   // Select all selects every case in the range.
-  await page.getByRole('checkbox', { name: 'انتخاب همه', exact: true }).check();
-  await expect(page.getByLabel(`انتخاب پرونده ${caseA.case_number}`)).toBeChecked();
-  await expect(page.getByLabel(`انتخاب پرونده ${caseB.case_number}`)).toBeChecked();
+  await caseReport.getByRole('checkbox', { name: 'انتخاب همه', exact: true }).check();
+  await expect(caseReport.getByLabel(`انتخاب پرونده ${caseA.case_number}`)).toBeChecked();
+  await expect(caseReport.getByLabel(`انتخاب پرونده ${caseB.case_number}`)).toBeChecked();
   await expect(page.getByText('۲ از ۲ انتخاب شده')).toBeVisible();
 });
