@@ -57,8 +57,10 @@ test('recorder selects cases in a date range and downloads Excel and PDF with th
   await expect(page.getByText('داشبورد عملیاتی')).toBeVisible();
   await page.locator('nav').getByRole('button', { name: /گزارش‌ها/ }).click();
 
-  await page.getByLabel('از تاریخ شمسی').fill('1405/09/01');
-  await page.getByLabel('تا تاریخ شمسی').fill('1405/09/30');
+  // The report filter panel has its own date fields; other panels on this page reuse the same labels.
+  const reportFilter = page.locator('.report-filter');
+  await reportFilter.getByLabel('از تاریخ شمسی').fill('1405/09/01');
+  await reportFilter.getByLabel('تا تاریخ شمسی').fill('1405/09/30');
   await page.getByRole('button', { name: 'اجرای گزارش' }).click();
 
   await expect(page.getByRole('heading', { name: 'گزارش پرونده‌ها و هزینه‌ها' })).toBeVisible();

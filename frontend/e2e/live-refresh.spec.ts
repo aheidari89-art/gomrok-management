@@ -4,6 +4,8 @@ import { expect, test } from '@playwright/test';
 const API = process.env.GOMROK_E2E_API_BASE || 'http://127.0.0.1:8000/api';
 
 test('a case registered on another device appears without pressing sync', async ({ page, request }) => {
+  // The default test timeout (60 s) is shorter than one refresh cycle plus the wait.
+  test.setTimeout(100_000);
   await page.goto('/');
   await page.getByLabel('نام کاربری').fill('admin');
   await page.getByLabel('رمز عبور').fill('admin');
@@ -22,6 +24,6 @@ test('a case registered on another device appears without pressing sync', async 
   expect(created.ok()).toBeTruthy();
   const caseNumber = (await created.json()).case_number;
 
-  // We never click the sync button. The periodic refresh has to bring the new row by itself.
-  await expect(page.locator('table tbody tr').filter({ hasText: caseNumber })).toBeVisible({ timeout: 35_000 });
+  // We never click the sync button. The app checks the server once a minute, so allow one full cycle plus a margin.
+  await expect(page.locator('table tbody tr').filter({ hasText: caseNumber })).toBeVisible({ timeout: 75_000 });
 });
