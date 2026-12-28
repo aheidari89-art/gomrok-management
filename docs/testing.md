@@ -35,7 +35,7 @@
 
 - `sh scripts/test_backup_integrity.sh` پاس شد: رمزگذاری AES/PBKDF2، رمزگشایی، بررسی HMAC و تشخیص دست‌کاری بایت فایل ساختگی.
 - تست‌های `test_backup_scripts.py`، `test_backup_encryption.py` و `test_backup_restore.py` رمزگذاری، دست‌کاری، کپی offsite و بازیابی با `pg_dump`/`psql` ساختگی را پوشش می‌دهند.
-- workflow تمرین بازیابی PostgreSQL 16 در `.github/workflows/backup-drill.yml` تعریف شده است. در اجرای CI روی PR #122، این تمرین در مرحلهٔ `Restore from the backup` شکست خورد: خروجی `pg_dump` جدید پارامتر `transaction_timeout` را دارد که PostgreSQL 16 سرویس تمرین آن را نمی‌شناسد (`unrecognized configuration parameter "transaction_timeout"`). این ناسازگاری نسخهٔ ابزار پشتیبان با سرور مقصد باید رفع و تمرین دوباره اجرا شود. بازیابی destructive روی PostgreSQL واقعی در این محیط اجرا نشد و باید در staging هم انجام شود.
+- workflow تمرین بازیابی PostgreSQL 16 در `.github/workflows/backup-drill.yml` تعریف شده است. در اجرای CI روی PR #122، این تمرین در مرحلهٔ `Restore from the backup` شکست خورد: خروجی `pg_dump` جدید پارامتر `transaction_timeout` را دارد که PostgreSQL 16 سرویس تمرین آن را نمی‌شناسد (`unrecognized configuration parameter \"transaction_timeout\"`). این ناسازگاری نسخهٔ ابزار پشتیبان با سرور مقصد باید رفع و تمرین دوباره اجرا شود. بازیابی destructive روی PostgreSQL واقعی در این محیط اجرا نشد و باید در staging هم انجام شود.
 
 ## ۶. بسته ویندوز و آزمون نسخه بسته‌بندی‌شده
 
@@ -65,7 +65,7 @@
 | `bank-accounts/export.xlsx` | ۴٬۲۷۷٫۸ (۲ اجرا) | ۳۲۳٬۵۴۲ |
 | `receivables-aging/export.xlsx` | ۲٬۷۳۲٫۷ (۱ اجرا) | ۲۰۶٬۷۵۶ |
 | `bank-accounts/export.pdf` | ۸٬۶۹۶ (۳۲۵ صفحه) | ۹۳۲٬۷۵۹ |
-| `receivables-aging/export.pdf` | ۳٬۹۵۰ (۱۳۷ صفحه) | ۴۵۷٬۷۸۸ |
+| `receivables-aging/export.pdf` | ۳٬۹۵۰ (۱۳۷صفحه) | ۴۵۷٬۷۸۸ |
 
 دو ردیف PDF در جدول، نتیجهٔ اندازه‌گیری مستقیم HTTP پس از بهینه‌سازی روی همان دیتابیس ۲۰۰۰ پرونده‌ای است. پیش از بهینه‌سازی، همین دو خروجی بیش از ۲۰ ثانیه timeout می‌دادند و خروجی حساب‌های بانکی در اجرای جداگانه بیش از ۱۲۰ ثانیه طول کشیده بود.
 
@@ -82,7 +82,7 @@
 
 ## ۸. آزمون‌های انجام‌نشده در این محیط و وضعیت CI
 
-آزمون‌های زیر در این محیط اجرا نشدند. نتیجهٔ آخرین اجرای CI روی PR #122 هم آمده است:
+آزمون‌های زیر در این محیط اجرا نشدند. وضعیت CI آخرین اجرای روزانه روی `main` (۷۲۹۶۰۴۷) و آخرین اجرای PR #122 کوتاه آمده است، جزئیات در `docs/known_limitations.md`.
 
 - **اجرای کامل API روی PostgreSQL واقعی، Redis، Docker Compose و Nginx با TLS:** در این محیط انجام نشد. در CI روی PR #122، کار «Database migrations (PostgreSQL)» پاس شد؛ کار «Docker images» در آخرین اجرا روی `00df171` شکست خورد، چون این راه‌اندازی `docker/setup-buildx-action` برای ایمیج `api` از Docker Hub بازداشت `moby/buildkit` را رد کرد و ساخت این ایمیج اجرا نشد (ایمیج‌های `web` و `backup` پاس شدند)؛ اما کار «Docker deployment (rate limit behind nginx)» شکست خورد چون `BACKUP_OFFSITE_PATH` برای Compose تنظیم نشده بود. آزمون بار و هم‌زمانی چند worker هنوز انجام نشده و باید در staging انجام شود.
 - **تمرین بازیابی مخرب روی PostgreSQL واقعی:** باید در staging انجام شود. کار CI «PostgreSQL backup and restore drill» در مرحلهٔ بازیابی با خطای `transaction_timeout` شکست خورد (بخش ۵).
@@ -91,4 +91,4 @@
 - **قرارداد OpenAPI:** کار CI «API contract (OpenAPI)» شکست خورد چون `openapi.json` موجود با خروجی `scripts/export_openapi.py` هم‌خوان نیست و باید بازتولید شود.
 - **نصب و اجرای واقعی نصب‌کننده ویندوز روی سیستم کاربر و رابط Electron:** انجام نشد؛ نصب‌کننده هم امضای کد ندارد.
 - **APK اندروید، دستگاه فیزیکی و PWA:** کارهای CI ساخت APK دیباگ و ریلیز پاس شدند، اما نصب و آزمون APK روی دستگاه واقعی و آزمون PWA انجام نشد.
-- **Playwright/axe و آزمون end-to-end مرورگر:** کار CI «Accessibility (axe)» پاس شد. کار «End-to-end tests (optional)» ۲۳ تست پاس و ۳ تست شکست داشت: قانون `scrollable-region-focusable` در axe روی ناحیهٔ `div[aria-label="گردش حساب‌ها"]`، سه‌گانه بودن برچسب «از تاریخ شمسی» در گزارش دستگاه ثبت‌کننده، و دیده نشدن پروندهٔ جدید در آزمون live-refresh تا ۳۵ ثانیه. این سه مورد باید رفع شوند. Playwright/axe در این محیط اجرا نشد.
+- **Playwright/axe و آزمون end-to-end مرورگر:** کار CI «Accessibility (axe)» پاس شد. کار «End-to-end tests (optional)» ۲۳ تست پاس و ۳ تست شکست داشت: قانون `scrollable-region-focusable` در axe روی ناحیهٔ `div[aria-label=\"گردش حساب‌ها\"]`، سه‌گانه بودن برچسب «از تاریخ شمسی» در گزارش دستگاه ثبت‌کننده، و دیده نشدن پروندهٔ جدید در آزمون live-refresh تا ۳۵ ثانیه. این سه مورد باید رفع شوند. Playwright/axe در این محیط اجرا نشد.
