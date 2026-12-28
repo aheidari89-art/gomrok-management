@@ -52,7 +52,7 @@ export function VirtualTable<T>({
       onScroll={virtual ? event => setScrollTop(event.currentTarget.scrollTop) : undefined}
       role="region"
       aria-label={ariaLabel}
-      tabIndex={virtual ? 0 : undefined}
+      tabIndex={0}
       data-virtualized={virtual ? 'true' : 'false'}
     >
       <table className={className}>
