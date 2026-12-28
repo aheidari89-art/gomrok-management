@@ -19,6 +19,7 @@ CLIENT_B="${PROJECT}-client-b"
 LIMIT=2
 CERT_DIR="deployment/certs"
 CLEAN_ENV="$(mktemp "${TMPDIR:-/tmp}/gomrok-ci-XXXXXX.env")"
+OFFSITE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/gomrok-ci-offsite-XXXXXX")"
 
 COMPOSE=(docker compose -p "$PROJECT" --env-file "$CLEAN_ENV" -f deployment/docker-compose.yml)
 
@@ -26,6 +27,7 @@ cleanup() {
   docker rm -f "$CLIENT_A" "$CLIENT_B" >/dev/null 2>&1 || true
   "${COMPOSE[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
   rm -f "$CLEAN_ENV"
+  rm -rf "$OFFSITE_DIR"
   if [[ "${CREATED_CERTS:-0}" == "1" ]]; then
     rm -f "$CERT_DIR/fullchain.pem" "$CERT_DIR/privkey.pem"
   fi
@@ -36,7 +38,8 @@ trap cleanup EXIT
 cat > "$CLEAN_ENV" <<EOF
 POSTGRES_PASSWORD=ci-only-database-password
 JWT_SECRET_KEY=ci-only-secret-key-for-the-deployment-check-0123456789
-BACKUP_ENCRYPTION_KEY=ci-only-backup-key
+BACKUP_ENCRYPTION_KEY=ci-only-backup-key-for-deployment-check-0123456789
+BACKUP_OFFSITE_PATH=$OFFSITE_DIR
 CORS_ORIGINS=https://localhost
 RATE_LIMIT_PER_MINUTE=$LIMIT
 # Publish nginx on a free port of 127.0.0.1, so a program that already uses 80 or 443
