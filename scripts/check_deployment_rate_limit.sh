@@ -37,6 +37,7 @@ cat > "$CLEAN_ENV" <<EOF
 POSTGRES_PASSWORD=ci-only-database-password
 JWT_SECRET_KEY=ci-only-secret-key-for-the-deployment-check-0123456789
 BACKUP_ENCRYPTION_KEY=ci-only-backup-key
+BACKUP_OFFSITE_PATH=${TMPDIR:-/tmp}/gomrok-ci-offsite
 CORS_ORIGINS=https://localhost
 RATE_LIMIT_PER_MINUTE=$LIMIT
 # Publish nginx on a free port of 127.0.0.1, so a program that already uses 80 or 443
