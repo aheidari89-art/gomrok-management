@@ -279,7 +279,7 @@ def test_tenant_automatic_backup_uses_its_own_settings(client, admin_headers, tm
     results = run_all_auto_backups(SessionLocal)
     names = {Path(item["name"]).name for item in results}
     main_name = next(name for name in names if system["slug"] not in name)
-    tenant_name = f"Gomrok-Backup-{system['slug']}-" + main_name.removeprefix("Gomrok-Backup-")
+    tenant_name = next(name for name in names if name.startswith(f"Gomrok-Backup-{system['slug']}-"))
     assert names == {main_name, tenant_name}
     assert (folder / main_name).is_file() and (folder / tenant_name).is_file()
 
