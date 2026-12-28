@@ -6,7 +6,7 @@
 # Images are published by .github/workflows/docker.yml to GHCR.
 services:
   db:
-    image: postgres:16-alpine
+    image: postgres:16.16-alpine3.24
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-gomrok}
@@ -28,7 +28,7 @@ services:
   redis:
     # Shared store for rate-limit counters across all API workers and systems.
     # Counters are short-lived (twice the rate window) and do not need disk persistence.
-    image: redis:7-alpine
+    image: redis:7.4.12-alpine
     restart: unless-stopped
     command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "${REDIS_MAXMEMORY:-128mb}", "--maxmemory-policy", "volatile-lru"]
     healthcheck:

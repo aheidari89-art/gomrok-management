@@ -57,7 +57,7 @@ def test_compose_can_set_the_rate_limit_for_the_deployment_check():
 
 def test_compose_uses_shared_redis_for_rate_limits():
     text = COMPOSE.read_text(encoding="utf-8")
-    assert "  redis:" in text and "image: redis:7-alpine" in text
+    assert "  redis:" in text and "image: redis:7.4.12-alpine" in text
     assert 'test: ["CMD", "redis-cli", "ping"]' in text
     assert "REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}" in text
     assert "RATE_LIMIT_REDIS_PREFIX: ${RATE_LIMIT_REDIS_PREFIX:-gomrok:rate_limit}" in text
