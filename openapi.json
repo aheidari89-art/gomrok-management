@@ -470,7 +470,7 @@
     "/api/admin/backup": {
       "get": {
         "summary": "Admin Backup",
-        "description": "Full backup ZIP: every table as JSON plus the stored documents, named with a Jalali date-time.\nWhen a password is given (X-Backup-Password header or legacy query) the ZIP uses AES-256.",
+        "description": "Full backup ZIP: every table as JSON plus the stored documents, named with a Jalali date-time.\nA given password (X-Backup-Password header or legacy query), otherwise BACKUP_ENCRYPTION_KEY,\nencrypts the ZIP with AES-256; production refuses an unencrypted backup.",
         "operationId": "admin_backup_api_admin_backup_get",
         "security": [
           {

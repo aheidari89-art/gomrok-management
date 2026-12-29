@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:16-alpine
+        image: postgres:16.16-alpine3.24
         env:
           POSTGRES_DB: gomrok
           POSTGRES_USER: gomrok
@@ -32,6 +32,14 @@ jobs:
       BACKUP_OFFSITE_DIR: /offsite
     steps:
       - uses: actions/checkout@v4
+
+      - name: Use the PostgreSQL 16 client tools
+        # The runner's default pg_dump is newer than the PostgreSQL 16 server and writes
+        # settings (transaction_timeout) that the server does not know.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client-16
+          echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
 
       - name: Seed the main database, a tenant database and files
         run: |
