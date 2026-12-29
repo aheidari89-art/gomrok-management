@@ -15,7 +15,8 @@ const canSendToPc = (role?: string) => ['ACCOUNTING', 'OPERATIONS_MANAGER', 'ADM
 const stamp = (iso?: string, name?: string) => iso ? `${formatJalaliDateTime(iso)}${name ? ` · ${name}` : ''}` : '—';
 
 /** Daily data transfer: new phone cases, and delivery status of acknowledged accounting batches. */
-export default function TransferPage({ user, onNotice, passphrase, setPassphrase, busy, onSendDevicePackage }: any) {
+export default function TransferPage({ user, onNotice, passphrase, setPassphrase, busy, onSendDevicePackage, canSection }: any) {
+  const show = (key: string) => canSection?.('transfer', key) ?? true;
   const [batches, setBatches] = useState<TransferBatch[]>([]);
   const [selected, setSelected] = useState<Record<string, boolean>>({});
   const [working, setWorking] = useState(false);
@@ -52,7 +53,7 @@ export default function TransferPage({ user, onNotice, passphrase, setPassphrase
       {tr("پیام به مدیر عملیات: پرونده‌های بسته‌های حسابداری باید اطلاعات کامل خودرو، صاحب کالا، حساب بانکی و شماره حساب پرداخت‌شده، ثبت‌کننده و تأییدکننده را داشته باشند. پس از تحویل، تغییر این پرونده‌ها فقط با مجوز مدیر عملیات ممکن است و دیگران فقط مطالعه می‌کنند.")}
     </div></div>}
 
-    {canSend && <div className="panel">
+    {canSend && show('receive') && <div className="panel">
       <div className="panel-head"><div><h2>بسته‌های دریافتی تأییدشده صندوق حسابداری</h2>
         <p>{user?.role === 'ACCOUNTING' ? 'بسته‌های صندوق حسابداری شما که دریافتشان تأیید شده است.' : 'بسته‌های تأییدشده حسابداران برای تحویل به رایانه.'}</p></div>
         <button className="secondary" onClick={reload} disabled={!online}>بازخوانی</button></div>
@@ -73,11 +74,11 @@ export default function TransferPage({ user, onNotice, passphrase, setPassphrase
       <div className="field-hint">کاربر رایانه فایل ZIP و Excel بسته را از صندوق حسابداری دریافت می‌کند و دریافت آن را همان‌جا تأیید می‌کند.</div>
     </div>}
 
-    <div className="panel"><h2>ساخت بسته انتقال برای رایانه</h2>
+    {show('send') && <div className="panel"><h2>ساخت بسته انتقال برای رایانه</h2>
       <p className="muted">اطلاعات در یک فایل رمزگذاری‌شده با AES-GCM آماده می‌شود. فایل را با اینترنت یا به‌صورت آفلاین به رایانه منتقل کنید. رمز را جداگانه و از مسیر امن به کاربر رایانه بدهید.</p>
       <label className="field"><span>رمز مشترک بسته (حداقل ۱۲ نویسه)</span><input type="password" value={passphrase} onChange={e => setPassphrase(e.target.value)} autoComplete="new-password" /></label>
       <button className="primary" disabled={busy} onClick={onSendDevicePackage}>{busy ? 'در حال آماده‌سازی…' : 'ساخت فایل و ارسال اطلاعات'}</button>
       <div className="warning">{tr("فقط پرونده‌های جدیدِ ارسال‌نشده به همراه راننده، صاحب بار، هزینه‌ها و اسناد وابسته بسته‌بندی می‌شوند. فایل اصلی روی گوشی حذف نمی‌شود.")}</div>
-    </div>
+    </div>}
   </section>;
 }

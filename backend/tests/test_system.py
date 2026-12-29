@@ -540,6 +540,21 @@ def test_user_code_modules_and_own_password(client, admin_headers):
     assert any(x['username'] == 'rec1' for x in logs)
 
 
+def test_user_modules_accept_subsections_and_reject_unknown(client, admin_headers):
+    r = client.post('/api/users', headers=admin_headers, json={
+        'username': 'sub1', 'password': 'Recorder-Pass-1234', 'full_name': 'کاربر زیربخش',
+        'role': 'RECORDER', 'allowed_modules': ['reports', 'reports:bank', 'banks', 'banks:import']})
+    assert r.status_code == 201, r.text
+    assert r.json()['allowed_modules'] == ['banks', 'banks:import', 'reports', 'reports:bank']
+    user_id = r.json()['id']
+    patched = client.patch(f'/api/users/{user_id}', headers=admin_headers, json={
+        'allowed_modules': ['reports:aging', 'reports']})
+    assert patched.status_code == 200, patched.text
+    assert patched.json()['allowed_modules'] == ['reports', 'reports:aging']
+    bad = client.patch(f'/api/users/{user_id}', headers=admin_headers, json={'allowed_modules': ['reports:missing']})
+    assert bad.status_code == 422
+
+
 def _race_first_user_code(monkeypatch, module):
     """Make the first next-code read collide with the seeded admin code, then use real codes."""
     real_next = module.next_user_code

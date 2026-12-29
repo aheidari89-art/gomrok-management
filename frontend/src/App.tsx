@@ -9,7 +9,7 @@ import { standardizeImage } from './services/image';
 import { plateText } from './services/plate';
 import { PlateInput, PlateView } from './Plate';
 import { caseActions, caseNextStep } from './services/caseActions';
-import { type ModuleRules, canSeeModule, loadModuleRules, fetchModuleRules } from './services/modules';
+import { type ModuleRules, canSeeModule, canSeeSection, loadModuleRules, fetchModuleRules } from './services/modules';
 import { money, signedMoney, faNum, percentNumber, saveReportBlob, dateText } from './services/display';
 import { desktopBridge } from './platform/desktop';
 import { addQueue, allQueue, clearOfflineData, countPending, deleteLocal, getAllLocal, putLocal } from './offline/db';
@@ -144,6 +144,7 @@ export default function App() {
   }, []);
   useEffect(() => { if (user && hasToken() && serverReachable()) fetchModuleRules().then(setModuleRules).catch(() => undefined); }, [user]);
   const can = (key: string) => canSeeModule(user, moduleRules, key);
+  const canSection = (moduleKey: string, sectionKey: string) => canSeeSection(user, moduleRules, moduleKey, sectionKey);
 
   const [attachments, setAttachments] = useState<any[]>([]);
   const loadLocal = useCallback(async (viewerOverride?: User | null) => {
@@ -718,18 +719,18 @@ export default function App() {
       <header className="topbar"><div className="mobile-brand">سامانه مدیریت عملیات گمرکی</div><div className="top-status">{!singleUser && activeSystem && <span className="queue-badge">سیستم: {activeSystem.name}</span>}{singleUser ? <span className="network on"><i />نسخه تک‌کاربره · پایگاه داده اختصاصی</span> : <span className={`network ${online?'on':'off'}`}><i />{online?'متصل به اینترنت':'حالت آفلاین'}</span>}{!singleUser && <span className="queue-badge">صف همگام‌سازی: {pending}</span>}{!singleUser && <button className="sync-btn" onClick={() => syncNow()} disabled={busy || !online || !hasToken()}>{busy?'در حال همگام‌سازی…':'همگام‌سازی ↻'}</button>}</div></header>
       {notice && <div className="notice" role="status"><span>{notice}</span><button onClick={()=>setNotice('')}>×</button></div>}
       <Suspense fallback={<PageLoading />}>
-      {view==='dashboard' && <Dashboard cases={cases} totals={totals} pending={pending} onGo={setView} canCreate={can('new-case')} singleUser={singleUser} />}
+      {view==='dashboard' && <Dashboard cases={cases} totals={totals} pending={pending} onGo={setView} canCreate={can('new-case')} singleUser={singleUser} canSection={canSection} />}
       {view==='search' && <GlobalSearchPage onOpenCase={openCaseFromSearch} onOpenBanks={()=>setView('banks')} />}
       {view==='cases' && <CasesPage cases={filteredCases} query={query} setQuery={setQuery} selected={selectedCase} onSelect={(c: TruckCase)=>setSelected(c.id)} onTransition={transitionCase} user={user} singleUser={singleUser} onDeleteCase={deleteCaseNow} onUpload={uploadCaseDocument} onEditCase={editCase} onEditExpense={editExpense} onDeleteExpense={deleteExpense} attachments={attachments} />}
       {view==='new-case' && can('new-case') && <NewCasePage onSubmit={createCase} drivers={drivers} owners={owners} singleUser={singleUser} />}
-      {view==='expense' && can('expense') && <ExpensePage cases={cases} categories={categories} onSubmit={createExpense} singleUser={singleUser} />}
-      {view==='receipt' && can('receipt') && <ReceiptPage cases={cases} onNotice={setNotice} onChanged={async()=>{ if (!singleUser) await refreshLocalCache(); await loadLocal(); }} />}
-      {view==='banks' && can('banks') && <BanksPage onNotice={setNotice} user={user} />}
-      {view==='accounting' && <AccountingInbox cases={cases} onExport={exportCases} user={user} singleUser={singleUser} onChanged={async()=>{ if (!singleUser) await refreshLocalCache(); await loadLocal(); }} />}
-      {view==='transfer' && <TransferPage user={user} onNotice={setNotice} passphrase={transferPassphrase} setPassphrase={setTransferPassphrase} busy={busy} onSendDevicePackage={sendDevicePackage} />}
+      {view==='expense' && can('expense') && <ExpensePage cases={cases} categories={categories} onSubmit={createExpense} singleUser={singleUser} canSection={canSection} />}
+      {view==='receipt' && can('receipt') && <ReceiptPage cases={cases} onNotice={setNotice} canSection={canSection} onChanged={async()=>{ if (!singleUser) await refreshLocalCache(); await loadLocal(); }} />}
+      {view==='banks' && can('banks') && <BanksPage onNotice={setNotice} user={user} canSection={canSection} />}
+      {view==='accounting' && <AccountingInbox cases={cases} onExport={exportCases} user={user} singleUser={singleUser} canSection={canSection} onChanged={async()=>{ if (!singleUser) await refreshLocalCache(); await loadLocal(); }} />}
+      {view==='transfer' && <TransferPage user={user} onNotice={setNotice} passphrase={transferPassphrase} setPassphrase={setTransferPassphrase} busy={busy} onSendDevicePackage={sendDevicePackage} canSection={canSection} />}
       {view==='imports' && can('imports') && <ImportReviewPage user={user} online={online} onNotice={setNotice} />}
       {view==='sync' && <SyncPage items={queue} onRefresh={loadLocal} onSync={syncNow} onResolve={resolveQueueItem} online={online} />}
-      {view==='reports' && <ReportsPage user={user} />}
+      {view==='reports' && <ReportsPage user={user} canSection={canSection} />}
       {view==='labels' && ['ADMIN', 'OPERATIONS_MANAGER'].includes(user.role) && <LabelsPage onSaved={applyLabels} />}
       {view==='settings' && <SettingsPage categories={categories} onSubmit={createCategory} onUpdate={updateCategory} user={user} />}
       {view==='users' && user.role === 'ADMIN' && <AdminUsersPage moduleRules={moduleRules} onModulesSaved={setModuleRules} />}
@@ -803,7 +804,8 @@ function NavButton({ active, onClick, icon, short, children }: any) {
   </button>;
 }
 function PageTitle({ title, subtitle, action }: any) { return <div className="page-title"><div><h1>{tr(String(title || ''))}</h1>{subtitle && <p>{tr(String(subtitle))}</p>}</div>{action}</div>; }
-function Dashboard({ cases, totals, pending, onGo, canCreate, singleUser }: any) {
+function Dashboard({ cases, totals, pending, onGo, canCreate, singleUser, canSection }: any) {
+  const show = (key: string) => canSection?.('dashboard', key) ?? true;
   const [dash, setDash] = useState<DashboardReport | null>(null);
   const [dashPeriod, setDashPeriod] = useState<'month' | 'year'>('month');
   const [dashAnchor, setDashAnchor] = useState('');
@@ -842,8 +844,8 @@ function Dashboard({ cases, totals, pending, onGo, canCreate, singleUser }: any)
     .filter((x: any) => x.days >= STALLED_AFTER_DAYS)
     .sort((a: any, b: any) => b.days - a.days);
   return <section className="content"><PageTitle title="داشبورد عملیاتی" subtitle="نمای کلی وضعیت ورود و ترخیص کشنده‌ها" action={canCreate ? <button className="primary" onClick={()=>onGo('new-case')}>{tr('＋ ثبت تریلی جدید')}</button> : null} />
-    <div className="stats-grid"><Stat title="پرونده‌های امروز" value={totals.today} icon="▤"/><Stat title="در حال ترخیص" value={totals.active} icon="◷"/><Stat title="آماده حسابداری" value={totals.ready} icon="✓"/><Stat title="ارسال‌شده" value={totals.exported} icon="⇧"/></div>
-    {hasToken() && <div className="panel">
+    {show('summary') && <div className="stats-grid"><Stat title="پرونده‌های امروز" value={totals.today} icon="▤"/><Stat title="در حال ترخیص" value={totals.active} icon="◷"/><Stat title="آماده حسابداری" value={totals.ready} icon="✓"/><Stat title="ارسال‌شده" value={totals.exported} icon="⇧"/></div>}
+    {hasToken() && (show('summary') || show('trend')) && <div className="panel">
       <div className="panel-head"><div><h2>داشبورد آماری و مقایسه دوره‌ها</h2><p>کارت‌های آماری دوره انتخابی در برابر دوره قبل، مطالبات باز و نمودار روند ۱۲ ماه اخیر؛ مبالغ به ریال.</p></div>{dash && <div className="dashboard-pair"><b>{faNum(dash.current.label)}</b><span>در برابر</span><b>{faNum(dash.previous.label)}</b></div>}</div>
       <div className="dashboard-controls">
         <Field label="دوره مقایسه"><select value={dashPeriod} onChange={e => setDashPeriod(e.target.value as 'month' | 'year')}><option value="month">ماهانه (مقایسه با ماه قبل)</option><option value="year">سالانه (مقایسه با سال قبل)</option></select></Field>
@@ -856,6 +858,7 @@ function Dashboard({ cases, totals, pending, onGo, canCreate, singleUser }: any)
       </div>
       {dashError && <p className="dashboard-error" role="alert">{dashError}</p>}
       {dash ? <>
+        {show('summary') && <>
         <p className="muted dashboard-range">دوره: {faNum(dash.current.label)} ({faNum(dash.current.from_jalali)} تا {faNum(dash.current.to_jalali)}) · دوره قبل: {faNum(dash.previous.label)} ({faNum(dash.previous.from_jalali)} تا {faNum(dash.previous.to_jalali)}) · تاریخ مرجع: {faNum(dash.anchor_jalali)}</p>
         <div className="dashboard-cards">
           <DashCard title="پرونده‌های دوره" icon="▤" card={dash.cards.case_count} kind="count" />
@@ -864,20 +867,24 @@ function Dashboard({ cases, totals, pending, onGo, canCreate, singleUser }: any)
           <DashCard title="خالص واریزی منهای هزینه" icon="Σ" card={dash.cards.balance_rial} signed />
           <DashCard title="مطالبات باز" icon="!" card={dash.cards.open_debt_rial} />
         </div>
+        </>}
+        {show('trend') && <>
         <h3 className="dashboard-trend-title">نمودار روند ۱۲ ماه اخیر</h3>
         <p className="muted dashboard-trend-note">{tr("ماه‌ها بر اساس تقویم شمسی؛ سبز: واریزی‌ها، قرمز: هزینه‌ها، عدد زیر هر ماه: تعداد پرونده.")}</p>
         <CashTrendChart trend={dash.trend} />
+        </>}
       </> : dashLoading ? <p className="muted">در حال دریافت آمار داشبورد…</p> : null}
     </div>}
-    {stalled.length > 0 && <div className="panel stalled-panel"><div className="panel-head"><div><h2>{tr("هشدار پرونده‌های معطل")}</h2><p>{tr("پرونده‌هایی که بیش از")} {formatNumber(STALLED_AFTER_DAYS)} روز در جریان مانده‌اند</p></div><b className="amount-due">{formatNumber(stalled.length)} {tr("پرونده")}</b></div>
+    {show('stalled') && stalled.length > 0 && <div className="panel stalled-panel"><div className="panel-head"><div><h2>{tr("هشدار پرونده‌های معطل")}</h2><p>{tr("پرونده‌هایی که بیش از")} {formatNumber(STALLED_AFTER_DAYS)} روز در جریان مانده‌اند</p></div><b className="amount-due">{formatNumber(stalled.length)} {tr("پرونده")}</b></div>
       <div className="table-wrap"><table className="stalled-table"><thead><tr><th>{tr("شماره پرونده")}</th><th>پلاک کشنده</th><th>{tr("راننده")}</th><th>{tr("صاحب بار")}</th><th>تاریخ ورود</th><th>وضعیت</th><th>مدت انتظار</th></tr></thead><tbody>{stalled.map(({ c, days }: any)=><tr key={c.id}><td className="mono">{c.case_number}</td><td><PlateView value={c.tractor_plate} /></td><td>{c.driver?.full_name || '—'}</td><td>{c.cargo_owner?.name || '—'}</td><td>{dateText(c.entry_at)}</td><td><Status status={c.status}/></td><td className="amount-due">{formatNumber(days)} روز</td></tr>)}</tbody></table></div>
     </div>}
-    <div className="panel"><div className="panel-head"><div><h2>{tr("آخرین پرونده‌ها")}</h2><p>آخرین عملیات ثبت‌شده روی این دستگاه</p></div><button className="text-button" onClick={()=>onGo('cases')}>مشاهده همه</button></div>
+    {show('recent') && <div className="panel"><div className="panel-head"><div><h2>{tr("آخرین پرونده‌ها")}</h2><p>آخرین عملیات ثبت‌شده روی این دستگاه</p></div><button className="text-button" onClick={()=>onGo('cases')}>مشاهده همه</button></div>
       {recent.length ? <div className="table-wrap"><table className="recent-table"><thead><tr><th>{tr("شماره پرونده")}</th><th>پلاک کشنده</th><th>{tr("راننده")}</th><th>تاریخ ورود</th><th>وضعیت</th><th>{tr("جمع هزینه‌ها")}</th><th>مانده</th></tr></thead><tbody>{recent.map((c: TruckCase)=><tr key={c.id}><td className="mono">{c.case_number}</td><td><PlateView value={c.tractor_plate} /></td><td>{c.driver?.full_name || '—'}</td><td>{dateText(c.entry_at)}</td><td><Status status={c.status}/></td><td>{money(c.total_expenses_rial || (c.expenses||[]).reduce((s,e)=>s+e.amount_rial,0))}</td><td className={caseBalance(c) > 0 ? 'amount-due' : undefined}>{signedMoney(caseBalance(c))}</td></tr>)}</tbody></table></div> : <EmptyState title="هنوز پرونده‌ای ثبت نشده است" text="با ثبت اولین کشنده، اطلاعات عملیاتی اینجا نمایش داده می‌شود."/>}
-    </div>
-    <div className="panel"><div className="panel-head"><div><h2>{tr("پرونده‌های بدهکار")}</h2><p>{tr("پرونده‌هایی که واریزی آن‌ها کمتر از جمع هزینه‌هاست")}</p></div><span>{formatNumber(debtors.length)} {tr("پرونده ·")} <b className="amount-due">{money(totalDebt)}</b></span></div>
+    </div>}
+    {show('debtors') && <div className="panel"><div className="panel-head"><div><h2>{tr("پرونده‌های بدهکار")}</h2><p>{tr("پرونده‌هایی که واریزی آن‌ها کمتر از جمع هزینه‌هاست")}</p></div><span>{formatNumber(debtors.length)} {tr("پرونده ·")} <b className="amount-due">{money(totalDebt)}</b></span></div>
       {debtors.length ? <div className="table-wrap"><table className="debtors-table"><thead><tr><th>{tr("شماره پرونده")}</th><th>پلاک کشنده</th><th>{tr("صاحب بار")}</th><th>{tr("جمع هزینه‌ها")}</th><th>{tr("واریزی")}</th><th>مانده</th></tr></thead><tbody>{debtors.map((c: TruckCase)=><tr key={c.id}><td className="mono">{c.case_number}</td><td><PlateView value={c.tractor_plate} /></td><td>{c.cargo_owner?.name || '—'}</td><td>{money(c.total_expenses_rial || (c.expenses||[]).reduce((s,e)=>s+e.amount_rial,0))}</td><td>{money(c.total_receipts_rial || 0)}</td><td className="amount-due">{signedMoney(caseBalance(c))}</td></tr>)}</tbody></table></div> : <EmptyState title="پرونده بدهکاری وجود ندارد" text="مانده همه پرونده‌ها صفر یا منفی است."/>}
-    </div><div className="bottom-grid">{singleUser ? <div className="panel compact"><h3>آماده ارسال به حسابداری</h3><div className="sync-count">{formatNumber(totals.ready)}<small>{tr('تریلی')}</small></div><button className="secondary" onClick={()=>onGo('accounting')}>ساخت بسته حسابداری</button></div> : <div className="panel compact"><h3>وضعیت همگام‌سازی</h3><div className="sync-count">{formatNumber(pending)}<small>عملیات در صف</small></div><p className="muted">عملیات آفلاین تا دریافت تأیید سرور، همگام‌شده محسوب نمی‌شوند.</p></div>}{canCreate && <div className="panel compact"><h3>میانبرهای عملیات</h3><div className="shortcuts"><button onClick={()=>onGo('new-case')}>ثبت کشنده</button><button onClick={()=>onGo('expense')}>{tr("ثبت هزینه")}</button><button onClick={()=>onGo('accounting')}>تحویل حسابداری</button></div></div>}{!canCreate && <div className="panel compact"><h3>دسترسی حسابداری</h3><p className="muted">برای دریافت بسته‌ها و ثبت تأیید دریافت، وارد بخش تحویل به حسابداری شوید.</p><button className="secondary" onClick={()=>onGo('accounting')}>مشاهده بسته‌ها</button></div>}</div>
+    </div>}
+    {show('shortcuts') && <div className="bottom-grid">{singleUser ? <div className="panel compact"><h3>آماده ارسال به حسابداری</h3><div className="sync-count">{formatNumber(totals.ready)}<small>{tr('تریلی')}</small></div><button className="secondary" onClick={()=>onGo('accounting')}>ساخت بسته حسابداری</button></div> : <div className="panel compact"><h3>وضعیت همگام‌سازی</h3><div className="sync-count">{formatNumber(pending)}<small>عملیات در صف</small></div><p className="muted">عملیات آفلاین تا دریافت تأیید سرور، همگام‌شده محسوب نمی‌شوند.</p></div>}{canCreate && <div className="panel compact"><h3>میانبرهای عملیات</h3><div className="shortcuts"><button onClick={()=>onGo('new-case')}>ثبت کشنده</button><button onClick={()=>onGo('expense')}>{tr("ثبت هزینه")}</button><button onClick={()=>onGo('accounting')}>تحویل حسابداری</button></div></div>}{!canCreate && <div className="panel compact"><h3>دسترسی حسابداری</h3><p className="muted">برای دریافت بسته‌ها و ثبت تأیید دریافت، وارد بخش تحویل به حسابداری شوید.</p><button className="secondary" onClick={()=>onGo('accounting')}>مشاهده بسته‌ها</button></div>}</div>}
   </section>;
 }
 function Stat({ title, value, icon }: any) { return <div className="stat-card"><div className="stat-icon">{icon}</div><div><small>{tr(String(title || ''))}</small><strong>{formatNumber(value)}</strong></div></div>; }
@@ -1053,7 +1060,7 @@ function NewCasePage({ onSubmit, drivers, owners, singleUser }: any) {
     <Field label="توضیحات" wide><textarea name="notes" rows={3}/></Field>
     </div><div className="form-footer"><span className="muted">{tr(singleUser ? 'پرونده در پایگاه داده همین رایانه ذخیره می‌شود.' : 'ثبت‌کننده: ذخیره محلی و سپس همگام‌سازی خودکار')}</span><button className="primary" disabled={saving}>{tr(saving?'در حال ثبت…':'ثبت پرونده')}</button></div></form></section>;
 }
-function ExpensePage({ cases, categories, onSubmit, singleUser }: any) {
+function ExpensePage({ cases, categories, onSubmit, singleUser, canSection }: any) {
   const [caseId,setCaseId]=useState(''); const [categoryId,setCategoryId]=useState(''); const [saving,setSaving]=useState(false); const [formKey,setFormKey]=useState(0);
   const selected = categories.find((c:Category)=>c.id===categoryId);
   async function submit(e: React.FormEvent<HTMLFormElement>) { e.preventDefault(); const form = e.currentTarget; setSaving(true); try { await onSubmit(new FormData(form)); form.reset(); setCategoryId(''); setFormKey(k=>k+1); } catch(e:any) { alert(tr(e.message)); } finally { setSaving(false); } }
@@ -1064,7 +1071,7 @@ function ExpensePage({ cases, categories, onSubmit, singleUser }: any) {
     <Field label="تاریخ شمسی هزینه *"><JalaliDateInput name="occurred_date_jalali" required defaultValue={formatJalaliDate()} /></Field><Field label="ساعت هزینه *"><input name="occurred_time" type="time" required defaultValue={currentTimeInZone()} /></Field>
     <Field label="توضیحات" wide><textarea name="description" rows={2}/></Field>
     <Field label={`پیوست ${selected?.requires_attachment?'(اجباری)':'(اختیاری)'}`} wide><input name="attachment" type="file" multiple accept="image/jpeg,image/png,application/pdf,.jpg,.jpeg,.png,.pdf" capture="environment"/><small className="field-hint">JPG، PNG یا PDF تا ۱۵ مگابایت. در تلفن همراه، انتخاب دوربین یا گالری در اختیار مرورگر است.</small></Field>
-    </div>{caseId && <CaseCostBreakdown truckCase={cases.find((c:TruckCase)=>c.id===caseId)} singleUser={singleUser} />}<div className="form-footer"><span className="muted">مبلغ فقط به ریال و بدون اعشار ثبت می‌شود.</span><button className="primary" disabled={saving||!categories.length}>{tr(saving?'در حال ثبت…':'ثبت هزینه')}</button></div>{!categories.length&&<div className="warning">{tr(singleUser ? 'هنوز دسته هزینه‌ای تعریف نشده است. از بخش «تنظیمات و هزینه‌ها» دسته‌های هزینه را تعریف کنید.' : 'دسته هزینه‌ای روی دستگاه موجود نیست. ابتدا مدیر باید دسته‌ها را تعریف و دستگاه را همگام‌سازی کند.')}</div>}</form></section>;
+    </div>{caseId && (canSection?.('expense', 'breakdown') ?? true) && <CaseCostBreakdown truckCase={cases.find((c:TruckCase)=>c.id===caseId)} singleUser={singleUser} />}<div className="form-footer"><span className="muted">مبلغ فقط به ریال و بدون اعشار ثبت می‌شود.</span><button className="primary" disabled={saving||!categories.length}>{tr(saving?'در حال ثبت…':'ثبت هزینه')}</button></div>{!categories.length&&<div className="warning">{tr(singleUser ? 'هنوز دسته هزینه‌ای تعریف نشده است. از بخش «تنظیمات و هزینه‌ها» دسته‌های هزینه را تعریف کنید.' : 'دسته هزینه‌ای روی دستگاه موجود نیست. ابتدا مدیر باید دسته‌ها را تعریف و دستگاه را همگام‌سازی کند.')}</div>}</form></section>;
 }
 /** Cost breakdown of the selected trailer, shown under the cost entry form. */
 function CaseCostBreakdown({ truckCase, singleUser = false }: { truckCase?: TruckCase; singleUser?: boolean }) {
@@ -1102,7 +1109,7 @@ function bankLineFields(data: FormData) {
 }
 
 /** Receipts (money received) for a trailer case; they fill the Receipts sheet of the accounting export. */
-function ReceiptPage({ cases, onNotice, onChanged }: any) {
+function ReceiptPage({ cases, onNotice, onChanged, canSection }: any) {
   const [caseId, setCaseId] = useState('');
   const [banks, setBanks] = useState<Bank[]>([]);
   const [rows, setRows] = useState<Receipt[]>([]);
@@ -1137,8 +1144,8 @@ function ReceiptPage({ cases, onNotice, onChanged }: any) {
   const total = rows.reduce((sum, row) => sum + (row.amount_rial || 0), 0);
   return <section className="content"><PageTitle title="ثبت واریزی" subtitle="پولی که برای پرونده دریافت می‌شود؛ جمع آن در برگه واریزی‌ها و مانده پرونده می‌آید."/>
     <ReceiptForm key={formKey} cases={cases} banks={banks} caseId={caseId} onCaseChange={setCaseId} saving={saving} onSubmit={submit}/>
-    {editing && <ReceiptEditForm key={editing.id} receipt={editing} banks={banks} saving={saving} onSubmit={saveEdit} onCancel={()=>setEditing(null)}/>}
-    {caseId && <div className="panel"><div className="panel-head"><div><h2>{tr("واریزی‌های این پرونده")}</h2><p>{formatNumber(rows.length)} {tr("واریزی")}</p></div></div>
+    {(canSection?.('receipt', 'history') ?? true) && editing && <ReceiptEditForm key={editing.id} receipt={editing} banks={banks} saving={saving} onSubmit={saveEdit} onCancel={()=>setEditing(null)}/>}
+    {caseId && (canSection?.('receipt', 'history') ?? true) && <div className="panel"><div className="panel-head"><div><h2>{tr("واریزی‌های این پرونده")}</h2><p>{formatNumber(rows.length)} {tr("واریزی")}</p></div></div>
       {rows.length ? <div className="table-wrap"><table><thead><tr><th>تاریخ</th><th>نوع</th><th>حساب</th><th>مبلغ (ریال)</th><th>مبلغ (دلار)</th><th>توضیحات</th><th></th></tr></thead><tbody>{rows.map(row=><tr key={row.id}><td>{dateText(row.occurred_at)}</td><td>{receiptTypeNames[row.receipt_type] || row.receipt_type}</td><td>{row.bank_account || '—'}</td><td>{money(row.amount_rial)}</td><td>{row.amount_usd == null ? '—' : formatNumber(row.amount_usd)}</td><td>{row.description || '—'}</td><td><button className="small-button" type="button" onClick={()=>setEditing(row)}>ویرایش</button><button className="small-button" type="button" onClick={()=>remove(row)}>حذف</button></td></tr>)}</tbody></table></div> : <p className="muted">{tr("برای این پرونده واریزی ثبت نشده است.")}</p>}
       <div className="totals-row"><span>{tr("جمع واریزی‌ها:")} <b>{money(total)}</b></span></div></div>}
   </section>;
@@ -1247,7 +1254,8 @@ function BankImportPanel({ banks, onDone }: { banks: Bank[]; onDone: (message: s
 }
 
 /** Bank accounts and statement lines; both sheets of the accounting export come from here. */
-function BanksPage({ onNotice, user }: any) {
+function BanksPage({ onNotice, user, canSection }: any) {
+  const show = (key: string) => canSection?.('banks', key) ?? true;
   const [banks, setBanks] = useState<Bank[]>([]);
   const [lines, setLines] = useState<BankLine[]>([]);
   const [editing, setEditing] = useState('');
@@ -1303,7 +1311,7 @@ function BanksPage({ onNotice, user }: any) {
     catch (err: any) { alert(tr(err.message)); }
   }
   return <section className="content"><PageTitle title="حساب‌های بانکی و صورتحساب" subtitle="عنوان حساب باید با حساب انتخابی در هزینه و واریزی یکی باشد."/>
-    <div className="settings-grid"><form className="panel form-panel" onSubmit={createBank}><h2>{tr("تعریف حساب بانکی")}</h2><BankFields key={`bank-${formKey}`}/><button className="primary" type="submit" disabled={saving}>{saving?'در حال ثبت…':'ثبت حساب'}</button></form>
+    {show('accounts') && <div className="settings-grid"><form className="panel form-panel" onSubmit={createBank}><h2>{tr("تعریف حساب بانکی")}</h2><BankFields key={`bank-${formKey}`}/><button className="primary" type="submit" disabled={saving}>{saving?'در حال ثبت…':'ثبت حساب'}</button></form>
       <div className="panel"><div className="panel-head"><div><h2>حساب‌ها</h2><p>{formatNumber(banks.length)} حساب</p></div></div>
         {banks.length ? <div className="category-list">{banks.map(bank=><div key={bank.id} className="category-item" style={{flexWrap:'wrap', opacity: bank.is_active ? 1 : 0.6}}>
           <div><b>{bank.account_title}</b><small>{bank.bank_name}{bank.account_number ? ` · ${bank.account_number}` : ''}{bank.is_active ? '' : ' · غیرفعال'}</small></div>
@@ -1311,13 +1319,13 @@ function BanksPage({ onNotice, user }: any) {
           <div className="inline-actions"><button className="small-button" type="button" onClick={()=>setEditing(editing===bank.id?'':bank.id)}>ویرایش</button><button className="small-button" type="button" onClick={()=>toggleBank(bank)}>{bank.is_active?'غیرفعال‌سازی':'فعال‌سازی'}</button></div>
           {editing===bank.id && <form className="form-panel" style={{width:'100%'}} onSubmit={e=>saveBank(bank,e)}><BankFields initial={bank}/><div className="inline-actions"><button className="primary" type="submit" disabled={saving}>ذخیره</button><button className="secondary" type="button" onClick={()=>setEditing('')}>انصراف</button></div></form>}
         </div>)}</div> : <EmptyState title="حسابی تعریف نشده است" text="نخست حساب بانکی را ثبت کنید تا در هزینه، واریزی و صورتحساب انتخاب شود."/>}
-      </div></div>
-    <form className="panel form-panel" style={{marginTop:16}} onSubmit={createLine}><h2>ثبت ردیف صورتحساب</h2><BankLineFields banks={banks} instance={`new-${formKey}`}/><button className="primary" type="submit" disabled={saving||!banks.length}>{saving?'در حال ثبت…':'ثبت ردیف'}</button></form>
-    <BankImportPanel banks={banks} onDone={async (message) => { await reload(); onNotice(message); }}/>
-    <div className="panel"><div className="panel-head"><div><h2>{tr("صورتحساب بانکی")}</h2><p>{formatNumber(lines.length)} ردیف</p></div></div>
+      </div></div>}
+    {show('lines') && <form className="panel form-panel" style={{marginTop:16}} onSubmit={createLine}><h2>ثبت ردیف صورتحساب</h2><BankLineFields banks={banks} instance={`new-${formKey}`}/><button className="primary" type="submit" disabled={saving||!banks.length}>{saving?'در حال ثبت…':'ثبت ردیف'}</button></form>}
+    {show('import') && <BankImportPanel banks={banks} onDone={async (message) => { await reload(); onNotice(message); }}/>}
+    {show('lines') && <div className="panel"><div className="panel-head"><div><h2>{tr("صورتحساب بانکی")}</h2><p>{formatNumber(lines.length)} ردیف</p></div></div>
         {editingLine && <form key={editingLine.id} className="form-panel" onSubmit={saveLine}><h3>ویرایش ردیف صورتحساب</h3><BankLineFields banks={banks} initial={editingLine} instance={`edit-${editingLine.id}`}/><div className="inline-actions"><button className="primary" type="submit" disabled={saving}>ذخیره تغییرات</button><button className="secondary" type="button" onClick={()=>setEditingLine(null)}>انصراف</button></div></form>}
         {lines.length ? <div className="table-wrap"><table className="bank-lines-table"><thead><tr><th>تاریخ</th><th>حساب</th><th>عنوان / توضیحات</th><th>برداشت</th><th>واریز</th><th></th></tr></thead><tbody>{lines.map(line=><tr key={line.id}><td>{dateText(line.occurred_at)}</td><td>{line.bank_account}</td><td>{line.title || line.description || '—'}{line.reference ? <small className="block-muted">{line.reference}</small> : null}</td><td>{line.debit_rial ? money(line.debit_rial) : '—'}</td><td>{line.credit_rial ? money(line.credit_rial) : '—'}</td><td>{user?.role === 'ACCOUNTING' && line.trailer_payment ? <small className="block-muted">{tr('تراکنش اعلام هزینه تریلی؛ قابل ویرایش و حذف نیست')}</small> : <><button className="small-button" type="button" onClick={()=>setEditingLine(line)}>ویرایش</button><button className="small-button" type="button" onClick={()=>removeLine(line)}>حذف</button></>}</td></tr>)}</tbody></table></div> : <p className="muted">ردیفی ثبت نشده است.</p>}
-      </div></section>;
+      </div>}</section>;
 }
 
 function SettingsPage({ categories, onSubmit, onUpdate, user }: any) {

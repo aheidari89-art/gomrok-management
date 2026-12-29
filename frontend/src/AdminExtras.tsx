@@ -5,10 +5,10 @@ import { fileStamp, formatJalaliDateTime } from './services/date';
 import { formatNumber } from './services/number';
 import type { User } from './types';
 import { tr } from './services/labels';
-import { MODULES, canSeeModule, fetchModuleRules, loadModuleRules, type ModuleRule, type ModuleRules } from './services/modules';
+import { MODULES, canSeeModule, canSeeSection, compactAllowedModules, expandAllowedModules, fetchModuleRules, loadModuleRules, moduleSectionKey, type ModuleDefinition, type ModuleRule, type ModuleRules } from './services/modules';
 
-export { MODULES, canSeeModule, fetchModuleRules, loadModuleRules };
-export type { ModuleRule, ModuleRules };
+export { MODULES, canSeeModule, canSeeSection, fetchModuleRules, loadModuleRules };
+export type { ModuleDefinition, ModuleRule, ModuleRules };
 
 function downloadBlob(blob: Blob, name: string) {
   const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = name;
@@ -18,13 +18,35 @@ function downloadBlob(blob: Blob, name: string) {
 export function UserModulesEditor({ value, onSave }: { value: string[] | null; onSave: (m: string[] | null) => void }) {
   const [open, setOpen] = useState(false);
   const [all, setAll] = useState(value === null);
-  const [picked, setPicked] = useState<string[]>(value || MODULES.map(m => m.key));
+  const [picked, setPicked] = useState<string[]>(() => expandAllowedModules(value));
+  useEffect(() => { setAll(value === null); setPicked(expandAllowedModules(value)); }, [value]);
+  const keysOf = (m: ModuleDefinition) => [m.key, ...(m.sections || []).map(s => moduleSectionKey(m.key, s.key))];
+  function toggleModule(m: ModuleDefinition, checked: boolean) {
+    const keys = keysOf(m);
+    setPicked(p => checked ? [...new Set([...p, ...keys])] : p.filter(x => !keys.includes(x)));
+  }
+  function toggleSection(key: string, checked: boolean) {
+    setPicked(p => checked ? [...new Set([...p, key])] : p.filter(x => x !== key));
+  }
+  const moduleCount = value === null ? 0 : value.filter(k => MODULES.some(m => m.key === k)).length;
   return <div>
-    <button className="small-button" type="button" onClick={() => setOpen(!open)}>{value === null ? 'همه بخش‌ها' : `${formatNumber(value.length)} بخش`} ▾</button>
-    {open && <div className="module-card" style={{ marginTop: 6, whiteSpace: 'normal', minWidth: 220 }}>
-      <label className="check"><input type="checkbox" checked={all} onChange={e => setAll(e.target.checked)} /> همه بخش‌های مجاز نقش</label>
-      {!all && MODULES.map(m => <label key={m.key} className="check"><input type="checkbox" checked={picked.includes(m.key)} onChange={e => setPicked(p => e.target.checked ? [...p, m.key] : p.filter(x => x !== m.key))} /> {tr(m.label)}</label>)}
-      <button className="small-button" type="button" onClick={() => { onSave(all ? null : picked); setOpen(false); }}>ذخیره</button>
+    <button className="small-button" type="button" onClick={() => setOpen(!open)}>{value === null ? 'همه بخش‌ها' : `${formatNumber(moduleCount)} بخش`} ▾</button>
+    {open && <div className="module-card" style={{ marginTop: 6, whiteSpace: 'normal', minWidth: 240 }}>
+      <label className="check"><input type="checkbox" checked={all} onChange={e => { setAll(e.target.checked); setPicked(expandAllowedModules(e.target.checked ? null : value)); }} /> همه بخش‌های مجاز نقش</label>
+      <div className="module-tree">
+        {MODULES.map(m => {
+          const parentChecked = all || picked.includes(m.key);
+          return <div key={m.key} className="module-tree-group">
+            <label className="check"><input type="checkbox" disabled={all} checked={parentChecked} onChange={e => toggleModule(m, e.target.checked)} /> {tr(m.label)}</label>
+            {parentChecked && m.sections?.length ? <div className="module-tree-children">
+              {m.sections.map(s => { const key = moduleSectionKey(m.key, s.key); return <label key={key} className="check">
+                <input type="checkbox" disabled={all} checked={all || picked.includes(key)} onChange={e => toggleSection(key, e.target.checked)} /> {tr(s.label)}
+              </label>; })}
+            </div> : null}
+          </div>;
+        })}
+      </div>
+      <button className="small-button" type="button" onClick={() => { onSave(all ? null : compactAllowedModules(picked)); setOpen(false); }}>ذخیره</button>
     </div>}
   </div>;
 }

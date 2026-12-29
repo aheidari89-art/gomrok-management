@@ -285,7 +285,8 @@ function DataHealthPanel({ user }: { user: User }) {
   </div>;
 }
 
-function ReportsPage({ user }: { user: User }) {
+function ReportsPage({ user, canSection }: { user: User; canSection?: (moduleKey: string, sectionKey: string) => boolean }) {
+  const show = (key: string) => canSection?.('reports', key) ?? true;
   const canViewBankReports = user.role === 'ADMIN' || user.role === 'ACCOUNTING';
   const canViewHealth = user.role === 'ADMIN' || user.role === 'OPERATIONS_MANAGER' || user.role === 'ACCOUNTING';
   const canEditAging = user.role === 'ADMIN' || user.role === 'OPERATIONS_MANAGER' || user.role === 'ACCOUNTING';
@@ -509,8 +510,8 @@ function ReportsPage({ user }: { user: User }) {
   const followEditor = (kind: 'case' | 'owner') => canEditAging && followEdit?.kind === kind
     ? <div className="follow-editor"><b>ثبت پیگیری برای {tr(followTitle)}</b>{followForm}</div> : null;
   return <section className="content"><PageTitle title="گزارش‌ها" subtitle="گزارش هزینه بر اساس دسته، نوع، صاحب بار یا کاربر؛ گزارش پرونده‌ها با بازه زمانی و خروجی Excel و PDF؛ سود صاحب بار؛ گزارش حساب‌های بانکی برای حسابدار." />
-    <div className="panel report-filter"><Field label="گروه‌بندی"><select value={groupBy} onChange={e=>setGroupBy(e.target.value)}><option value="category">{tr("نوع هزینه")}</option><option value="type">ثابت / متغیر</option><option value="owner">{tr("صاحب بار")}</option><option value="user">کاربر ثبت‌کننده</option></select></Field><Field label="از تاریخ شمسی"><JalaliDateInput placeholder="۱۴۰۵/۰۸/۰۱" value={fromDate} onChange={setFromDate} /></Field><Field label="تا تاریخ شمسی"><JalaliDateInput placeholder="۱۴۰۵/۰۸/۳۰" value={toDate} onChange={setToDate} /></Field><button className="primary" onClick={runReport} disabled={loading}>{loading?'در حال دریافت…':'اجرای گزارش'}</button><div className="export-actions"><button className="secondary" onClick={downloadExpenses}>{tr("خروجی هزینه‌ها Excel")}</button><button className="secondary" type="button" onClick={downloadExpensesPdf}>خروجی PDF هزینه‌ها</button></div></div>
-    {canViewBankReports && <div className="panel">
+    <div className="panel report-filter"><Field label="گروه‌بندی"><select value={groupBy} onChange={e=>setGroupBy(e.target.value)}><option value="category">{tr("نوع هزینه")}</option><option value="type">ثابت / متغیر</option><option value="owner">{tr("صاحب بار")}</option><option value="user">کاربر ثبت‌کننده</option></select></Field><Field label="از تاریخ شمسی"><JalaliDateInput placeholder="۱۴۰۵/۰۸/۰۱" value={fromDate} onChange={setFromDate} /></Field><Field label="تا تاریخ شمسی"><JalaliDateInput placeholder="۱۴۰۵/۰۸/۳۰" value={toDate} onChange={setToDate} /></Field><button className="primary" onClick={runReport} disabled={loading}>{loading?'در حال دریافت…':'اجرای گزارش'}</button>    {show('expenses') && <div className="export-actions"><button className="secondary" onClick={downloadExpenses}>{tr("خروجی هزینه‌ها Excel")}</button><button className="secondary" type="button" onClick={downloadExpensesPdf}>خروجی PDF هزینه‌ها</button></div>}</div>
+    {canViewBankReports && show('bank') && <div className="panel">
       <div className="panel-head"><div><h2>گزارش حساب‌های بانکی</h2><p>{tr('مانده واقعی، واریز و برداشت هر حساب در بازه زمانی و گردش تراکنش‌ها با پلاک و صاحب تریلی و جزئیات هزینه‌ها؛ همراه خروجی Excel و PDF و چاپ گزارش.')}</p></div><b>{bankReport ? money(bankReport.totals?.balance_rial || 0) : '—'}</b></div>
       <div className="inline-actions report-actions">
         <Field label="حساب بانکی گزارش"><select value={bankAccount} disabled={bankLoading} onChange={e => void changeBankAccount(e.target.value)}><option value="">همه حساب‌ها</option>{(bankReport?.available_accounts || []).map((b:any) => <option key={b.id} value={b.account_title}>{b.account_title} — {b.bank_name}</option>)}</select></Field>
@@ -534,9 +535,9 @@ function ReportsPage({ user }: { user: User }) {
           renderRow={(x:any, i:number) => <tr key={`${x.case_number}-${x.category_name}-${i}`}><td>{x.line_date_jalali || '—'}</td><td>{x.bank_account}</td><td className="mono">{x.case_number || '—'}</td><td>{x.tractor_plate || '—'}</td><td>{x.owner_name || '—'}</td><td>{x.category_name || '—'}</td><td>{x.expense_type === 'FIXED' ? 'ثابت' : 'متغیر'}</td><td>{x.expense_date_jalali || '—'}</td><td>{x.description || '—'}</td><td>{money(x.amount_rial)}</td></tr>} /> : <p className="muted">{tr("برای تراکنش‌های این بازه جزئیات هزینه‌ای ثبت نشده است.")}</p>}
       </> : <p className="muted">{tr("حساب بانکی تعریف نشده است.")}</p> : <p className="muted">در حال دریافت گزارش حساب‌های بانکی…</p>}
     </div>}
-    {canViewBankReports && <BankReconciliationPanel />}
-    {canViewHealth && <DataHealthPanel user={user} />}
-    <div className="panel">
+    {canViewBankReports && show('reconciliation') && <BankReconciliationPanel />}
+    {canViewHealth && show('health') && <DataHealthPanel user={user} />}
+    {show('aging') && <div className="panel">
       <div className="panel-head"><div><h2>گزارش سن بدهی و مطالبات</h2><p>{tr("مانده بدهی پرونده‌های بدهکار تا تاریخ انتخابی، به تفکیک صاحب بار و چهار بازه سنی؛ فقط‌خواندنی، همراه خروجی Excel و PDF.")}</p></div><b>{agingReport ? money(agingReport.totals.debt_rial) : '—'}</b></div>
       <div className="inline-actions report-actions">
         <Field label="تا تاریخ شمسی"><JalaliDateInput placeholder="۱۴۰۵/۱۰/۰۴" value={agingAsOf} onChange={setAgingAsOf} /></Field>
@@ -566,8 +567,8 @@ function ReportsPage({ user }: { user: User }) {
         </> : <p className="muted">{tr("پرونده بدهکاری با این فیلترها وجود ندارد.")}</p>}
         {!agingReport.owners.length && !agingReport.cases.length && <p className="muted">{tr("در این تاریخ پرونده بدهکاری وجود ندارد.")}</p>}
       </> : <p className="muted">در حال دریافت گزارش سن بدهی…</p>}
-    </div>
-    <div className="panel">
+    </div>}
+    {show('breakdown') && <div className="panel">
       <div className="panel-head"><div><h2>{tr("گزارش تفکیکی پرونده‌ها")}</h2><p>{tr('تفکیک پرونده‌ها بر اساس نوع محموله، صاحب بار، راننده یا تریلی در بازه تاریخ ورود؛ تعداد پرونده، جمع هزینه‌ها، جمع واریزی‌ها، مانده و میانگین هزینه هر گروه با خروجی Excel (چهار برگه) و PDF.')}</p></div><b className={caseBreakdown && caseBreakdown.totals.balance_rial < 0 ? 'amount-due' : undefined}>{caseBreakdown ? signedMoney(caseBreakdown.totals.balance_rial) : '—'}</b></div>
       <div className="breakdown-actions">
         <div className="inline-actions breakdown-filters">
@@ -589,8 +590,8 @@ function ReportsPage({ user }: { user: User }) {
           renderRow={(group:any) => <tr key={group.label}><td>{caseBreakdown.dimension === 'tractor_plate' ? <PlateView value={group.label} /> : group.label}</td><td>{formatNumber(group.case_count)}</td><td>{money(group.expenses_rial)}</td><td>{money(group.receipts_rial)}</td><td className={group.balance_rial < 0 ? 'amount-due' : undefined}><b>{signedMoney(group.balance_rial)}</b></td><td>{money(group.avg_expense_rial)}</td></tr>}
           footer={<tr><th>جمع</th><th>{formatNumber(caseBreakdown.totals.case_count)}</th><th>{money(caseBreakdown.totals.expenses_rial)}</th><th>{money(caseBreakdown.totals.receipts_rial)}</th><th>{signedMoney(caseBreakdown.totals.balance_rial)}</th><th>{money(caseBreakdown.totals.avg_expense_rial)}</th></tr>} /> : <p className="muted">{tr("پرونده‌ای برای این تفکیک پیدا نشد.")}</p>}
       </> : <p className="muted">در حال دریافت گزارش تفکیکی…</p>}
-    </div>
-    <div className="panel">
+    </div>}
+    {show('profit') && <div className="panel">
       <div className="panel-head"><div><h2>{tr("گزارش سود و زیان پرونده‌ها")}</h2><p>{tr("هزینه ثابت، هزینه متغیر، جمع هزینه‌ها، واریزی‌ها، مانده نهایی و درصد حاشیه سود هر پرونده با فیلتر صاحب بار و بازه تاریخ ورود؛ همراه خروجی Excel و PDF.")}</p></div><b className={caseProfit && caseProfit.totals.balance_rial < 0 ? 'amount-due' : undefined}>{caseProfit ? signedMoney(caseProfit.totals.balance_rial) : '—'}</b></div>
       <div className="inline-actions report-actions">
         <Field label="از تاریخ شمسی"><JalaliDateInput placeholder="۱۴۰۵/۰۸/۰۱" value={profitFrom} onChange={setProfitFrom} /></Field>
@@ -607,8 +608,8 @@ function ReportsPage({ user }: { user: User }) {
           renderRow={(c:any) => <tr key={c.case_id}><td className="mono">{c.case_number}</td><td><PlateView value={c.tractor_plate} /></td><td>{c.owner_name}</td><td>{c.entry_date_jalali || '—'}</td><td>{money(c.fixed_rial)}</td><td>{money(c.variable_rial)}</td><td>{money(c.expenses_rial)}</td><td>{money(c.receipts_rial)}</td><td className={c.balance_rial < 0 ? 'amount-due' : undefined}><b>{signedMoney(c.balance_rial)}</b></td><td>{marginText(c.margin_percent)}</td><td>{c.status_label}</td><FollowUpCell row={c} /></tr>}
           footer={<tr><th>جمع</th><th></th><th></th><th></th><th>{money(caseProfit.totals.fixed_rial)}</th><th>{money(caseProfit.totals.variable_rial)}</th><th>{money(caseProfit.totals.expenses_rial)}</th><th>{money(caseProfit.totals.receipts_rial)}</th><th>{signedMoney(caseProfit.totals.balance_rial)}</th><th>{marginText(caseProfit.totals.margin_percent)}</th><th></th><th></th></tr>} /> : <p className="muted">{tr("در این بازه پرونده‌ای وجود ندارد.")}</p>}
       </> : <p className="muted">در حال دریافت گزارش سود و زیان…</p>}
-    </div>
-    <div className="panel">
+    </div>}
+    {show('cases') && <div className="panel">
       <div className="panel-head"><div><h2>{tr("گزارش پرونده‌ها و هزینه‌ها")}</h2><p>{tr("بازه زمانی را در بالای صفحه وارد کنید و «اجرای گزارش» را بزنید. پرونده‌ها را یک‌به‌یک یا با «انتخاب همه» انتخاب کنید.")}</p></div><b>{formatNumber(chosenIds.length)} از {formatNumber(caseRows.length)} انتخاب شده</b></div>
       {caseRows.length ? <>
         <VirtualTable rows={caseRows} rowKey={(c:any) => c.id} colSpan={9} ariaLabel={tr('گزارش پرونده‌ها و هزینه‌ها')}
@@ -626,10 +627,10 @@ function ReportsPage({ user }: { user: User }) {
         </div>
         <p className="muted" style={{ marginTop: 8 }}>{tr("خروجی شامل اطلاعات پرونده‌ها و تمام هزینه‌های هر پرونده است.")}</p>
       </> : <p className="muted">{tr("در این بازه زمانی پرونده‌ای وجود ندارد.")}</p>}
-    </div>
-    <div className="panel"><div className="panel-head"><div><h2>{tr("خلاصه هزینه‌ها")}</h2><p>{formatNumber(rows.length)} گروه</p></div><b>{money(rows.reduce((sum,x)=>sum+x.amount_rial,0))}</b></div>{rows.length?<VirtualTable rows={rows} rowKey={(x:any) => x.group} colSpan={2} ariaLabel={tr('خلاصه هزینه‌ها')} columns={<><th>گروه</th><th>مبلغ (ریال)</th></>} renderRow={(x:any)=><tr key={x.group}><td>{x.group}</td><td>{money(x.amount_rial)}</td></tr>} />:<EmptyState title="داده‌ای برای گزارش وجود ندارد" text="پس از ثبت هزینه‌ها، گزارش در این بخش نمایش داده می‌شود."/>}</div>
-    <div className="panel"><div className="panel-head"><div><h2>{tr("سود صاحب بار")}</h2><p>{tr("جمع واریزی‌ها منهای جمع هزینه‌ها برای هر صاحب بار")}</p></div><b className={totalProfit < 0 ? 'amount-due' : undefined}><span className="muted">جمع سود: </span>{signedMoney(totalProfit)}</b></div><div className="inline-actions report-actions"><button className="secondary" type="button" onClick={downloadOwnerProfitPdf}>خروجی PDF سود صاحب بار</button></div>{profitRows.length?<VirtualTable rows={profitRows} rowKey={(x:any) => x.owner} className="profit-table" colSpan={5} ariaLabel={tr('سود صاحب بار')} columns={<><th>{tr("صاحب بار")}</th><th>{tr("تعداد پرونده")}</th><th>{tr("جمع هزینه‌ها")}</th><th>{tr("جمع واریزی")}</th><th>سود</th></>} renderRow={(x:any)=><tr key={x.owner}><td>{x.owner}</td><td>{formatNumber(x.case_count)}</td><td>{money(x.expenses_rial)}</td><td>{money(x.receipts_rial)}</td><td className={x.profit_rial < 0 ? 'amount-due' : undefined}>{signedMoney(x.profit_rial)}</td></tr>} />:<EmptyState title="داده‌ای برای گزارش وجود ندارد" text="پس از ثبت پرونده، هزینه و واریزی، سود هر صاحب بار اینجا نمایش داده می‌شود."/>}</div>
-    <div className="panel"><div className="panel-head"><div><h2>{tr("هزینه‌های فاقد سند اجباری")}</h2><p>مواردی که پیش از آماده‌سازی حسابداری باید تکمیل شوند.</p></div><b>{formatNumber(incomplete.length)} مورد</b></div><div className="inline-actions report-actions"><button className="secondary" type="button" onClick={downloadIncompletePdf}>خروجی PDF هزینه‌های فاقد سند</button></div>{incomplete.length?<VirtualTable rows={incomplete} rowKey={(x:any) => x.expense_id} colSpan={3} ariaLabel={tr('هزینه‌های فاقد سند اجباری')} columns={<><th>{tr("پرونده")}</th><th>{tr("هزینه")}</th><th>مبلغ</th></>} renderRow={(x:any)=><tr key={x.expense_id}><td>{x.case_number}</td><td>{x.category}</td><td>{money(x.amount_rial)}</td></tr>} />:<p className="muted">مورد ناقصی در محدوده قابل مشاهده وجود ندارد.</p>}</div>
+    </div>}
+    {show('expenses') && <div className="panel"><div className="panel-head"><div><h2>{tr("خلاصه هزینه‌ها")}</h2><p>{formatNumber(rows.length)} گروه</p></div><b>{money(rows.reduce((sum,x)=>sum+x.amount_rial,0))}</b></div>{rows.length?<VirtualTable rows={rows} rowKey={(x:any) => x.group} colSpan={2} ariaLabel={tr('خلاصه هزینه‌ها')} columns={<><th>گروه</th><th>مبلغ (ریال)</th></>} renderRow={(x:any)=><tr key={x.group}><td>{x.group}</td><td>{money(x.amount_rial)}</td></tr>} />:<EmptyState title="داده‌ای برای گزارش وجود ندارد" text="پس از ثبت هزینه‌ها، گزارش در این بخش نمایش داده می‌شود."/>}</div>}
+    {show('owner-profit') && <div className="panel"><div className="panel-head"><div><h2>{tr("سود صاحب بار")}</h2><p>{tr("جمع واریزی‌ها منهای جمع هزینه‌ها برای هر صاحب بار")}</p></div><b className={totalProfit < 0 ? 'amount-due' : undefined}><span className="muted">جمع سود: </span>{signedMoney(totalProfit)}</b></div><div className="inline-actions report-actions"><button className="secondary" type="button" onClick={downloadOwnerProfitPdf}>خروجی PDF سود صاحب بار</button></div>{profitRows.length?<VirtualTable rows={profitRows} rowKey={(x:any) => x.owner} className="profit-table" colSpan={5} ariaLabel={tr('سود صاحب بار')} columns={<><th>{tr("صاحب بار")}</th><th>{tr("تعداد پرونده")}</th><th>{tr("جمع هزینه‌ها")}</th><th>{tr("جمع واریزی")}</th><th>سود</th></>} renderRow={(x:any)=><tr key={x.owner}><td>{x.owner}</td><td>{formatNumber(x.case_count)}</td><td>{money(x.expenses_rial)}</td><td>{money(x.receipts_rial)}</td><td className={x.profit_rial < 0 ? 'amount-due' : undefined}>{signedMoney(x.profit_rial)}</td></tr>} />:<EmptyState title="داده‌ای برای گزارش وجود ندارد" text="پس از ثبت پرونده، هزینه و واریزی، سود هر صاحب بار اینجا نمایش داده می‌شود."/>}</div>}
+    {show('incomplete') && <div className="panel"><div className="panel-head"><div><h2>{tr("هزینه‌های فاقد سند اجباری")}</h2><p>مواردی که پیش از آماده‌سازی حسابداری باید تکمیل شوند.</p></div><b>{formatNumber(incomplete.length)} مورد</b></div><div className="inline-actions report-actions"><button className="secondary" type="button" onClick={downloadIncompletePdf}>خروجی PDF هزینه‌های فاقد سند</button></div>{incomplete.length?<VirtualTable rows={incomplete} rowKey={(x:any) => x.expense_id} colSpan={3} ariaLabel={tr('هزینه‌های فاقد سند اجباری')} columns={<><th>{tr("پرونده")}</th><th>{tr("هزینه")}</th><th>مبلغ</th></>} renderRow={(x:any)=><tr key={x.expense_id}><td>{x.case_number}</td><td>{x.category}</td><td>{money(x.amount_rial)}</td></tr>} />:<p className="muted">مورد ناقصی در محدوده قابل مشاهده وجود ندارد.</p>}</div>}
   </section>;
 }
 export default ReportsPage;

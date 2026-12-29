@@ -172,6 +172,19 @@ def same_instant(left: datetime | None, right: datetime | None) -> bool:
 
 MODULE_KEYS = ("dashboard", "cases", "new-case", "expense", "receipt", "banks", "accounting", "transfer",
                "imports", "sync", "reports", "settings", "users", "diagnostics")
+# Sub-sections inside modules for per-user visibility; keep in sync with frontend services/modules.ts.
+SUB_MODULE_KEYS = (
+    "dashboard:summary", "dashboard:trend", "dashboard:stalled", "dashboard:recent",
+    "dashboard:debtors", "dashboard:shortcuts",
+    "expense:breakdown", "receipt:history",
+    "banks:accounts", "banks:lines", "banks:import",
+    "accounting:send", "accounting:batches", "accounting:ack", "accounting:requests",
+    "transfer:receive", "transfer:send",
+    "reports:expenses", "reports:cases", "reports:owner-profit", "reports:incomplete",
+    "reports:bank", "reports:reconciliation", "reports:health", "reports:aging",
+    "reports:breakdown", "reports:profit",
+)
+ALL_MODULE_KEYS = MODULE_KEYS + SUB_MODULE_KEYS
 
 
 def parse_modules(raw: str | None) -> list[str] | None:
@@ -179,7 +192,7 @@ def parse_modules(raw: str | None) -> list[str] | None:
         return None
     try:
         value = json.loads(raw)
-        return [x for x in value if x in MODULE_KEYS] if isinstance(value, list) else None
+        return [x for x in value if x in ALL_MODULE_KEYS] if isinstance(value, list) else None
     except ValueError:
         return None
 
@@ -187,7 +200,7 @@ def parse_modules(raw: str | None) -> list[str] | None:
 def encode_modules(values: list[str] | None) -> str | None:
     if values is None:
         return None
-    bad = [x for x in values if x not in MODULE_KEYS]
+    bad = [x for x in values if x not in ALL_MODULE_KEYS]
     if bad:
         raise HTTPException(422, f"بخش نامعتبر: {', '.join(bad)}")
     return json.dumps(sorted(set(values)))

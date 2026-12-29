@@ -46,14 +46,17 @@ function Tags({ tags, active, onPick }: { tags: string[]; active?: string; onPic
   return <span className="tag-list">{tags.map(t => <button type="button" key={t} className={`tag-chip ${active === t ? 'active' : ''}`} onClick={() => onPick?.(t)}>{t}</button>)}</span>;
 }
 
-export default function AccountingInbox({ cases, onExport, onChanged, user, singleUser = false }: { cases: TruckCase[]; user: User; singleUser?: boolean;
+export default function AccountingInbox({ cases, onExport, onChanged, user, singleUser = false, canSection }: { cases: TruckCase[]; user: User; singleUser?: boolean;
+  canSection?: (moduleKey: string, sectionKey: string) => boolean;
   onExport: (ids: string[], recipientId: string, tags: string[], notes: string) => Promise<void>; onChanged: () => Promise<void> }) {
+  const show = (key: string) => canSection?.('accounting', key) ?? true;
   const isAdmin = user.role === 'ADMIN';
   const isAccountant = user.role === 'ACCOUNTING';
   const canSend = ['ADMIN', 'OPERATIONS_MANAGER', 'RECORDER'].includes(user.role);
   const isOpsManager = user.role === 'OPERATIONS_MANAGER';
   const canAcknowledge = isAdmin || isAccountant;
   const canSeeRequests = isAdmin || isAccountant || isOpsManager;
+  const canRequestDelete = (isAccountant || ((isAdmin || isOpsManager) && !singleUser)) && show('requests');
   const bankBalance = (bank: Bank) => bank.balance_rial ?? bank.opening_balance_rial;
   const online = hasToken() && serverReachable();
   const ready = useMemo(() => cases.filter(c => c.status === 'READY_FOR_ACCOUNTING'), [cases]);
@@ -176,7 +179,7 @@ export default function AccountingInbox({ cases, onExport, onChanged, user, sing
       <p>{tr(isAccountant ? 'تریلی‌هایی که برای شما ارسال شده‌اند، با برچسب و امکان درخواست حذف.' : singleUser ? 'تریلی‌های آماده را در یک بسته Excel + ZIP بسازید؛ همه بسته‌ها اینجا نگه‌داری می‌شوند.' : 'ارسال تریلی‌های آماده به صندوق حسابدار مربوط، با برچسب.')}</p></div>
       <button className="secondary" onClick={reload} disabled={!online}>بازخوانی</button></div>
     {message && <div className="notice" role="status"><span>{message}</span><button onClick={() => setMessage('')}>×</button></div>}
-    {ask && <div className="panel">
+    {ask && show('requests') && <div className="panel">
       <div className="panel-head"><div><h2>{tr(ask.kind === 'delete' ? `دلیل درخواست حذف تریلی ${plateText(ask.plate)}` : `دلیل رد درخواست حذف تریلی ${plateText(ask.plate)}`)}</h2>
         <p>{ask.kind === 'delete' ? 'دلیل برای مدیر سیستم ثبت می‌شود.' : 'این توضیح اختیاری است و برای درخواست‌کننده نمایش داده می‌شود.'}</p></div></div>
       <label className="field"><span>دلیل</span><input autoFocus value={reasonText} maxLength={1000} onChange={e => setReasonText(e.target.value)} placeholder={ask.kind === 'delete' ? 'مثلاً: اشتباه ثبت شده است' : 'دلیل رد (اختیاری)'} /></label>
@@ -186,13 +189,13 @@ export default function AccountingInbox({ cases, onExport, onChanged, user, sing
       </div>
     </div>}
 
-    {isAdmin && pending.length > 0 && <div className="panel"><div className="panel-head"><div><h2>درخواست‌های حذف منتظر تأیید</h2><p>{tr('با تأیید شما، تریلی و همه هزینه‌ها و اسناد آن حذف می‌شود.')}</p></div><b>{formatNumber(pending.length)} درخواست</b></div>
+    {isAdmin && show('requests') && pending.length > 0 && <div className="panel"><div className="panel-head"><div><h2>درخواست‌های حذف منتظر تأیید</h2><p>{tr('با تأیید شما، تریلی و همه هزینه‌ها و اسناد آن حذف می‌شود.')}</p></div><b>{formatNumber(pending.length)} درخواست</b></div>
       <div className="table-wrap"><table><thead><tr><th>پلاک</th><th>شماره</th><th>درخواست‌کننده</th><th>دلیل</th><th>تاریخ</th><th>ساعت</th><th>عملیات</th></tr></thead><tbody>
         {pending.map(r => <tr key={r.id}><td><PlateView value={r.tractor_plate} /></td><td>{r.case_number}</td><td>{r.requested_by_name}</td><td>{r.reason}</td><td>{r.date_jalali}</td><td>{r.time}</td>
           <td><div className="inline-actions"><button className="small-button danger" disabled={busy === r.id} onClick={() => decide(r, true)}>تأیید و حذف</button><button className="small-button" disabled={busy === r.id} onClick={() => decide(r, false)}>رد درخواست</button></div></td></tr>)}
       </tbody></table></div></div>}
 
-    {canSend && <div className="panel"><div className="panel-head"><div><h2>{singleUser ? 'ساخت بسته حسابداری' : 'ارسال به حسابدار'}</h2><p>{tr(singleUser ? 'تریلی‌ها را انتخاب کنید و در صورت نیاز برچسب بگذارید.' : 'تریلی‌ها را انتخاب کنید، حسابدار گیرنده و برچسب‌ها را مشخص کنید.')}</p></div><b>{formatNumber(chosen.length)} از {formatNumber(ready.length)} انتخاب شده</b></div>
+    {canSend && show('send') && <div className="panel"><div className="panel-head"><div><h2>{singleUser ? 'ساخت بسته حسابداری' : 'ارسال به حسابدار'}</h2><p>{tr(singleUser ? 'تریلی‌ها را انتخاب کنید و در صورت نیاز برچسب بگذارید.' : 'تریلی‌ها را انتخاب کنید، حسابدار گیرنده و برچسب‌ها را مشخص کنید.')}</p></div><b>{formatNumber(chosen.length)} از {formatNumber(ready.length)} انتخاب شده</b></div>
       {ready.length ? <>
         <div className="table-wrap"><table><thead><tr><th></th><th>شماره</th><th>پلاک</th><th>{tr("تعداد هزینه")}</th><th>{tr("جمع هزینه")}</th></tr></thead><tbody>
           {ready.map(c => <tr key={c.id}><td><input type="checkbox" aria-label={`انتخاب ${c.case_number}`} checked={!!selected[c.id]} onChange={e => setSelected(s => ({ ...s, [c.id]: e.target.checked }))} /></td><td>{c.case_number}</td><td><PlateView value={c.tractor_plate} /></td><td>{formatNumber(c.expense_count ?? c.expenses?.length ?? 0)}</td><td>{formatMoney(c.total_expenses_rial || 0)}</td></tr>)}
@@ -207,7 +210,7 @@ export default function AccountingInbox({ cases, onExport, onChanged, user, sing
       </> : <div className="empty"><div>▧</div><b>{tr('تریلی آماده ارسال وجود ندارد')}</b><p>{tr('پس از آماده‌شدن پرونده برای حسابداری، اینجا نمایش داده می‌شود.')}</p></div>}
     </div>}
 
-    <div className="panel"><div className="panel-head"><div><h2>{isAccountant ? 'بسته‌های دریافتی' : 'بسته‌های ارسال‌شده'}</h2><p>برای محدود کردن فهرست روی یک برچسب بزنید.</p></div>
+    {show('batches') && <div className="panel"><div className="panel-head"><div><h2>{isAccountant ? 'بسته‌های دریافتی' : 'بسته‌های ارسال‌شده'}</h2><p>برای محدود کردن فهرست روی یک برچسب بزنید.</p></div>
       {!isAccountant && !singleUser && recipients.length > 0 && <select className="search" aria-label="فیلتر حسابدار" value={filterRecipient} onChange={e => setFilterRecipient(e.target.value)}><option value="">همه حسابداران</option>{recipients.map(r => <option key={r.id} value={r.id}>{r.full_name}</option>)}</select>}</div>
       {allTags.length > 0 && <div className="tag-filter"><button type="button" className={`tag-chip ${!filterTag ? 'active' : ''}`} onClick={() => setFilterTag('')}>همه</button><Tags tags={allTags} active={filterTag} onPick={t => setFilterTag(filterTag === t ? '' : t)} /></div>}
       {shown.length ? <div className="table-wrap"><table><thead><tr><th>شماره بسته</th>{!isAccountant && !singleUser && <th>گیرنده</th>}<th>فرستنده</th><th>برچسب‌ها</th><th>{tr('تعداد تریلی')}</th><th>تاریخ</th><th>ساعت</th><th>وضعیت</th><th>تحویل به رایانه</th><th>دریافت رایانه</th><th>عملیات</th></tr></thead><tbody>
@@ -215,12 +218,12 @@ export default function AccountingInbox({ cases, onExport, onChanged, user, sing
           <td>{b.transferred_at ? `${formatJalaliDateTime(b.transferred_at)}${b.transferred_by_name ? ` · ${b.transferred_by_name}` : ''}` : '—'}</td>
           <td>{b.pc_acknowledged_at ? `${formatJalaliDateTime(b.pc_acknowledged_at)}${b.pc_acknowledged_by_name ? ` · ${b.pc_acknowledged_by_name}` : ''}` : '—'}</td>
           <td><div className="inline-actions"><button className="small-button" disabled={!online || busy === b.id} onClick={() => view(b)}>{tr('مشاهده تریلی‌ها')}</button><button className="small-button" disabled={!online || busy === b.id} onClick={() => download(b)}>دریافت ZIP</button>
-            {canAcknowledge && b.status !== 'ACKNOWLEDGED' && <button className="small-button" disabled={!online || busy === b.id || busy === `ack-${b.id}`} onClick={() => openAck(b)}>تأیید دریافت</button>}
+            {canAcknowledge && show('ack') && b.status !== 'ACKNOWLEDGED' && <button className="small-button" disabled={!online || busy === b.id || busy === `ack-${b.id}`} onClick={() => openAck(b)}>تأیید دریافت</button>}
             {canConfirmPcReceipt && b.transferred_at && !b.pc_acknowledged_at && <button className="small-button" disabled={!online || busy === `pc-${b.id}`} onClick={() => confirmPcReceipt(b)}>تأیید دریافت رایانه</button>}</div></td></tr>)}
       </tbody></table></div> : <div className="empty"><div>▧</div><b>بسته‌ای برای نمایش وجود ندارد</b><p>{isAccountant ? 'هنوز چیزی برای شما ارسال نشده است.' : 'پس از ارسال، بسته‌ها اینجا دیده می‌شوند.'}</p></div>}
-    </div>
+    </div>}
 
-    {ackBatch && <div className="panel"><div className="panel-head"><div><h2>تأیید دریافت بسته <span className="mono">{ackBatch.batch_number}</span></h2>
+    {ackBatch && show('ack') && <div className="panel"><div className="panel-head"><div><h2>تأیید دریافت بسته <span className="mono">{ackBatch.batch_number}</span></h2>
       <p>{tr('برای هر تریلی حساب بانکی پرداخت هزینه را انتخاب کنید. مانده حساب پس از تأیید نباید منفی شود.')}</p></div><button className="secondary" type="button" disabled={busy === `ack-${ackBatch.id}`} onClick={closeAck}>بستن</button></div>
       <div className="panel" style={{ marginBottom: 12 }}><b>مانده واقعی حساب‌ها</b>
         <div className="tag-list" style={{ marginTop: 8 }}>
@@ -240,15 +243,15 @@ export default function AccountingInbox({ cases, onExport, onChanged, user, sing
       </div>
     </div>}
 
-    {open && <div className="panel"><div className="panel-head"><div><h2>{tr('تریلی‌های بسته')} <span className="mono">{open.batch_number}</span></h2><p>{open.notes || 'بدون توضیح'}</p></div><div className="inline-actions">{showOpenBankAccount && open.cases?.length ? <button className="secondary" type="button" onClick={() => printBatchSummary(open)}>چاپ خلاصه بسته</button> : null}<button className="secondary" onClick={() => setOpen(null)}>بستن</button></div></div>
-      {open.cases?.length ? <div className="table-wrap"><table><thead><tr><th>شماره</th><th>پلاک</th><th>{tr('راننده')}</th><th>{tr("تعداد هزینه")}</th><th>{tr("جمع هزینه")}</th>{showOpenBankAccount && <th>{tr('حساب بانکی پرداخت')}</th>}{(isAccountant || ((isAdmin || isOpsManager) && !singleUser)) && <th>حذف</th>}</tr></thead><tbody>
+    {open && show('batches') && <div className="panel"><div className="panel-head"><div><h2>{tr('تریلی‌های بسته')} <span className="mono">{open.batch_number}</span></h2><p>{open.notes || 'بدون توضیح'}</p></div><div className="inline-actions">{showOpenBankAccount && open.cases?.length ? <button className="secondary" type="button" onClick={() => printBatchSummary(open)}>چاپ خلاصه بسته</button> : null}<button className="secondary" onClick={() => setOpen(null)}>بستن</button></div></div>
+      {open.cases?.length ? <div className="table-wrap"><table><thead><tr><th>شماره</th><th>پلاک</th><th>{tr('راننده')}</th><th>{tr("تعداد هزینه")}</th><th>{tr("جمع هزینه")}</th>{showOpenBankAccount && <th>{tr('حساب بانکی پرداخت')}</th>}{canRequestDelete && <th>حذف</th>}</tr></thead><tbody>
         {open.cases.map((c: any) => <tr key={c.id}><td>{c.case_number}</td><td><PlateView value={c.tractor_plate} /></td><td>{c.driver?.full_name || '—'}</td><td>{formatNumber(c.expense_count || 0)}</td><td>{formatMoney(c.total_expenses_rial || 0)}</td>
           {showOpenBankAccount && <td>{c.bank_account || '—'}</td>}
-          {(isAccountant || ((isAdmin || isOpsManager) && !singleUser)) && <td>{c.sent_to_pc && !isOpsManager ? <span className="muted">فقط مدیر عملیات می‌تواند درخواست حذف دهد</span> : c.deletion_pending ? <span className="muted">منتظر تأیید مدیر سیستم</span> : <button className="small-button danger" disabled={busy === c.id} onClick={() => requestDeletion(c)}>درخواست حذف</button>}</td>}</tr>)}
+          {canRequestDelete && <td>{c.sent_to_pc && !isOpsManager ? <span className="muted">فقط مدیر عملیات می‌تواند درخواست حذف دهد</span> : c.deletion_pending ? <span className="muted">منتظر تأیید مدیر سیستم</span> : <button className="small-button danger" disabled={busy === c.id} onClick={() => requestDeletion(c)}>درخواست حذف</button>}</td>}</tr>)}
       </tbody></table></div> : <div className="empty"><div>▧</div><b>{tr('تریلی‌ای در این بسته باقی نمانده است')}</b><p>{tr('تریلی‌های این بسته حذف شده‌اند.')}</p></div>}
     </div>}
 
-    {canSeeRequests && requests.length > 0 && <div className="panel"><div className="panel-head"><div><h2>سابقه درخواست‌های حذف</h2><p>{isAccountant ? 'درخواست‌های شما و نتیجه بررسی مدیر.' : 'همه درخواست‌ها و نتیجه آن‌ها.'}</p></div></div>
+    {canSeeRequests && show('requests') && requests.length > 0 && <div className="panel"><div className="panel-head"><div><h2>سابقه درخواست‌های حذف</h2><p>{isAccountant ? 'درخواست‌های شما و نتیجه بررسی مدیر.' : 'همه درخواست‌ها و نتیجه آن‌ها.'}</p></div></div>
       <div className="table-wrap"><table><thead><tr><th>پلاک</th><th>شماره</th>{(isAdmin || isOpsManager) && <th>درخواست‌کننده</th>}<th>دلیل</th><th>تاریخ</th><th>وضعیت</th><th>توضیح مدیر</th></tr></thead><tbody>
         {requests.map(r => <tr key={r.id}><td><PlateView value={r.tractor_plate} /></td><td>{r.case_number}</td>{(isAdmin || isOpsManager) && <td>{r.requested_by_name}</td>}<td>{r.reason}</td><td>{r.date_jalali} {r.time}</td><td>{requestStatus[r.status]}</td><td>{r.decision_note || '—'}</td></tr>)}
       </tbody></table></div></div>}
