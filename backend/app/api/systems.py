@@ -14,7 +14,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.api.router import next_user_code
+from app.api.router import USER_CODE_ATTEMPTS, USER_CODE_CONFLICT, next_user_code
 from app.core.security import hash_password, require_roles
 from app.db.session import SessionLocal
 from app.models import AppSystem, SystemMembership, User, UserSession, utcnow
@@ -100,7 +100,7 @@ def _save_user_account(db: Session, username: str, password: str | None, full_na
             raise HTTPException(422, "نام کامل کاربر جدید را وارد کنید")
         password_hash = hash_password(password)
         # The unique index on user_code guards the next-code read; retry a few times under concurrent requests.
-        for attempt in range(4):
+        for attempt in range(USER_CODE_ATTEMPTS):
             user = User(id=str(uuid4()), username=username, password_hash=password_hash,
                         full_name=full_name, role=role_override or "RECORDER", is_active=True,
                         user_code=next_user_code(db), allowed_modules=None)
@@ -112,10 +112,9 @@ def _save_user_account(db: Session, username: str, password: str | None, full_na
                 db.rollback()
                 if db.scalar(select(User.id).where(func.lower(User.username) == username)) is not None:
                     raise HTTPException(409, "این نام کاربری قبلاً ثبت شده است") from exc
-                if attempt == 3:
-                    raise HTTPException(409, "کد کاربر هم‌زمان تخصیص یافت؛ دوباره تلاش کنید") from exc
+                if attempt == USER_CODE_ATTEMPTS - 1:
+                    raise HTTPException(409, USER_CODE_CONFLICT) from exc
                 # Another request took this user code; re-read the highest code and retry.
-        raise HTTPException(409, "کد کاربر هم‌زمان تخصیص یافت؛ دوباره تلاش کنید")
     new_role = role_override or user.role
     if user.role == "ADMIN" and user.is_active and new_role != "ADMIN":
         admins = db.scalar(select(func.count()).select_from(User).where(

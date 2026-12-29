@@ -193,6 +193,10 @@ def encode_modules(values: list[str] | None) -> str | None:
     return json.dumps(sorted(set(values)))
 
 
+USER_CODE_ATTEMPTS = 4
+USER_CODE_CONFLICT = "کد کاربر هم‌زمان تخصیص یافت؛ دوباره تلاش کنید"
+
+
 def next_user_code(db: Session) -> str:
     codes = db.scalars(select(User.user_code).where(User.user_code.is_not(None))).all()
     numbers = [int(c[2:]) for c in codes if c and c.startswith("U-") and c[2:].isdigit()]
@@ -804,7 +808,7 @@ def create_user(data: UserCreate, request: Request, db: Session = Depends(get_db
     password_hash = hash_password(data.password)
     allowed_modules = encode_modules(data.allowed_modules)
     # The unique index on user_code guards the next-code read; retry a few times under concurrent requests.
-    for attempt in range(4):
+    for attempt in range(USER_CODE_ATTEMPTS):
         obj = User(id=str(uuid4()), username=data.username, password_hash=password_hash,
                    full_name=data.full_name, mobile=data.mobile, role=data.role, is_active=True,
                    user_code=next_user_code(db), allowed_modules=allowed_modules)
@@ -833,8 +837,8 @@ def create_user(data: UserCreate, request: Request, db: Session = Depends(get_db
             if (db.scalar(select(User.id).where(func.lower(User.username) == data.username))
                     or tenancy.username_used_by_other_system(data.username, system_id)):
                 raise HTTPException(409, "این نام کاربری قبلاً ثبت شده است") from exc
-            if attempt == 3:
-                raise HTTPException(409, "کد کاربر هم‌زمان تخصیص یافت؛ دوباره تلاش کنید") from exc
+            if attempt == USER_CODE_ATTEMPTS - 1:
+                raise HTTPException(409, USER_CODE_CONFLICT) from exc
             # Another request took this user code; re-read the highest code and retry.
         except Exception:
             db.rollback()

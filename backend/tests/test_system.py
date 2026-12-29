@@ -540,17 +540,22 @@ def test_user_code_modules_and_own_password(client, admin_headers):
     assert any(x['username'] == 'rec1' for x in logs)
 
 
-def test_user_code_collision_retries_without_409(client, admin_headers, monkeypatch):
-    from app.api import router as api_router
-    real_next = api_router.next_user_code
+def _race_first_user_code(monkeypatch, module):
+    """Make the first next-code read collide with the seeded admin code, then use real codes."""
+    real_next = module.next_user_code
     calls = []
 
     def racing_next(db):
-        code = real_next(db)
-        calls.append(code)
-        return 'U-0001' if len(calls) == 1 else code
+        calls.append(1)
+        return 'U-0001' if len(calls) == 1 else real_next(db)
 
-    monkeypatch.setattr(api_router, 'next_user_code', racing_next)
+    monkeypatch.setattr(module, 'next_user_code', racing_next)
+    return calls
+
+
+def test_user_code_collision_retries_without_409(client, admin_headers, monkeypatch):
+    from app.api import router as api_router
+    calls = _race_first_user_code(monkeypatch, api_router)
     created = client.post('/api/users', headers=admin_headers, json={
         'username': 'race-user', 'password': 'Race-User-123!', 'full_name': 'کاربر هم‌زمان', 'role': 'RECORDER'})
     assert created.status_code == 201, created.text
@@ -560,15 +565,7 @@ def test_user_code_collision_retries_without_409(client, admin_headers, monkeypa
 def test_system_member_user_code_collision_retries_without_409(client, admin_headers, monkeypatch):
     from app.api import systems as api_systems
     from app.services.tenancy import DEFAULT_SYSTEM_ID
-    real_next = api_systems.next_user_code
-    calls = []
-
-    def racing_next(db):
-        code = real_next(db)
-        calls.append(code)
-        return 'U-0001' if len(calls) == 1 else code
-
-    monkeypatch.setattr(api_systems, 'next_user_code', racing_next)
+    calls = _race_first_user_code(monkeypatch, api_systems)
     created = client.post(f'/api/systems/{DEFAULT_SYSTEM_ID}/members', headers=admin_headers, json={
         'username': 'race-member', 'password': 'Race-Member-123!', 'full_name': 'عضو هم‌زمان', 'role': 'RECORDER'})
     assert created.status_code == 201, created.text
