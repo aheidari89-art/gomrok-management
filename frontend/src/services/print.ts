@@ -11,9 +11,8 @@ export const blank = (v: unknown) => esc(v == null || v === '' ? '—' : v);
 export function plateHtml(value: string) {
   const p = parseIranPlate(value);
   if (!p) return `<bdi dir="ltr" class="nowrap">${esc(value || '—')}</bdi>`;
-  const parts = [p.left, p.letter, p.middle, '|', 'ایران', p.code]
-    .map((part, i) => i === 3 ? '|' : `<bdi dir="auto">${esc(part)}</bdi>`).join(' ');
-  return `<bdi dir="ltr" class="nowrap">${parts}</bdi>`;
+  const part = (text: string) => `<bdi dir="auto">${esc(text)}</bdi>`;
+  return `<bdi dir="ltr" class="nowrap">${part(p.left)} ${part(p.letter)} ${part(p.middle)} | ${part('ایران')} ${part(p.code)}</bdi>`;
 }
 
 const IRAN_PLATE_RE = /(?<![0-9])(\d{2}(?:الف|[بپتثجدزسشصطعفقکگلمنوهیژDS])\d{3}-\d{2})(?![0-9])/g;

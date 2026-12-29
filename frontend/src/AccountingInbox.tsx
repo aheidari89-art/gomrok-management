@@ -4,7 +4,7 @@ import { PlateView } from './Plate';
 import { plateText } from './services/plate';
 import { formatMoney, formatNumber } from './services/number';
 import { formatJalaliDateTime } from './services/date';
-import { blank, esc, plateHtml, printHtmlDocument, standardPrintDocument } from './services/print';
+import { blank, esc, plateHtml, printHtmlDocument, standardPrintDocument, textWithPlates } from './services/print';
 import type { Bank, TruckCase, User } from './types';
 import { tr, trHtml } from './services/labels';
 
@@ -28,7 +28,7 @@ function printBatchSummary(batch: Batch) {
     <div><span>تاریخ ارسال: </span><b>${blank(batch.date_jalali)}</b></div>
     <div><span>ساعت ارسال: </span><b>${blank(batch.time)}</b></div>
     <div><span>برچسب‌ها: </span><b>${blank((batch.tags || []).join('، '))}</b></div>
-    <div><span>توضیح: </span><b>${blank(batch.notes)}</b></div>
+    <div><span>توضیح: </span><b>${textWithPlates(batch.notes || '—')}</b></div>
   </div>
   <h2>تریلی‌های بسته (${formatNumber(cases.length)} تریلی)</h2>
   <table><thead><tr><th>شماره</th><th>پلاک</th><th>راننده</th><th>تعداد هزینه</th><th>جمع هزینه</th><th>حساب بانکی پرداخت</th></tr></thead><tbody>${rows}</tbody></table>

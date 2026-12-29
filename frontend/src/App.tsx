@@ -27,7 +27,7 @@ import { ReceiptForm } from './receipts/ReceiptForm';
 import { ReceiptEditForm } from './receipts/ReceiptEditForm';
 import { receiptTypeNames, type ReceiptPayload } from './receipts/receiptPayload';
 import { optionalNumber, optionalText } from './services/form';
-import { blank, esc, plateHtml, printHtmlDocument, standardPrintDocument } from './services/print';
+import { blank, esc, plateHtml, printHtmlDocument, standardPrintDocument, textWithPlates } from './services/print';
 import { VirtualTable } from './components/VirtualTable';
 
 // Pages are split into separate chunks and load on first visit.
@@ -929,7 +929,7 @@ function printCaseSummary(c: TruckCase, docs: any[]) {
   const total = c.total_expenses_rial ?? (fixed + variable);
   const receipts = c.total_receipts_rial || 0;
   const balance = caseBalance(c);
-  const rows = expenses.map(e => `<tr><td>${esc(e.category_name)}${e.description ? ` <small>(${esc(e.description)})</small>` : ''}</td><td>${e.expense_type === 'FIXED' ? 'ثابت' : 'متغیر'}</td><td>${esc(dateText(e.occurred_at))}</td><td>${esc(money(e.amount_rial))}</td></tr>`).join('');
+  const rows = expenses.map(e => `<tr><td>${esc(e.category_name)}${e.description ? ` <small>(${textWithPlates(e.description)})</small>` : ''}</td><td>${e.expense_type === 'FIXED' ? 'ثابت' : 'متغیر'}</td><td>${esc(dateText(e.occurred_at))}</td><td>${esc(money(e.amount_rial))}</td></tr>`).join('');
   const docList = docs.length ? docs.map(d => `<li><bdi dir="ltr">${esc(d.filename || d.original_name || 'سند')}</bdi></li>`).join('') : '<li>سندی ثبت نشده است.</li>';
   const html = standardPrintDocument(`خلاصه پرونده ${c.case_number}`, `
   <div class="grid">
@@ -940,8 +940,8 @@ function printCaseSummary(c: TruckCase, docs: any[]) {
     <div><span>صاحب بار: </span><b>${blank(c.cargo_owner?.name)}</b></div>
     <div><span>موبایل صاحب بار: </span><b dir="ltr">${blank(c.cargo_owner?.mobile)}</b></div>
     <div><span>شماره اظهارنامه: </span><b><bdi dir="ltr">${blank(c.declaration_number)}</bdi></b></div>
-    <div><span>شرح کالا: </span><b>${blank(c.cargo_description)}</b></div>
-    <div style="grid-column:1/-1"><span>توضیحات: </span><b>${blank(c.notes)}</b></div>
+    <div><span>شرح کالا: </span><b>${textWithPlates(c.cargo_description || '—')}</b></div>
+    <div style="grid-column:1/-1"><span>توضیحات: </span><b>${textWithPlates(c.notes || '—')}</b></div>
   </div>
   <h2>ریز هزینه‌ها (${formatNumber(expenses.length)} مورد)</h2>
   ${expenses.length ? `<table><thead><tr><th>عنوان</th><th>نوع</th><th>تاریخ</th><th>مبلغ</th></tr></thead><tbody>${rows}</tbody></table>` : '<p>هزینه‌ای ثبت نشده است.</p>'}

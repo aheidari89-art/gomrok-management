@@ -75,6 +75,7 @@ _NUMERIC_CODE_RE = re.compile(r"(?<![0-9A-Za-z-])[0-9]{2,}(?:-[0-9]{2,})+(?![0-9
 
 
 def _placeholder(index: int) -> str:
+    # Letters only, so the placeholder stays one strong left-to-right run for bidi.
     code = []
     for _ in range(5):
         index, rest = divmod(index, 26)
@@ -378,6 +379,12 @@ def _plain_table_cell(cell, row_index: int, max_width: float):
     return "\n".join(_shape_text(line, cell.ltr) for line in logical)
 
 
+def _columns(usable: float, *ratios: float) -> list[float]:
+    """Scale column ratios so every table fills the usable width and stays inside the page margins."""
+    total = sum(ratios) or 1.0
+    return [usable * ratio / total for ratio in ratios]
+
+
 def _rtl_table(logical_rows: list[list], logical_widths: list[float], header_bg: str | None = None) -> Table:
     """A table whose first logical column sits on the right side of the page."""
     widths = list(logical_widths)
@@ -435,6 +442,11 @@ class _NumberedCanvas(_FastCanvas):
         self.restoreState()
 
 
+def _build_document(doc, story) -> None:
+    """Build every report with the numbered canvas, so all pages show the page number and total."""
+    doc.build(story, canvasmaker=_NumberedCanvas)
+
+
 def _document(title: str, *, landscape_page: bool = False):
     """Standard report document: shared A4 margins and metadata, fonts, styles and byte buffer."""
     _register_fonts()
@@ -473,8 +485,8 @@ def build_cases_report_pdf(cases: list[dict], range_label: str, prepared_at: str
     ], f"تعداد پرونده‌ها: {len(cases):,} | تعداد هزینه‌ها: {total_expense_count:,} | "
        f"جمع هزینه‌ها: {_money(total_expenses)}")
 
-    info_widths = [usable * 0.15, usable * 0.35, usable * 0.15, usable * 0.35]
-    expense_widths = [usable * w for w in (0.06, 0.24, 0.09, 0.17, 0.26, 0.18)]
+    info_widths = _columns(usable, 0.15, 0.35, 0.15, 0.35)
+    expense_widths = _columns(usable, 0.06, 0.24, 0.09, 0.17, 0.26, 0.18)
     for index, case in enumerate(cases):
         if index:
             story.append(PageBreak())
@@ -522,7 +534,7 @@ def build_cases_report_pdf(cases: list[dict], range_label: str, prepared_at: str
             styles["totals"],
         ))
 
-    doc.build(story, canvasmaker=_NumberedCanvas)
+    _build_document(doc, story)
     return buffer.getvalue()
 
 
@@ -561,7 +573,7 @@ def build_bank_report_pdf(report: dict, range_label: str, account_label: str, pr
                 _para(f"{int(account.get('closing_balance_rial') or 0):,}", styles["cell"]),
                 _para(f"{int(account.get('balance_rial') or 0):,}", styles["cell_bold"]),
             ])
-        story.append(_rtl_table(account_rows, [usable * w for w in (0.20, 0.13, 0.13, 0.11, 0.11, 0.11, 0.11, 0.10)],
+        story.append(_rtl_table(account_rows, _columns(usable, 0.20, 0.13, 0.13, 0.11, 0.11, 0.11, 0.11, 0.10),
                                 header_bg="#1E3A8A"))
     else:
         story.append(_para("حساب بانکی تعریف نشده است.", styles["body"]))
@@ -592,7 +604,7 @@ def build_bank_report_pdf(report: dict, range_label: str, account_label: str, pr
                 _para(f"{int(line.get('credit_rial') or 0):,}" if line.get("credit_rial") else "—", styles["cell"]),
                 _para(f"{int(line.get('balance_after_rial') or 0):,}", styles["cell"]),
             ])
-        story.append(_rtl_table(line_rows, [usable * w for w in (0.045, 0.08, 0.05, 0.10, 0.18, 0.115, 0.08, 0.095, 0.08, 0.08, 0.095)],
+        story.append(_rtl_table(line_rows, _columns(usable, 0.045, 0.08, 0.05, 0.10, 0.18, 0.115, 0.08, 0.095, 0.08, 0.08, 0.095),
                                 header_bg="#1E3A8A"))
     else:
         story.append(_para("در این بازه تراکنشی ثبت نشده است.", styles["body"]))
@@ -622,11 +634,11 @@ def build_bank_report_pdf(report: dict, range_label: str, account_label: str, pr
                 _para(item.get("description") or "—", styles["cell"]),
                 _para(f"{int(item.get('amount_rial') or 0):,}", styles["cell"]),
             ])
-        story.append(_rtl_table(expense_rows, [usable * w for w in (0.045, 0.075, 0.10, 0.10, 0.075, 0.115, 0.13, 0.055, 0.075, 0.15, 0.08)],
+        story.append(_rtl_table(expense_rows, _columns(usable, 0.045, 0.075, 0.10, 0.10, 0.075, 0.115, 0.13, 0.055, 0.075, 0.15, 0.08),
                                 header_bg="#1E3A8A"))
     else:
         story.append(_para("برای تراکنش‌های این بازه جزئیات هزینه‌ای ثبت نشده است.", styles["body"]))
-    doc.build(story, canvasmaker=_NumberedCanvas)
+    _build_document(doc, story)
     return buffer.getvalue()
 
 
@@ -678,7 +690,7 @@ def build_bank_reconciliation_pdf(report: dict, range_label: str, account_label:
                 _para(status, styles["cell_bold"] if line.get("status") != "MATCHED" else styles["cell"]),
                 _ltr_para(case_number or "—", styles["cell"]),
             ])
-        story.append(_rtl_table(rows, [usable * w for w in (0.05, 0.08, 0.11, 0.30, 0.145, 0.095, 0.11, 0.11)],
+        story.append(_rtl_table(rows, _columns(usable, 0.05, 0.08, 0.11, 0.30, 0.145, 0.095, 0.11, 0.11),
                                 header_bg="#1E3A8A"))
     else:
         story.append(_para("در این بازه خط برداشتی ثبت نشده است.", styles["body"]))
@@ -706,7 +718,7 @@ def build_bank_reconciliation_pdf(report: dict, range_label: str, account_label:
                 _para(expense.get("date_jalali") or "—", styles["cell"]),
                 _para(f"{int(expense.get('amount_rial') or 0):,}", styles["cell_bold"]),
             ])
-        story.append(_rtl_table(matched_rows, [usable * w for w in (0.04, 0.07, 0.10, 0.18, 0.12, 0.08, 0.10, 0.12, 0.08, 0.11)],
+        story.append(_rtl_table(matched_rows, _columns(usable, 0.04, 0.07, 0.10, 0.18, 0.12, 0.08, 0.10, 0.12, 0.08, 0.11),
                                 header_bg="#1E3A8A"))
     else:
         story.append(_para("هنوز هزینه‌ای با خطوط بانکی تطبیق نشده است.", styles["body"]))
@@ -734,11 +746,11 @@ def build_bank_reconciliation_pdf(report: dict, range_label: str, account_label:
                 _para(item.get("description") or "—", styles["cell"]),
                 _para(f"{int(item.get('amount_rial') or 0):,}", styles["cell_bold"]),
             ])
-        story.append(_rtl_table(expense_rows, [usable * w for w in (0.04, 0.08, 0.10, 0.09, 0.14, 0.14, 0.06, 0.11, 0.16, 0.08)],
+        story.append(_rtl_table(expense_rows, _columns(usable, 0.04, 0.08, 0.10, 0.09, 0.14, 0.14, 0.06, 0.11, 0.16, 0.08),
                                 header_bg="#1E3A8A"))
     else:
         story.append(_para("همه هزینه‌های این بازه خط بانکی دارند.", styles["body"]))
-    doc.build(story, canvasmaker=_NumberedCanvas)
+    _build_document(doc, story)
     return buffer.getvalue()
 
 
@@ -772,11 +784,11 @@ def build_data_health_pdf(report: dict, prepared_at: str) -> bytes:
                 _para(issue.get("message") or "—", styles["cell"]),
                 _para("بله" if issue.get("fixable") else "خیر", styles["cell"]),
             ])
-        story.append(_rtl_table(rows, [usable * w for w in (0.04, 0.15, 0.10, 0.14, 0.48, 0.09)],
+        story.append(_rtl_table(rows, _columns(usable, 0.04, 0.15, 0.10, 0.14, 0.48, 0.09),
                                 header_bg="#1E3A8A"))
     else:
         story.append(_para("مشکلی پیدا نشد؛ داده‌ها سالم است.", styles["body"]))
-    doc.build(story, canvasmaker=_NumberedCanvas)
+    _build_document(doc, story)
     return buffer.getvalue()
 
 
@@ -834,7 +846,7 @@ def build_receivables_aging_pdf(report: dict, as_of_label: str, prepared_at: str
         column_count = len(buckets) + 8
         first = 0.20
         rest = (1 - first) / (column_count - 1)
-        story.append(_rtl_table(owner_rows, [usable * w for w in ([first] + [rest] * (column_count - 1))],
+        story.append(_rtl_table(owner_rows, _columns(usable, first, *([rest] * (column_count - 1))),
                                 header_bg="#1E3A8A"))
     else:
         story.append(_para("پرونده بدهکاری وجود ندارد.", styles["body"]))
@@ -864,11 +876,11 @@ def build_receivables_aging_pdf(report: dict, as_of_label: str, prepared_at: str
                 _para(f"{int(row.get('debt_rial') or 0):,}", styles["cell_bold"]),
                 *_followup_cells(row, styles),
             ])
-        story.append(_rtl_table(case_rows, [usable * w for w in (0.045, 0.105, 0.08, 0.115, 0.075, 0.05, 0.08, 0.085, 0.08, 0.085, 0.085, 0.07, 0.045)],
+        story.append(_rtl_table(case_rows, _columns(usable, 0.045, 0.105, 0.08, 0.115, 0.075, 0.05, 0.08, 0.085, 0.08, 0.085, 0.085, 0.07, 0.045),
                                 header_bg="#1E3A8A"))
     else:
         story.append(_para("پرونده بدهکاری وجود ندارد.", styles["body"]))
-    doc.build(story, canvasmaker=_NumberedCanvas)
+    _build_document(doc, story)
     return buffer.getvalue()
 
 
@@ -911,7 +923,7 @@ def build_dashboard_pdf(report: dict, prepared_at: str) -> bytes:
                 delta_text = f"{direction} {abs(float(delta)):,.1f}٪"
         card_rows.append([_para(title, styles["cell_bold"]), _para(card_text(value, kind), styles["cell_bold"]),
                           _para(previous_text, styles["cell"]), _para(delta_text, styles["cell"])])
-    story.append(_rtl_table(card_rows, [usable * w for w in (0.30, 0.25, 0.22, 0.23)], header_bg="#1E3A8A"))
+    story.append(_rtl_table(card_rows, _columns(usable, 0.30, 0.25, 0.22, 0.23), header_bg="#1E3A8A"))
     story.append(Spacer(1, 3))
     story.append(_para("مطالبات باز مقدار فعلی است و با دوره قبل مقایسه نمی‌شود.", styles["subtitle"]))
     story.append(PageBreak())
@@ -942,11 +954,11 @@ def build_dashboard_pdf(report: dict, prepared_at: str) -> bytes:
                            _para(f"{total_expenses:,}", styles["cell_bold"]),
                            _para(f"{total_receipts:,}", styles["cell_bold"]),
                            _para(f"{total_receipts - total_expenses:,}", styles["cell_bold"])])
-        story.append(_rtl_table(trend_rows, [usable * w for w in (0.22, 0.14, 0.22, 0.22, 0.20)],
+        story.append(_rtl_table(trend_rows, _columns(usable, 0.22, 0.14, 0.22, 0.22, 0.20),
                                 header_bg="#1E3A8A"))
     else:
         story.append(_para("داده‌ای برای نمودار روند وجود ندارد.", styles["body"]))
-    doc.build(story, canvasmaker=_NumberedCanvas)
+    _build_document(doc, story)
     return buffer.getvalue()
 
 
@@ -1005,11 +1017,11 @@ def build_case_profit_pdf(report: dict, range_label: str, owner_label: str, prep
             _para(margin_text(totals.get("margin_percent")), styles["cell_bold"]), _para("—", styles["cell"]),
             _para("—", styles["cell"]), _para("—", styles["cell"]), _para("—", styles["cell"]),
         ])
-        story.append(_rtl_table(rows, [usable * w for w in (0.04, 0.105, 0.075, 0.07, 0.075, 0.065, 0.065, 0.07, 0.065, 0.075, 0.065, 0.06, 0.07, 0.055, 0.045)],
+        story.append(_rtl_table(rows, _columns(usable, 0.04, 0.105, 0.075, 0.07, 0.075, 0.065, 0.065, 0.07, 0.065, 0.075, 0.065, 0.06, 0.07, 0.055, 0.045),
                                 header_bg="#1E3A8A"))
     else:
         story.append(_para("در این بازه پرونده‌ای وجود ندارد.", styles["body"]))
-    doc.build(story, canvasmaker=_NumberedCanvas)
+    _build_document(doc, story)
     return buffer.getvalue()
 
 
@@ -1059,11 +1071,11 @@ def build_case_breakdown_pdf(report: dict, prepared_at: str) -> bytes:
             _para(number(totals.get("balance_rial")), styles["cell_bold"]),
             _para(number(totals.get("avg_expense_rial")), styles["cell_bold"]),
         ])
-        story.append(_rtl_table(rows, [usable * w for w in (0.30, 0.12, 0.16, 0.16, 0.14, 0.12)],
+        story.append(_rtl_table(rows, _columns(usable, 0.30, 0.12, 0.16, 0.16, 0.14, 0.12),
                                 header_bg="#1E3A8A"))
     else:
         story.append(_para("پرونده‌ای برای این تفکیک پیدا نشد.", styles["body"]))
-    doc.build(story, canvasmaker=_NumberedCanvas)
+    _build_document(doc, story)
     return buffer.getvalue()
 
 
@@ -1092,10 +1104,10 @@ def build_expense_summary_pdf(rows: list[dict], group_label: str, range_label: s
             ])
         table_rows.append([_para("جمع", styles["cell_bold"]), _para(_number(total), styles["cell_bold"]),
                            _para(share(total), styles["cell_bold"])])
-        story.append(_rtl_table(table_rows, [usable * w for w in (0.56, 0.24, 0.20)], header_bg="#1E3A8A"))
+        story.append(_rtl_table(table_rows, _columns(usable, 0.56, 0.24, 0.20), header_bg="#1E3A8A"))
     else:
         story.append(_para("در این بازه هزینه‌ای ثبت نشده است.", styles["body"]))
-    doc.build(story, canvasmaker=_NumberedCanvas)
+    _build_document(doc, story)
     return buffer.getvalue()
 
 
@@ -1126,11 +1138,11 @@ def build_owner_profit_pdf(rows: list[dict], range_label: str, prepared_at: str)
         table_rows.append([_para("جمع", styles["cell_bold"]), _para("—", styles["cell_bold"]),
                            _para(_number(expenses), styles["cell_bold"]), _para(_number(receipts), styles["cell_bold"]),
                            _para(_number(profit), styles["cell_bold"])])
-        story.append(_rtl_table(table_rows, [usable * w for w in (0.32, 0.14, 0.19, 0.19, 0.16)],
+        story.append(_rtl_table(table_rows, _columns(usable, 0.32, 0.14, 0.19, 0.19, 0.16),
                                 header_bg="#1E3A8A"))
     else:
         story.append(_para("در این بازه پرونده‌ای وجود ندارد.", styles["body"]))
-    doc.build(story, canvasmaker=_NumberedCanvas)
+    _build_document(doc, story)
     return buffer.getvalue()
 
 
@@ -1155,8 +1167,8 @@ def build_incomplete_documents_pdf(rows: list[dict], prepared_at: str) -> bytes:
             ])
         table_rows.append([_para("جمع", styles["cell_bold"]), _para("—", styles["cell_bold"]),
                            _para("—", styles["cell_bold"]), _para(_number(total), styles["cell_bold"])])
-        story.append(_rtl_table(table_rows, [usable * w for w in (0.08, 0.22, 0.44, 0.26)], header_bg="#1E3A8A"))
+        story.append(_rtl_table(table_rows, _columns(usable, 0.08, 0.22, 0.44, 0.26), header_bg="#1E3A8A"))
     else:
         story.append(_para("مورد ناقصی وجود ندارد.", styles["body"]))
-    doc.build(story, canvasmaker=_NumberedCanvas)
+    _build_document(doc, story)
     return buffer.getvalue()
