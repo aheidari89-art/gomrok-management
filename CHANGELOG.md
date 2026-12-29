@@ -1,4 +1,18 @@
+## 0.6.21
+- Report PDFs now correctly join and reorder Persian letters; before, text shaping failed silently and Persian text was drawn unshaped. Plates, case numbers, declaration numbers, references and account numbers stay left to right in every report PDF.
+- The expense summary, owner profit and expenses without required attachment reports now have standard A4 PDF output with a button in the reports page.
+- The printed documents (case summary, bank report, batch summary) share one Persian A4 layout with the embedded Vazirmatn font, header and page numbers.
+- PostgreSQL migration fix: migration 0013 now uses `TIMESTAMP WITH TIME ZONE` instead of SQLite-only `DATETIME` when adding columns to `export_batches`, and migration 0014 adds `truck_cases.sent_to_pc` as `BOOLEAN NOT NULL DEFAULT FALSE`. Verified with Alembic 0011 to 0018 on a real temporary PostgreSQL 16.2 server.
+- Bank accounts and receivables aging PDF exports are much faster on large data: Persian text shaping and widths are cached, ASCII values skip reshaping, short table cells draw directly, and the report canvas skips redundant bidi work. On the 2,000-case SQLite baseline, the bank accounts PDF went from over 20 seconds (over 120 seconds in a separate run) to about 8.7 seconds, and the receivables aging PDF from over 20 seconds to about 4.0 seconds.
+- Oxin reports and tools now live in Gomrok: receivables aging with case and cargo-owner follow-up, case profit, the dashboard with period comparison and 12-month trend, bank statement import (Excel, CSV and PDF), bank reconciliation, data health checks, global search with saved filters, and the case breakdown by cargo type, owner, driver and plate. Every report has Excel and PDF output.
+- The case breakdown controls use two tidy rows: filters first, then the calculate, Excel and PDF buttons.
+- Transfer to PC and accounting batches gained bank account selection; acknowledging a batch creates the bank payment line with local wall time, so reports and date filters keep the right day and time on SQLite.
+- Production hardening: `/docs`, `/redoc` and `/openapi.json` are closed, placeholder JWT secrets such as `CHANGE_ME` are rejected, `start_windows.bat` catches `CHANGE_ME` values, and nginx keeps its security headers on the app shell.
+- The Windows backend bundle includes `pypdf` for PDF bank statement import.
+- Version 0.6.21.
+
 ## 0.6.20
+- The Windows desktop app now runs the multi-user layout by default, like the phone app: users and sessions, sync queue, daily transfer and phone imports are available. It connects to the central server (`http://localhost:8000/api` by default, the address can be changed and is remembered on the login screen) and has no local service or database, so it shares data and users with the phone. `GOMROK_EDITION=single` still starts the single-user edition with its own built-in service and database.
 - Document file names in the printed case summary and in the case documents list keep their direction, so the file extension stays at the end of the name.
 - Long unbroken values in the printed case fields wrap inside their column.
 - Version 0.6.20.

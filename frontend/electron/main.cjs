@@ -1,6 +1,7 @@
 const { app, BrowserWindow, dialog, shell, ipcMain } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
+const { fileURLToPath } = require('node:url');
 const { spawn } = require('node:child_process');
 const { randomBytes } = require('node:crypto');
 const { importLegacyData } = require('./legacy-import.cjs');
@@ -16,14 +17,16 @@ const API_ORIGIN = 'http://127.0.0.1:8765';
 // Small helper used while waiting for the bundled service to answer /ready.
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// Edition: the single-user edition (default) keeps everything in its own folder with its own database and
-// signs the owner in automatically. GOMROK_EDITION=multi starts the earlier multi-user desktop layout.
-const EDITION = String(process.env.GOMROK_EDITION || 'single').toLowerCase() === 'multi' ? 'multi' : 'single';
-const localToken = randomBytes(32).toString('base64url');
-const dataRoot = () => (EDITION === 'single' ? path.join(app.getPath('userData'), 'single') : app.getPath('userData'));
-const databasePath = () => path.join(dataRoot(), EDITION === 'single' ? 'gomrok-single.sqlite3' : 'gomrok-desktop.sqlite3');
+// Edition: the default is the multi-user app, a client of the central server like the phone app. It has no
+// local service or database. GOMROK_EDITION=single starts the single-user edition with its own folder, its own
+// database and automatic owner sign-in.
+const EDITION = String(process.env.GOMROK_EDITION || 'multi').toLowerCase() === 'single' ? 'single' : 'multi';
+const SINGLE = EDITION === 'single';
+const localToken = SINGLE ? randomBytes(32).toString('base64url') : '';
+const singleRoot = () => path.join(app.getPath('userData'), 'single');
+const singleDatabasePath = () => path.join(singleRoot(), 'gomrok-single.sqlite3');
 
-// A second copy would fight over the same database file and port 8765, so only one window may run.
+// A second copy would fight over the single-user database and port 8765, so only one window may run.
 const hasInstanceLock = app.requestSingleInstanceLock();
 if (!hasInstanceLock) app.quit();
 app.on('second-instance', () => {
@@ -32,15 +35,14 @@ app.on('second-instance', () => {
   mainWindow.focus();
 });
 
+// Runs only in the single-user edition. The default multi-user app is a client of the central server.
 async function startBundledBackend() {
-  if (!app.isPackaged) return;
+  if (!app.isPackaged || !SINGLE) return;
   const userData = app.getPath('userData');
-  const root = dataRoot();
+  const root = singleRoot();
   fs.mkdirSync(root, { recursive: true });
-  if (EDITION === 'single') {
-    try { importLegacyData({ userData, dataRoot: root, target: databasePath() }); } catch (error) { throw new Error(`انتقال اطلاعات نسخه قبلی انجام نشد: ${error?.message || error}`); }
-  }
-  const dbPath = databasePath();
+  try { importLegacyData({ userData, dataRoot: root, target: singleDatabasePath() }); } catch (error) { throw new Error(`انتقال اطلاعات نسخه قبلی انجام نشد: ${error?.message || error}`); }
+  const dbPath = singleDatabasePath();
   const secretPath = path.join(userData, 'desktop-runtime.json');
   let runtime = {};
   try { runtime = JSON.parse(fs.readFileSync(secretPath, 'utf8')); } catch { runtime = {}; }
@@ -48,15 +50,11 @@ async function startBundledBackend() {
     runtime.jwtSecret = randomBytes(48).toString('base64url');
     fs.writeFileSync(secretPath, JSON.stringify(runtime), { mode: 0o600 });
   }
-  // One-time reset so installs from older versions (and databases copied from them) start with admin/admin;
-  // later password changes are kept. The flags are version-neutral; adminResetV034 is still honoured so an
-  // install that was already reset once is not reset again. Both editions use it: the default login code and
-  // password are admin/admin until the owner changes the password in «حساب من».
-  const resetAdmin = EDITION === 'multi'
-    ? runtime.adminResetDone !== true && runtime.adminResetV034 !== true
-    : runtime.adminResetSingle !== true;
+  // One-time reset so installs from older versions start with admin/admin; the owner's later password changes
+  // are kept. The default login code and password are admin/admin until the owner changes them in «حساب من».
+  const resetAdmin = runtime.adminResetSingle !== true;
   if (resetAdmin) {
-    if (EDITION === 'multi') runtime.adminResetDone = true; else runtime.adminResetSingle = true;
+    runtime.adminResetSingle = true;
     fs.writeFileSync(secretPath, JSON.stringify(runtime), { mode: 0o600 });
   }
 
@@ -79,8 +77,8 @@ async function startBundledBackend() {
       BOOTSTRAP_ADMIN_RESET: resetAdmin ? 'true' : 'false',
       UPLOAD_DIR: path.join(root, 'documents'),
       EXPORT_DIR: path.join(root, 'exports'),
-      SINGLE_USER_MODE: EDITION === 'single' ? 'true' : 'false',
-      LOCAL_SESSION_TOKEN: EDITION === 'single' ? localToken : '',
+      SINGLE_USER_MODE: 'true',
+      LOCAL_SESSION_TOKEN: localToken,
       CORS_ORIGINS: 'null',
       GOMROK_HOST: '127.0.0.1',
       GOMROK_PORT: '8765',
@@ -105,10 +103,29 @@ async function startBundledBackend() {
   if (!ready) throw new Error(`سرویس داخلی در مهلت مقرر آماده نشد. گزارش: ${logPath}`);
 }
 
+function isTrustedRendererUrl(target) {
+  try {
+    const url = new URL(target);
+    if (!app.isPackaged && process.env.ELECTRON_START_URL) {
+      return url.origin === new URL(process.env.ELECTRON_START_URL).origin;
+    }
+    if (url.protocol !== 'file:') return false;
+    const index = path.resolve(__dirname, '../dist/index.html');
+    return path.resolve(fileURLToPath(url)) === index;
+  } catch {
+    return false;
+  }
+}
+
+function isTrustedSender(event) {
+  const frameUrl = event?.senderFrame?.url || event?.sender?.getURL?.() || '';
+  return isTrustedRendererUrl(frameUrl);
+}
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1440, height: 940, minWidth: 1050, minHeight: 700,
-    title: EDITION === 'single' ? 'سامانه جامع مدیریت عملیات گمرکی — نسخه تک‌کاربره' : 'سامانه جامع مدیریت عملیات گمرکی',
+    title: SINGLE ? 'سامانه جامع مدیریت عملیات گمرکی — نسخه تک‌کاربره' : 'سامانه جامع مدیریت عملیات گمرکی',
     backgroundColor: '#f4f7fb',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -129,17 +146,35 @@ function createWindow() {
       else dialog.showErrorBox('ذخیره فایل ناموفق بود', `فایل ذخیره نشد (${state}).\n${target}`);
     });
   });
+  const openExternalHttps = (url) => {
+    try {
+      if (new URL(url).protocol === 'https:') shell.openExternal(url);
+    } catch { /* ignore malformed links */ }
+  };
+  const guardNavigation = (event, url) => {
+    if (isTrustedRendererUrl(url)) return;
+    event.preventDefault();
+    openExternalHttps(url);
+  };
+  mainWindow.webContents.on('will-navigate', guardNavigation);
+  mainWindow.webContents.on('will-redirect', guardNavigation);
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('https://')) shell.openExternal(url);
+    openExternalHttps(url);
     return { action: 'deny' };
   });
 }
 
 ipcMain.on('gomrok:runtime', (event) => {
-  event.returnValue = { edition: EDITION, localToken: EDITION === 'single' ? localToken : '' };
+  if (!isTrustedSender(event)) {
+    event.returnValue = {};
+    return;
+  }
+  event.returnValue = { edition: EDITION, localToken };
 });
 
-ipcMain.handle('gomrok:diagnostics', () => {
+// The multi-user app has no bundled service, so it reports the edition only.
+ipcMain.handle('gomrok:diagnostics', (event) => {
+  if (!isTrustedSender(event) || !SINGLE) return { edition: EDITION };
   const exe = app.isPackaged ? backendExePath() : '(حالت توسعه: سرویس جداگانه اجرا می‌شود)';
   let logTail = '';
   try { logTail = fs.readFileSync(backendLogPath(), 'utf8').split(/\r?\n/).slice(-300).join('\n'); } catch { /* no log yet */ }
@@ -148,7 +183,7 @@ ipcMain.handle('gomrok:diagnostics', () => {
     backendExists: app.isPackaged ? fs.existsSync(exe) : true,
     running: app.isPackaged ? Boolean(backendProcess && backendProcess.exitCode === null && !backendProcess.killed) : true,
     startupError, logPath: backendLogPath(), logTail,
-    edition: EDITION, databasePath: databasePath(), dataFolder: dataRoot(),
+    edition: EDITION, databasePath: singleDatabasePath(), dataFolder: singleRoot(),
   };
 });
 

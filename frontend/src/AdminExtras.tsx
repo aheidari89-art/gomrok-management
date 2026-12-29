@@ -4,35 +4,11 @@ import { biometricAvailable, biometricEnrolled, biometricSupported, disableBiome
 import { fileStamp, formatJalaliDateTime } from './services/date';
 import { formatNumber } from './services/number';
 import type { User } from './types';
+import { tr } from './services/labels';
+import { MODULES, canSeeModule, canSeeSection, compactAllowedModules, expandAllowedModules, fetchModuleRules, loadModuleRules, moduleSectionKey, type ModuleDefinition, type ModuleRule, type ModuleRules } from './services/modules';
 
-/** Menu sections the admin can show or hide, globally and per user. */
-export const MODULES: { key: string; label: string }[] = [
-  { key: 'dashboard', label: 'داشبورد' }, { key: 'cases', label: 'پرونده‌های تریلی' }, { key: 'new-case', label: 'ثبت تریلی جدید' },
-  { key: 'expense', label: 'ثبت سریع هزینه' }, { key: 'receipt', label: 'ثبت واریزی' }, { key: 'banks', label: 'حساب‌های بانکی و صورتحساب' }, { key: 'accounting', label: 'صندوق حسابداری' }, { key: 'transfer', label: 'ارسال اطلاعات روزانه' },
-  { key: 'imports', label: 'دریافت و تأیید گوشی' }, { key: 'sync', label: 'صف همگام‌سازی' }, { key: 'reports', label: 'گزارش‌ها' },
-  { key: 'diagnostics', label: 'عیب‌یابی' },
-];
-export type ModuleRule = { enabled: boolean; users: string[] | null };
-export type ModuleRules = Record<string, ModuleRule>;
-const RULES_KEY = 'gm_module_rules';
-
-export function loadModuleRules(): ModuleRules { try { return JSON.parse(localStorage.getItem(RULES_KEY) || '{}'); } catch { return {}; } }
-export async function fetchModuleRules(): Promise<ModuleRules> {
-  const data = await api<{ modules: ModuleRules }>('/settings/modules');
-  localStorage.setItem(RULES_KEY, JSON.stringify(data.modules)); return data.modules;
-}
-
-/** Admin rules decide which sections show: a section can be off for everyone, limited to chosen users, or limited per user. */
-export function canSeeModule(user: User | null, rules: ModuleRules, key: string): boolean {
-  if (!user) return false;
-  if (key === 'users' || key === 'settings') return user.role === 'ADMIN';
-  const rule = rules[key];
-  if (rule && rule.enabled === false) return false;
-  if (user.role === 'ADMIN') return true;
-  if (rule?.users && !rule.users.includes(user.id)) return false;
-  if (user.allowed_modules && !user.allowed_modules.includes(key)) return false;
-  return true;
-}
+export { MODULES, canSeeModule, canSeeSection, fetchModuleRules, loadModuleRules };
+export type { ModuleDefinition, ModuleRule, ModuleRules };
 
 function downloadBlob(blob: Blob, name: string) {
   const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = name;
@@ -42,13 +18,35 @@ function downloadBlob(blob: Blob, name: string) {
 export function UserModulesEditor({ value, onSave }: { value: string[] | null; onSave: (m: string[] | null) => void }) {
   const [open, setOpen] = useState(false);
   const [all, setAll] = useState(value === null);
-  const [picked, setPicked] = useState<string[]>(value || MODULES.map(m => m.key));
+  const [picked, setPicked] = useState<string[]>(() => expandAllowedModules(value));
+  useEffect(() => { setAll(value === null); setPicked(expandAllowedModules(value)); }, [value]);
+  const keysOf = (m: ModuleDefinition) => [m.key, ...(m.sections || []).map(s => moduleSectionKey(m.key, s.key))];
+  function toggleModule(m: ModuleDefinition, checked: boolean) {
+    const keys = keysOf(m);
+    setPicked(p => checked ? [...new Set([...p, ...keys])] : p.filter(x => !keys.includes(x)));
+  }
+  function toggleSection(key: string, checked: boolean) {
+    setPicked(p => checked ? [...new Set([...p, key])] : p.filter(x => x !== key));
+  }
+  const moduleCount = value === null ? 0 : value.filter(k => MODULES.some(m => m.key === k)).length;
   return <div>
-    <button className="small-button" type="button" onClick={() => setOpen(!open)}>{value === null ? 'همه بخش‌ها' : `${formatNumber(value.length)} بخش`} ▾</button>
-    {open && <div className="module-card" style={{ marginTop: 6, whiteSpace: 'normal', minWidth: 220 }}>
-      <label className="check"><input type="checkbox" checked={all} onChange={e => setAll(e.target.checked)} /> همه بخش‌های مجاز نقش</label>
-      {!all && MODULES.map(m => <label key={m.key} className="check"><input type="checkbox" checked={picked.includes(m.key)} onChange={e => setPicked(p => e.target.checked ? [...p, m.key] : p.filter(x => x !== m.key))} /> {m.label}</label>)}
-      <button className="small-button" type="button" onClick={() => { onSave(all ? null : picked); setOpen(false); }}>ذخیره</button>
+    <button className="small-button" type="button" onClick={() => setOpen(!open)}>{value === null ? 'همه بخش‌ها' : `${formatNumber(moduleCount)} بخش`} ▾</button>
+    {open && <div className="module-card" style={{ marginTop: 6, whiteSpace: 'normal', minWidth: 240 }}>
+      <label className="check"><input type="checkbox" checked={all} onChange={e => { setAll(e.target.checked); setPicked(expandAllowedModules(e.target.checked ? null : value)); }} /> همه بخش‌های مجاز نقش</label>
+      <div className="module-tree">
+        {MODULES.map(m => {
+          const parentChecked = all || picked.includes(m.key);
+          return <div key={m.key} className="module-tree-group">
+            <label className="check"><input type="checkbox" disabled={all} checked={parentChecked} onChange={e => toggleModule(m, e.target.checked)} /> {tr(m.label)}</label>
+            {parentChecked && m.sections?.length ? <div className="module-tree-children">
+              {m.sections.map(s => { const key = moduleSectionKey(m.key, s.key); return <label key={key} className="check">
+                <input type="checkbox" disabled={all} checked={all || picked.includes(key)} onChange={e => toggleSection(key, e.target.checked)} /> {tr(s.label)}
+              </label>; })}
+            </div> : null}
+          </div>;
+        })}
+      </div>
+      <button className="small-button" type="button" onClick={() => { onSave(all ? null : compactAllowedModules(picked)); setOpen(false); }}>ذخیره</button>
     </div>}
   </div>;
 }
@@ -66,29 +64,48 @@ export function ModulesPanel({ rules, users, onSaved }: { rules: ModuleRules; us
   return <div className="panel"><div className="panel-head"><div><h2>نمایش بخش‌ها و افزونه‌ها</h2><p>هر بخش را برای همه خاموش کنید یا فقط برای کاربران انتخاب‌شده نمایش دهید. «کاربران» و «تنظیمات» همیشه برای مدیر می‌ماند.</p></div><button className="primary" onClick={save}>ذخیره</button></div>
     {message && <p className="muted">{message}</p>}
     <div className="module-grid">{MODULES.map(m => { const r = rule(m.key); return <div key={m.key} className="module-card">
-      <label className="check"><input type="checkbox" checked={r.enabled} onChange={e => set(m.key, { enabled: e.target.checked })} /> <b>{m.label}</b></label>
+      <label className="check"><input type="checkbox" checked={r.enabled} onChange={e => set(m.key, { enabled: e.target.checked })} /> <b>{tr(m.label)}</b></label>
       {r.enabled && <><label className="check"><input type="checkbox" checked={r.users === null} onChange={e => set(m.key, { users: e.target.checked ? null : [] })} /> برای همه کاربران</label>
-        {r.users !== null && <select multiple aria-label={`کاربران مجاز برای ${m.label}`} value={r.users} onChange={e => set(m.key, { users: Array.from(e.target.selectedOptions).map(o => o.value) })}>
+        {r.users !== null && <select multiple aria-label={tr(`کاربران مجاز برای ${m.label}`)} value={r.users} onChange={e => set(m.key, { users: Array.from(e.target.selectedOptions).map(o => o.value) })}>
           {users.filter(u => u.role !== 'ADMIN').map(u => <option key={u.id} value={u.id}>{u.user_code || ''} {u.full_name}</option>)}</select>}</>}
     </div>; })}</div></div>;
 }
 
 export function BackupPanel() {
-  const [busy, setBusy] = useState(false); const [message, setMessage] = useState('');
+  const [busy, setBusy] = useState(false); const [restoreBusy, setRestoreBusy] = useState(false);
+  const [file, setFile] = useState<File | null>(null); const [message, setMessage] = useState('');
   async function run() {
     const password = window.prompt('رمز عبور برای فایل ZIP (خالی = بدون رمزگذاری):') || '';
     setBusy(true);
     try {
-      const url = password ? `/admin/backup?password=${encodeURIComponent(password)}` : '/admin/backup';
-      const blob = await api<Blob>(url);
+      const headers = password ? { 'X-Backup-Password': password } : undefined;
+      const blob = await api<Blob>('/admin/backup', { headers });
       downloadBlob(blob, `Gomrok-Backup-${fileStamp()}.zip`);
       setMessage(password ? 'نسخه پشتیبان رمزگذاری‌شده ساخته و دریافت شد.' : 'نسخه پشتیبان ساخته و دریافت شد.');
     } catch (e: any) { setMessage(e.message); } finally { setBusy(false); }
   }
-  return <div className="panel"><div className="panel-head"><div><h2>نسخه پشتیبان</h2><p>همه اطلاعات و اسناد در یک فایل ZIP که نامش تاریخ و ساعت شمسی دارد.</p></div><button className="primary" disabled={busy || !serverReachable()} onClick={run}>{busy ? 'در حال ساخت…' : 'ساخت نسخه پشتیبان'}</button></div>{message && <p className="muted">{message}</p>}</div>;
+  async function restore() {
+    if (!file) { setMessage('ابتدا فایل ZIP نسخه پشتیبان را انتخاب کنید.'); return; }
+    const password = window.prompt('رمز عبور فایل پشتیبان (خالی = بدون رمز):') || '';
+    if (!window.confirm('داده‌ها، اسناد و خروجی‌های سیستم‌های داخل این پشتیبان جایگزین می‌شوند. ادامه می‌دهید؟')) return;
+    setRestoreBusy(true);
+    try {
+      const form = new FormData(); form.append('file', file);
+      const headers = password ? { 'X-Backup-Password': password } : undefined;
+      const result = await api<any>('/admin/backup/restore', { method: 'POST', body: form, headers });
+      setMessage(`${result.message || 'بازیابی انجام شد.'} برای دیدن داده‌های بازیابی‌شده صفحه را بازخوانی کنید.`);
+      setFile(null);
+    } catch (e: any) { setMessage(e.message); } finally { setRestoreBusy(false); }
+  }
+  return <div className="panel"><div className="panel-head"><div><h2>نسخه پشتیبان</h2><p>پشتیبان کامل دیتابیس، اسناد و خروجی‌ها؛ مدیر سیستم اصلی همه سیستم‌ها را یک‌جا و مدیر هر سیستم فقط پشتیبان سیستم خود را می‌گیرد.</p></div><button className="primary" disabled={busy || !serverReachable()} onClick={run}>{busy ? 'در حال ساخت…' : 'ساخت نسخه پشتیبان'}</button></div>
+    <div className="inline-actions" style={{ marginTop: 8, flexWrap: 'wrap' }}>
+      <input type="file" accept=".zip,application/zip" aria-label="فایل نسخه پشتیبان" onChange={e => setFile(e.target.files?.[0] || null)} />
+      <button className="secondary" disabled={restoreBusy || !file || !serverReachable()} onClick={restore}>{restoreBusy ? 'در حال بازیابی…' : 'بازیابی از فایل پشتیبان'}</button>
+    </div>
+    {message && <p className="muted">{message}</p>}</div>;
 }
 
-type BackupSettings = { auto_enabled: boolean; interval_hours: number; keep_count: number; folder: string; include_documents: boolean; last_auto_at?: string | null };
+type BackupSettings = { auto_enabled: boolean; interval_hours: number; keep_count: number; folder: string; mirror_folder: string; include_documents: boolean; last_auto_at?: string | null; last_auto_mirror_saved?: boolean | null };
 
 /** Admin settings for automatic backups: folder, how often, how many to keep. */
 export function BackupSettingsPanel() {
@@ -97,21 +114,33 @@ export function BackupSettingsPanel() {
   useEffect(() => { api('/settings/backup').then(apply).catch((e: any) => setMessage(e.message)); }, []);
   async function save() {
     if (!cfg) return; setBusy(true);
-    try { const { last_auto_at, ...body } = cfg; apply(await api('/settings/backup', { method: 'PUT', body: JSON.stringify(body) })); setMessage('تنظیمات پشتیبان ذخیره شد.'); }
+    try { const { last_auto_at, last_auto_mirror_saved, ...body } = cfg; apply(await api('/settings/backup', { method: 'PUT', body: JSON.stringify(body) })); setMessage('تنظیمات پشتیبان ذخیره شد.'); }
     catch (e: any) { setMessage(e.message); } finally { setBusy(false); }
   }
   async function runNow() {
     const password = window.prompt('رمز عبور برای فایل ZIP ذخیره‌شده (خالی = بدون رمزگذاری):') || '';
     setBusy(true);
     try {
-      const url = password ? `/admin/backups/run?password=${encodeURIComponent(password)}` : '/admin/backups/run';
-      const r = await api<any>(url, { method: 'POST' }); setFiles(r.backups || []); setMessage(`نسخه پشتیبان در پوشه ذخیره شد: ${r.folder}`);
+      const headers = password ? { 'X-Backup-Password': password } : undefined;
+      const r = await api<any>('/admin/backups/run', { method: 'POST', headers }); setFiles(r.backups || []); setMessage(`نسخه پشتیبان در پوشه ذخیره شد: ${r.folder}${r.mirror_folder ? ` و کپی دوم در: ${r.mirror_folder}` : ''}`);
+    }
+    catch (e: any) { setMessage(e.message); } finally { setBusy(false); }
+  }
+  async function restoreStored(name: string) {
+    const password = window.prompt('رمز عبور فایل پشتیبان (خالی = بدون رمز):') || '';
+    if (!window.confirm(`داده‌ها، اسناد و خروجی‌های داخل «${name}» جایگزین می‌شوند. ادامه می‌دهید؟`)) return;
+    setBusy(true);
+    try {
+      const query = new URLSearchParams({ filename: name });
+      const headers = password ? { 'X-Backup-Password': password } : undefined;
+      const r = await api<any>(`/admin/backups/restore?${query.toString()}`, { method: 'POST', headers });
+      setMessage(`${r.message || 'بازیابی انجام شد.'} برای دیدن داده‌های بازیابی‌شده صفحه را بازخوانی کنید.`);
     }
     catch (e: any) { setMessage(e.message); } finally { setBusy(false); }
   }
   if (!cfg) return <div className="panel"><h2>تنظیمات پشتیبان‌گیری</h2><p className="muted">{message || 'در حال بارگذاری…'}</p></div>;
   const set = (p: Partial<BackupSettings>) => setCfg({ ...cfg, ...p });
-  return <div className="panel"><div className="panel-head"><div><h2>تنظیمات پشتیبان‌گیری</h2><p>پشتیبان خودکار از پایگاه داده در پوشه انتخابی. نام هر فایل تاریخ و ساعت شمسی دارد.</p></div>
+  return <div className="panel"><div className="panel-head"><div><h2>تنظیمات پشتیبان‌گیری</h2><p>پشتیبان خودکار از دیتابیس، اسناد و خروجی‌ها؛ هر سیستم پشتیبان جداگانه دارد و نام فایل تاریخ و ساعت شمسی دارد.</p></div>
     <div className="inline-actions"><button className="secondary" disabled={busy} onClick={runNow}>پشتیبان در پوشه، همین حالا</button><button className="primary" disabled={busy} onClick={save}>ذخیره تنظیمات</button></div></div>
     {message && <p className="muted">{message}</p>}
     <div className="form-grid">
@@ -119,18 +148,20 @@ export function BackupSettingsPanel() {
       <label className="field"><span>هر چند ساعت یک‌بار</span><input type="number" min={1} max={720} value={cfg.interval_hours} onChange={e => set({ interval_hours: Number(e.target.value) })} /></label>
       <label className="field"><span>تعداد نسخه‌های نگه‌داشته‌شده</span><input type="number" min={1} max={365} value={cfg.keep_count} onChange={e => set({ keep_count: Number(e.target.value) })} /></label>
       <label className="field"><span>پوشه ذخیره (روی رایانه سرور)</span><input dir="ltr" value={cfg.folder} onChange={e => set({ folder: e.target.value })} /></label>
+      <label className="field"><span>پوشه دوم (کپی اضافه، مثلاً حافظه جدا — خالی = بدون کپی)</span><input dir="ltr" value={cfg.mirror_folder} onChange={e => set({ mirror_folder: e.target.value })} placeholder="E:\Gomrok-Backups" /></label>
       <label className="check"><input type="checkbox" checked={cfg.include_documents} onChange={e => set({ include_documents: e.target.checked })} /> اسناد و تصاویر هم در پشتیبان باشد</label>
     </div>
     <p className="muted">آخرین پشتیبان خودکار: {cfg.last_auto_at ? formatJalaliDateTime(cfg.last_auto_at) : 'هنوز انجام نشده'}</p>
-    {files.length > 0 && <div className="table-wrap" style={{ maxHeight: 240 }}><table><thead><tr><th>فایل</th><th>حجم</th><th>تاریخ</th></tr></thead><tbody>
-      {files.map(f => <tr key={f.name}><td className="mono">{f.name}</td><td>{(f.size / 1048576).toFixed(1)} MB</td><td>{formatJalaliDateTime(new Date(f.modified_at * 1000).toISOString())}</td></tr>)}
+    <p className="muted">کپی دوم آخرین پشتیبان خودکار: {!cfg.last_auto_at ? 'هنوز پشتیبان خودکاری ساخته نشده' : !cfg.mirror_folder.trim() ? 'پوشه دوم تنظیم نشده' : cfg.last_auto_mirror_saved ? <b style={{ color: '#16794c' }}>ذخیره شد ({cfg.mirror_folder})</b> : <b style={{ color: '#b42318' }}>ذخیره نشد — پوشه دوم در دسترس نیست</b>}</p>
+    {files.length > 0 && <div className="table-wrap" style={{ maxHeight: 240 }}><table><thead><tr><th>فایل</th><th>حجم</th><th>تاریخ</th><th>بازیابی</th></tr></thead><tbody>
+      {files.map(f => <tr key={f.name}><td className="mono">{f.name}</td><td>{(f.size / 1048576).toFixed(1)} MB</td><td>{formatJalaliDateTime(new Date(f.modified_at * 1000).toISOString())}</td><td><button className="small-button" disabled={busy} onClick={() => restoreStored(f.name)}>بازیابی</button></td></tr>)}
     </tbody></table></div>}
   </div>;
 }
 
 const ACTIONS: Record<string, string> = { LOGIN: 'ورود', LOGIN_FAILED: 'ورود ناموفق', LOGOUT: 'خروج', PASSWORD_CHANGE: 'تغییر رمز', CREATE: 'ایجاد', UPDATE: 'ویرایش',
   DELETE: 'حذف', UPDATE_AMOUNT: 'اصلاح مبلغ', STATUS_CHANGE: 'تغییر وضعیت', UPLOAD: 'بارگذاری سند', EXPORTED: 'ارسال حسابداری', REQUEST_DELETE: 'درخواست حذف تریلی', DELETE_CASE: 'حذف تریلی', REJECT_DELETE: 'رد درخواست حذف', CREATE_EXPORT: 'ساخت بسته',
-  UPDATE_TARIFF: 'تغییر تعرفه', UPDATE_MODULES: 'تغییر نمایش بخش‌ها', UPDATE_BACKUP_SETTINGS: 'تغییر تنظیمات پشتیبان', BACKUP: 'پشتیبان‌گیری', ACCOUNTING_ACK: 'تأیید دریافت',
+  UPDATE_TARIFF: 'تغییر تعرفه', UPDATE_MODULES: 'تغییر نمایش بخش‌ها', UPDATE_BACKUP_SETTINGS: 'تغییر تنظیمات پشتیبان', BACKUP: 'پشتیبان‌گیری', RESTORE_BACKUP: 'بازیابی پشتیبان', ACCOUNTING_ACK: 'تأیید دریافت',
   EXPORT_AUDIT: 'خروجی گزارش ممیزی', UPDATE_AUDIT_RETENTION: 'تغییر سیاست نگهداری ممیزی' };
 
 export function AuditLogPanel() {
@@ -159,7 +190,7 @@ export function AuditLogPanel() {
     } catch (e: any) { setMessage(e.message); }
   }
   return <div className="panel"><div className="panel-head"><div><h2>گزارش ورودها و تغییرات سامانه</h2><p>هر ورود، خروج و تغییر با کاربر، تاریخ و ساعت ثبت می‌شود و قابل حذف نیست.</p></div>
-    <div className="inline-actions"><select aria-label="نوع رویداد" value={action} onChange={e => setAction(e.target.value)}><option value="">همه رویدادها</option>{Object.entries(ACTIONS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select><button className="secondary" onClick={load}>بازخوانی</button><button className="secondary" onClick={() => exportLogs('csv')}>خروجی CSV</button><button className="secondary" onClick={() => exportLogs('json')}>خروجی JSON</button></div></div>
+    <div className="inline-actions"><select aria-label="نوع رویداد" value={action} onChange={e => setAction(e.target.value)}><option value="">همه رویدادها</option>{Object.entries(ACTIONS).map(([k, v]) => <option key={k} value={k}>{tr(v)}</option>)}</select><button className="secondary" onClick={load}>بازخوانی</button><button className="secondary" onClick={() => exportLogs('csv')}>خروجی CSV</button><button className="secondary" onClick={() => exportLogs('json')}>خروجی JSON</button></div></div>
     {message && <p className="muted">{message}</p>}
     <div className="inline-actions" style={{ marginBottom: 8 }}>
       <label className="field" style={{ maxWidth: 200 }}><span>نگهداری در دیتابیس (روز)</span><input type="number" min={30} max={3650} value={days} onChange={e => setDays(Number(e.target.value))} /></label>
@@ -167,7 +198,7 @@ export function AuditLogPanel() {
     </div>
     {status && <p className="muted">سیاست نگهداری: {formatNumber(status.retention_days)} روز · کل رکوردها: {formatNumber(status.total)} · قدیمی‌تر از سیاست: {formatNumber(status.older_than_policy)}. حذف خودکار انجام نمی‌شود؛ برای نگهداری بلندمدت خروجی بگیرید.</p>}
     <div className="table-wrap" role="region" aria-label="جدول گزارش ورودها و تغییرات" tabIndex={0} style={{ maxHeight: 420 }}><table className="audit-table"><thead><tr><th>تاریخ و ساعت</th><th>کاربر</th><th>رویداد</th><th>بخش</th><th>جزئیات</th></tr></thead><tbody>
-      {rows.map(r => <tr key={r.id}><td>{formatJalaliDateTime(r.created_at)}</td><td>{r.full_name || r.username || '—'}</td><td>{ACTIONS[r.action] || r.action}</td><td>{r.entity_type}</td><td className="mono" title={r.new_value || ''}>{(r.new_value || '').slice(0, 70)}</td></tr>)}
+      {rows.map(r => <tr key={r.id}><td>{formatJalaliDateTime(r.created_at)}</td><td>{r.full_name || r.username || '—'}</td><td>{tr(ACTIONS[r.action] || r.action)}</td><td>{r.entity_type}</td><td className="mono" title={r.new_value || ''}>{(r.new_value || '').slice(0, 70)}</td></tr>)}
     </tbody></table></div></div>;
 }
 

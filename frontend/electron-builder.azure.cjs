@@ -46,11 +46,6 @@ module.exports = {
       endpoint: process.env.AZURE_SIGNING_ENDPOINT,
       codeSigningAccountName: process.env.AZURE_SIGNING_ACCOUNT,
       certificateProfileName: process.env.AZURE_SIGNING_PROFILE,
-      // electron-builder 25 does not add a timestamp itself. Without one the
-      // signature stops being valid when the certificate expires.
-      FileDigest: 'SHA256',
-      TimestampRfc3161: 'http://timestamp.acs.microsoft.com',
-      TimestampDigest: 'SHA256',
     },
   },
 };

@@ -5,7 +5,7 @@ cd /d "%~dp0.."
 if not exist build-logs mkdir build-logs
 echo [STAGE] Windows preflight: required tools
 where python >nul 2>nul || (echo [ERROR] Python 3.11+ is required.& exit /b 1)
-where node >nul 2>nul || (echo [ERROR] Node.js 20+ is required.& exit /b 1)
+where node >nul 2>nul || (echo [ERROR] Node.js 22+ is required.& exit /b 1)
 where npm >nul 2>nul || (echo [ERROR] npm is required.& exit /b 1)
 python --version
 node --version
@@ -30,14 +30,15 @@ if errorlevel 1 exit /b 1
 echo [STAGE] PyInstaller API packaging
 if exist backend\build rmdir /s /q backend\build
 if exist backend\dist rmdir /s /q backend\dist
-python -m PyInstaller --noconfirm --clean --onedir --distpath backend\dist --workpath backend\build --specpath backend --name gomrok-backend --paths backend --hidden-import app.main --collect-submodules app --collect-all fastapi --collect-all starlette --collect-all uvicorn --collect-all pydantic --collect-all pydantic_core --collect-all pydantic_settings --collect-all sqlalchemy --collect-all argon2 --collect-all jwt --collect-all openpyxl --collect-all multipart --collect-all email_validator --collect-all psycopg --collect-all tzdata backend\desktop_entry.py
+cd /d "%~dp0..\backend"
+python -m PyInstaller --noconfirm --clean --distpath dist --workpath build gomrok-backend.spec
 if errorlevel 1 exit /b 1
+cd /d "%~dp0.."
 
 echo [STAGE] Verify bundled API
 node scripts\verify_windows_backend.cjs backend\dist\gomrok-backend
 if errorlevel 1 exit /b 1
 cd /d "%~dp0..\frontend"
-set VITE_API_BASE_URL=http://127.0.0.1:8765/api
 
 echo [STAGE] Frontend dependencies
 call npm install
@@ -49,7 +50,9 @@ if errorlevel 1 exit /b 1
 
 echo [STAGE] Electron installer packaging
 set CSC_IDENTITY_AUTO_DISCOVERY=false
-if exist "%LOCALAPPDATA%\electron-builder\Cache\winCodeSign" rmdir /s /q "%LOCALAPPDATA%\electron-builder\Cache\winCodeSign"
+rem Keep the extracted winCodeSign cache: extracting it again needs admin rights (the archive has macOS symlinks).
+rem Remove only old archive files if any are left.
+if exist "%LOCALAPPDATA%\electron-builder\Cache\winCodeSign" del /q "%LOCALAPPDATA%\electron-builder\Cache\winCodeSign\*.7z" >nul 2>nul
 if exist release rmdir /s /q release
 if exist release (echo [ERROR] Could not remove old Windows output. Close the app and retry.& exit /b 1)
 rem A real signing certificate comes from the Azure settings in the environment.
@@ -61,6 +64,20 @@ node ..\scripts\verify_windows_backend.cjs release\win-unpacked\resources\backen
 if errorlevel 1 exit /b 1
 node ..\scripts\verify_windows_installer.cjs release
 if errorlevel 1 exit /b 1
-echo Windows installer created under frontend\release.
+echo [STAGE] Copy Windows installer to dist
+cd /d "%~dp0.."
+set "INSTALLER="
+for %%F in ("frontend\release\Gomrok-Management-*-Setup.exe") do set "INSTALLER=%%~fF"
+if not defined INSTALLER (
+  echo [ERROR] Windows installer was not found under frontend\release.
+  exit /b 1
+)
+if not exist dist mkdir dist
+copy /y "%INSTALLER%" "dist\Gomrok-Management-Windows-Setup.exe" >nul
+if errorlevel 1 (
+  echo [ERROR] Could not copy the Windows installer to dist.
+  exit /b 1
+)
+echo Windows installer created under frontend\release and copied to dist\Gomrok-Management-Windows-Setup.exe.
 echo The installer bundles the local API and SQLite database. Runtime data is stored in the user's AppData folder.
 exit /b 0

@@ -1,29 +1,27 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, getApiBase } from './services/api';
+import { desktopBridge } from './platform/desktop';
 
-type DesktopDiag = { backendExe: string; backendExists: boolean; running: boolean; startupError: string; logPath: string; logTail: string; edition?: string; databasePath?: string; dataFolder?: string };
-type DesktopBridge = { platform?: string; backendOrigin?: string; diagnostics?: () => Promise<DesktopDiag> };
+export { desktopBridge };
+type DesktopDiag = { edition?: string; backendExe?: string; backendExists?: boolean; running?: boolean; startupError?: string; logPath?: string; logTail?: string; databasePath?: string; dataFolder?: string };
 type Check = { key: string; label: string; ok: boolean | null; detail: string; fix?: string };
 type Diagnosis = { cause: string; steps: string[]; severity: string };
-
-export function desktopBridge(): DesktopBridge | undefined {
-  return (window as unknown as { gomrokDesktop?: DesktopBridge }).gomrokDesktop;
-}
 
 /** Local checks that work without signing in: bundled service file, service process and API connection. */
 export async function runConnectionChecks(): Promise<{ checks: Check[]; log: string }> {
   const checks: Check[] = [];
   let log = '';
   const desktop = desktopBridge();
-  if (desktop?.diagnostics) {
+  const single = desktop?.edition === 'single';
+  if (single && desktop?.diagnostics) {
     try {
       const d = await desktop.diagnostics();
-      log = d.logTail;
-      checks.push({ key: 'exe', label: 'فایل سرویس داخلی', ok: d.backendExists, detail: d.backendExe,
+      log = d.logTail || '';
+      checks.push({ key: 'exe', label: 'فایل سرویس داخلی', ok: Boolean(d.backendExists), detail: d.backendExe || '',
         fix: 'برنامه را حذف و نصب‌کننده جدید را دوباره نصب کنید. اگر آنتی‌ویروس فایل gomrok-backend.exe را حذف کرده، آن را در فهرست مجاز قرار دهید.' });
-      checks.push({ key: 'proc', label: 'اجرای سرویس داخلی', ok: d.running, detail: d.startupError || (d.running ? 'سرویس در حال اجراست' : 'سرویس اجرا نمی‌شود'),
-        fix: `برنامه را کامل ببندید و دوباره باز کنید. اگر درگاه 8765 را برنامه دیگری گرفته، آن را ببندید. گزارش: ${d.logPath}` });
-      if (d.databasePath) checks.push({ key: 'db', label: d.edition === 'single' ? 'پایگاه داده اختصاصی (تک‌کاربره)' : 'پایگاه داده این رایانه', ok: true, detail: d.databasePath,
+      checks.push({ key: 'proc', label: 'اجرای سرویس داخلی', ok: Boolean(d.running), detail: d.startupError || (d.running ? 'سرویس در حال اجراست' : 'سرویس اجرا نمی‌شود'),
+        fix: `برنامه را کامل ببندید و دوباره باز کنید. اگر درگاه 8765 را برنامه دیگری گرفته، آن را ببندید. گزارش: ${d.logPath || ''}` });
+      if (d.databasePath) checks.push({ key: 'db', label: 'پایگاه داده اختصاصی (تک‌کاربره)', ok: true, detail: d.databasePath,
         fix: `برای نگهداری اطلاعات از این پوشه نسخه پشتیبان بگیرید: ${d.dataFolder || ''}` });
     } catch (e) {
       checks.push({ key: 'bridge', label: 'ارتباط با بخش دسکتاپ', ok: false, detail: String(e), fix: 'برنامه را دوباره نصب کنید.' });
@@ -38,7 +36,7 @@ export async function runConnectionChecks(): Promise<{ checks: Check[]; log: str
       fix: 'سرویس پاسخ داد اما آماده نیست؛ چند ثانیه صبر کنید و دوباره بررسی کنید. اگر ادامه داشت، گزارش سرویس را تحلیل کنید.' });
   } catch {
     checks.push({ key: 'api', label: 'اتصال برنامه به سرویس', ok: false, detail: `${base} در دسترس نیست`,
-      fix: desktop ? 'سرویس داخلی اجرا نشده یا فایروال ویندوز ارتباط محلی را بسته است. برنامه را دوباره باز کنید.' : 'نشانی سرور را در صفحه ورود بررسی کنید و مطمئن شوید سرور روشن است و در یک شبکه هستید.' });
+      fix: single ? 'سرویس داخلی اجرا نشده یا فایروال ویندوز ارتباط محلی را بسته است. برنامه را دوباره باز کنید.' : 'نشانی سرور را در صفحه ورود بررسی کنید و مطمئن شوید سرور روشن است و در یک شبکه هستید.' });
   }
   return { checks, log };
 }
@@ -101,7 +99,7 @@ export default function DiagnosticsPage() {
   const severity: Record<string, string> = { low: 'کم', medium: 'متوسط', high: 'زیاد' };
 
   return <section>
-    <div className="page-title"><div><h1>عیب‌یابی</h1><p>{info || 'بررسی سرویس داخلی، اتصال و تحلیل گزارش خطا'}</p></div>
+    <div className="page-title"><div><h1>عیب‌یابی</h1><p>{info || (desktopBridge()?.edition === 'single' ? 'بررسی سرویس داخلی، اتصال و تحلیل گزارش خطا' : 'بررسی اتصال به سرور و تحلیل گزارش خطا')}</p></div>
       <button className="secondary" onClick={refresh} disabled={busy === 'check'}>{busy === 'check' ? 'در حال بررسی…' : 'بررسی دوباره'}</button></div>
     <div className="panel"><h3>نصب و اتصال</h3><CheckList checks={local} /></div>
     <div className="panel"><h3>وضعیت سرویس</h3><CheckList checks={server} /></div>

@@ -13,6 +13,7 @@ ACCOUNTING_INBOX_DIR=./var/accounting_inbox
 
 مقدار پیش‌فرض `./var/accounting_inbox` است. آن را در `.env` تغییر دهید.
 پوشه را طوری تنظیم کنید که هر دو نرم‌افزار به آن دسترسی داشته باشند.
+در استقرار Docker این پوشه volume ماندگار `accounting_inbox` روی `/app/var/accounting_inbox` است و سرویس backup آن را در `accounting-inbox-<STAMP>.tar.gz.enc` پشتیبان می‌گیرد.
 
 ## نام فایل
 

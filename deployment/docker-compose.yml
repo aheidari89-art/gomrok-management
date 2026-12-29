@@ -2,19 +2,37 @@
 #   Build locally:  docker compose --env-file .env -f deployment/docker-compose.yml up -d --build
 #   Use registry:   docker compose --env-file .env -f deployment/docker-compose.yml pull
 #                   docker compose --env-file .env -f deployment/docker-compose.yml up -d --no-build
+# First TLS certificate: bash scripts/setup_tls.sh your-domain.ir admin@your-domain.ir
 # Images are published by .github/workflows/docker.yml to GHCR.
 services:
   db:
-    image: postgres:16-alpine
+    image: postgres:16.16-alpine3.24
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-gomrok}
       POSTGRES_USER: ${POSTGRES_USER:-gomrok}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    # Capacity: keep max_connections above all worker pools plus maintenance headroom.
+    # Default 300 covers 4 API workers * 30 + worker 30 + backup and admin connections.
+    command: ["postgres", "-c", "max_connections=${POSTGRES_MAX_CONNECTIONS:-300}", "-c", "shared_buffers=${POSTGRES_SHARED_BUFFERS:-256MB}", "-c", "effective_cache_size=${POSTGRES_EFFECTIVE_CACHE_SIZE:-768MB}", "-c", "work_mem=${POSTGRES_WORK_MEM:-8MB}", "-c", "maintenance_work_mem=${POSTGRES_MAINTENANCE_WORK_MEM:-64MB}"]
+    shm_size: ${POSTGRES_SHM_SIZE:-256m}
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-gomrok} -d ${POSTGRES_DB:-gomrok}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks: [internal]
+
+  redis:
+    # Shared store for rate-limit counters across all API workers and systems.
+    # Counters are short-lived (twice the rate window) and do not need disk persistence.
+    image: redis:7.4.12-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "${REDIS_MAXMEMORY:-128mb}", "--maxmemory-policy", "volatile-lru"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -30,30 +48,61 @@ services:
       ENVIRONMENT: production
       APP_TIME_ZONE: ${APP_TIME_ZONE:-Asia/Tehran}
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-gomrok}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-gomrok}
+      # Optional: only needed when the main database user cannot CREATE DATABASE for new systems.
+      SYSTEMS_ADMIN_DATABASE_URL: ${SYSTEMS_ADMIN_DATABASE_URL:-}
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:?Set JWT_SECRET_KEY in .env}
+      BACKUP_ENCRYPTION_KEY: ${BACKUP_ENCRYPTION_KEY:?Set BACKUP_ENCRYPTION_KEY in .env}
       BOOTSTRAP_ADMIN_USERNAME: ${BOOTSTRAP_ADMIN_USERNAME:-admin}
       BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-admin}
       BOOTSTRAP_ADMIN_NAME: ${BOOTSTRAP_ADMIN_NAME:-مدیر سامانه}
       UPLOAD_DIR: /app/var/documents
       EXPORT_DIR: /app/var/exports
+      ACCOUNTING_INBOX_DIR: /app/var/accounting_inbox
+      SYSTEMS_DIR: /app/var/systems
       MAX_UPLOAD_BYTES: 15728640
+      # Optional ClamAV daemon for upload scanning. Empty CLAMAV_HOST skips scanning.
+      CLAMAV_HOST: ${CLAMAV_HOST:-}
+      CLAMAV_PORT: ${CLAMAV_PORT:-3310}
+      CLAMAV_TIMEOUT_SECONDS: ${CLAMAV_TIMEOUT_SECONDS:-10}
       SERVICE_LOG_FILE: /app/var/logs/backend.log
       SERVICE_LOG_TO_FILE: "true"
       AI_SETTINGS_FILE: /app/var/config/ai-settings.json
       CORS_ORIGINS: ${CORS_ORIGINS:-https://localhost}
+      API_WORKERS: ${API_WORKERS:-4}
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-10}
+      DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-20}
+      DB_POOL_TIMEOUT: ${DB_POOL_TIMEOUT:-30}
+      DB_POOL_RECYCLE: ${DB_POOL_RECYCLE:-1800}
+      # Slow-request monitor threshold (milliseconds) shown in the error monitor.
+      SLOW_REQUEST_MS: ${SLOW_REQUEST_MS:-1500}
+      # Per-worker uvicorn limits; keep limits below the per-worker DB pool budget.
+      UVICORN_LIMIT_CONCURRENCY: ${UVICORN_LIMIT_CONCURRENCY:-256}
+      UVICORN_BACKLOG: ${UVICORN_BACKLOG:-512}
+      UVICORN_TIMEOUT_KEEP_ALIVE: ${UVICORN_TIMEOUT_KEEP_ALIVE:-30}
+      # Web workers only serve requests; the separate worker service runs background jobs.
+      RUN_BACKGROUND_JOBS: "false"
       RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-600}
+      # Shared Redis store: all workers and all systems use the same counters.
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      RATE_LIMIT_REDIS_PREFIX: ${RATE_LIMIT_REDIS_PREFIX:-gomrok:rate_limit}
       # The API trusts client headers only from the internal Docker network, where nginx lives.
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-172.16.0.0/12}
     volumes:
       - documents:/app/var/documents
       - exports:/app/var/exports
+      - accounting_inbox:/app/var/accounting_inbox
+      - systems:/app/var/systems
+      - api_backups:/app/var/backups
       - api_logs:/app/var/logs
       - api_config:/app/var/config
     # uvicorn trusts proxy headers only from the same internal network as TRUSTED_PROXIES.
-    # One worker on purpose: the rate limit and the background threads live in one process (see docs/api.md).
-    command: ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips=${TRUSTED_PROXIES:-172.16.0.0/12}"]
+    # Several workers run behind nginx; rate limits are shared in Redis and advisory locks keep
+    # startup, automatic backups and the export queue single-run (see docs/api.md).
+    command: ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers ${API_WORKERS:-4} --limit-concurrency ${UVICORN_LIMIT_CONCURRENCY:-256} --backlog ${UVICORN_BACKLOG:-512} --timeout-keep-alive ${UVICORN_TIMEOUT_KEEP_ALIVE:-30} --proxy-headers --forwarded-allow-ips=${TRUSTED_PROXIES:-172.16.0.0/12}"]
     depends_on:
       db:
+        condition: service_healthy
+      redis:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready')"]
@@ -62,12 +111,64 @@ services:
       retries: 5
     networks: [internal]
 
+  worker:
+    # One process owns automatic app backups and the heavy-export queue. Advisory locks make
+    # extra replicas safe; API workers do not run background loops in this deployment.
+    image: ${GOMROK_REGISTRY:-ghcr.io/aheidari89-art}/gomrok-management-api:${GOMROK_IMAGE_TAG:-latest}
+    build:
+      context: ../
+      dockerfile: backend/Dockerfile
+    restart: unless-stopped
+    environment:
+      ENVIRONMENT: production
+      APP_TIME_ZONE: ${APP_TIME_ZONE:-Asia/Tehran}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-gomrok}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-gomrok}
+      SYSTEMS_ADMIN_DATABASE_URL: ${SYSTEMS_ADMIN_DATABASE_URL:-}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?Set JWT_SECRET_KEY in .env}
+      BACKUP_ENCRYPTION_KEY: ${BACKUP_ENCRYPTION_KEY:?Set BACKUP_ENCRYPTION_KEY in .env}
+      BOOTSTRAP_ADMIN_USERNAME: ${BOOTSTRAP_ADMIN_USERNAME:-admin}
+      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-admin}
+      UPLOAD_DIR: /app/var/documents
+      EXPORT_DIR: /app/var/exports
+      ACCOUNTING_INBOX_DIR: /app/var/accounting_inbox
+      SYSTEMS_DIR: /app/var/systems
+      MAX_UPLOAD_BYTES: 15728640
+      # Optional ClamAV daemon for upload scanning. Empty CLAMAV_HOST skips scanning.
+      CLAMAV_HOST: ${CLAMAV_HOST:-}
+      CLAMAV_PORT: ${CLAMAV_PORT:-3310}
+      CLAMAV_TIMEOUT_SECONDS: ${CLAMAV_TIMEOUT_SECONDS:-10}
+      SERVICE_LOG_FILE: /app/var/logs/backend.log
+      SERVICE_LOG_TO_FILE: "true"
+      AI_SETTINGS_FILE: /app/var/config/ai-settings.json
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-10}
+      DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-20}
+      DB_POOL_TIMEOUT: ${DB_POOL_TIMEOUT:-30}
+      DB_POOL_RECYCLE: ${DB_POOL_RECYCLE:-1800}
+    volumes:
+      - documents:/app/var/documents
+      - exports:/app/var/exports
+      - accounting_inbox:/app/var/accounting_inbox
+      - systems:/app/var/systems
+      - api_backups:/app/var/backups
+      - api_logs:/app/var/logs
+      - api_config:/app/var/config
+    command: ["python", "-m", "app.worker"]
+    depends_on:
+      db:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    networks: [internal]
+
   web:
     image: ${GOMROK_REGISTRY:-ghcr.io/aheidari89-art}/gomrok-management-web:${GOMROK_IMAGE_TAG:-latest}
     build:
       context: ../
       dockerfile: deployment/Dockerfile.frontend
     restart: unless-stopped
+    environment:
+      # The nginx config is a template; the container fills ${DOMAIN} at startup.
+      DOMAIN: ${DOMAIN:-localhost}
     ports:
       # The two settings below change only where nginx is published. The deployment
       # check sets them to 127.0.0.1: so Docker picks a free port, and a program that
@@ -78,6 +179,18 @@ services:
       - ./certs:/etc/nginx/certs:ro
       - ./certbot-www:/var/www/certbot:ro
     depends_on: [api]
+    networks: [internal]
+
+  # One-shot helper used by scripts/setup_tls.sh and scripts/renew_tls.sh. It is not
+  # started by `docker compose up`; the "tls" profile keeps it out of the normal stack.
+  certbot:
+    image: certbot/certbot:v3.1.0
+    profiles: ["tls"]
+    restart: "no"
+    volumes:
+      - ./certbot-www:/var/www/certbot
+      - ./certbot-conf:/etc/letsencrypt
+      - ./certs:/certs
     networks: [internal]
 
   backup:
@@ -93,10 +206,14 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       BACKUP_ENCRYPTION_KEY: ${BACKUP_ENCRYPTION_KEY:?Set BACKUP_ENCRYPTION_KEY in .env}
       RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
+      BACKUP_OFFSITE_DIR: /offsite
     volumes:
       - documents:/documents
       - exports:/exports
+      - accounting_inbox:/accounting_inbox
+      - systems:/systems
       - ./backups:/backups
+      - ${BACKUP_OFFSITE_PATH:?Set BACKUP_OFFSITE_PATH to a separate disk or network share}:/offsite
     depends_on:
       db:
         condition: service_healthy
@@ -108,6 +225,9 @@ volumes:
   postgres_data:
   documents:
   exports:
+  accounting_inbox:
+  systems:
+  api_backups:
   api_logs:
   api_config:
 

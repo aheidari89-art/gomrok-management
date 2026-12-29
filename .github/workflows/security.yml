@@ -5,6 +5,9 @@ on:
   push:
     branches: [main]
     tags: ['v*']
+  schedule:
+    - cron: '30 3 * * 1'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -17,6 +20,96 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/dependency-review-action@v4
+
+  audit:
+    name: Dependency audit (pip-audit and npm audit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: |
+            backend/requirements.txt
+            backend/requirements-dev.txt
+      - name: Install Python dependencies and pip-audit
+        run: pip install -r backend/requirements-dev.txt
+      - name: Audit Python dependencies
+        # CVE-2026-137940 (Pillow ImageMath) has no fixed release yet. The API only accepts
+        # JPEG/PNG/PDF files and never calls ImageMath. Remove this ignore after Pillow is fixed.
+        run: python -m pip_audit -r backend/requirements-dev.txt --ignore-vuln CVE-2026-137940
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci --ignore-scripts
+      - name: Audit JavaScript dependencies
+        working-directory: frontend
+        run: npm audit --audit-level=moderate
+
+  base-images:
+    name: List base images to scan
+    runs-on: ubuntu-latest
+    outputs:
+      images: ${{ steps.list.outputs.images }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: list
+        run: python3 scripts/list_base_images.py >> "$GITHUB_OUTPUT"
+
+  image-scan:
+    name: Docker base image scan (${{ matrix.image }})
+    needs: base-images
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJSON(needs.base-images.outputs.images) }}
+    steps:
+      - name: Scan the image with Grype
+        uses: anchore/scan-action@v7
+        with:
+          image: ${{ matrix.image }}
+          fail-build: true
+          severity-cutoff: high
+          only-fixed: true
+          output-format: table
+
+  built-image-scan:
+    name: Built image scan (${{ matrix.image }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: api
+            dockerfile: backend/Dockerfile
+          - image: web
+            dockerfile: deployment/Dockerfile.frontend
+          - image: backup
+            dockerfile: deployment/Dockerfile.backup
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build the final image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          load: true
+          tags: gomrok-scan-${{ matrix.image }}:ci
+      - name: Scan the built image with Grype
+        uses: anchore/scan-action@v7
+        with:
+          image: gomrok-scan-${{ matrix.image }}:ci
+          fail-build: true
+          severity-cutoff: high
+          only-fixed: true
+          output-format: table
 
   sbom:
     name: Generate SBOM

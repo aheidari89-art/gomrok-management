@@ -8,7 +8,7 @@ pushd "%~dp0.."
 
 where node >nul 2>nul
 if errorlevel 1 (
-  echo Node.js is not in PATH. Install Node.js 20 or newer first.
+  echo Node.js is not in PATH. Install Node.js 22 or newer first.
   popd
   exit /b 1
 )

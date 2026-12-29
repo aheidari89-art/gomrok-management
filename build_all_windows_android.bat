@@ -65,9 +65,9 @@ if not exist "scripts\write_build_report.cjs" (echo [ERROR] scripts\write_build_
 
 REM ---- 1. Tool checks. Standalone builds never require the other platform's tools. ----
 set "FAIL_STAGE=Node.js and npm preflight"
-where node >nul 2>nul || (echo [ERROR] Node.js not found. Install Node.js 20 or newer.& goto :fail)
+where node >nul 2>nul || (echo [ERROR] Node.js not found. Install Node.js 22 or newer.& goto :fail)
 where npm >nul 2>nul || (echo [ERROR] npm not found. Reinstall Node.js with npm.& goto :fail)
-node -e "process.exit(Number(process.versions.node.split('.')[0]) >= 20 ? 0 : 1)" || (echo [ERROR] Node.js 20 or newer is required.& goto :fail)
+node -e "process.exit(Number(process.versions.node.split('.')[0]) >= 22 ? 0 : 1)" || (echo [ERROR] Node.js 22 or newer is required.& goto :fail)
 
 if "%DO_WIN%"=="1" (
   set "FAIL_PLATFORM=Windows"
@@ -142,27 +142,27 @@ exit /b !EXITCODE!
 
 REM ============================================================
 :check_android_tools
-where java >nul 2>nul || (echo [ERROR] Java not found. Install JDK 17.& exit /b 1)
-where javac >nul 2>nul || (echo [ERROR] javac not found. A JRE alone is not enough; install a full JDK 17.& exit /b 1)
+where java >nul 2>nul || (echo [ERROR] Java not found. Install JDK 21.& exit /b 1)
+where javac >nul 2>nul || (echo [ERROR] javac not found. A JRE alone is not enough; install a full JDK 21.& exit /b 1)
 set "JAVA_VERSION="
 for /f "tokens=3" %%V in ('java -version 2^>^&1 ^| findstr /i "version"') do if not defined JAVA_VERSION set "JAVA_VERSION=%%~V"
 if not defined JAVA_VERSION (echo [ERROR] Could not read Java version.& exit /b 1)
 for /f "tokens=1 delims=." %%M in ("!JAVA_VERSION!") do set "JAVA_MAJOR=%%M"
-if not "!JAVA_MAJOR!"=="17" (
-  echo [ERROR] This build requires Java 17. Detected Java !JAVA_VERSION!.
-  echo [ERROR] Fix JAVA_HOME and PATH so java and javac both point to JDK 17.
+if not "!JAVA_MAJOR!"=="21" (
+  echo [ERROR] This build requires Java 21. Detected Java !JAVA_VERSION!.
+  echo [ERROR] Fix JAVA_HOME and PATH so java and javac both point to JDK 21.
   exit /b 1
 )
-REM Gradle prefers JAVA_HOME over PATH, so JAVA_HOME must also be JDK 17.
+REM Gradle prefers JAVA_HOME over PATH, so JAVA_HOME must also be JDK 21.
 if defined JAVA_HOME (
   if not exist "!JAVA_HOME!\bin\javac.exe" (
     echo [ERROR] JAVA_HOME is set but javac.exe is missing there: !JAVA_HOME!
-    echo [ERROR] Point JAVA_HOME to your JDK 17 folder or remove the variable.
+    echo [ERROR] Point JAVA_HOME to your JDK 21 folder or remove the variable.
     exit /b 1
   )
-  "!JAVA_HOME!\bin\javac.exe" -version 2>&1 | findstr /b /c:"javac 17" >nul
+  "!JAVA_HOME!\bin\javac.exe" -version 2>&1 | findstr /b /c:"javac 21" >nul
   if errorlevel 1 (
-    echo [ERROR] JAVA_HOME does not point to JDK 17: !JAVA_HOME!
+    echo [ERROR] JAVA_HOME does not point to JDK 21: !JAVA_HOME!
     exit /b 1
   )
 )
@@ -286,7 +286,7 @@ if errorlevel 1 (
   >"!FAIL_REPORT!" echo Gomrok Management build failure report
   >>"!FAIL_REPORT!" echo Platform: !FAIL_PLATFORM!
   >>"!FAIL_REPORT!" echo Failed stage: !FAIL_STAGE!
-  >>"!FAIL_REPORT!" echo Suggested remedy: Install Node.js 20 or newer, then rerun the standalone build.
+  >>"!FAIL_REPORT!" echo Suggested remedy: Install Node.js 22 or newer, then rerun the standalone build.
   >>"!FAIL_REPORT!" echo Full log: !FAIL_LOG!
   type "!FAIL_REPORT!"
 ) else (

@@ -24,13 +24,13 @@ def test_overlong_values_are_422_not_500(client, admin_headers):
 
 
 def test_one_receipt_can_back_two_expenses_and_case_becomes_ready(client, admin_headers):
-    from conftest import make_case
+    from conftest import make_case, make_png
     case = make_case(client, admin_headers)
     category = create_category(client, admin_headers, name="رسید مشترک", requires_attachment=True, expense_type="VARIABLE", default_amount_rial=None)
     expenses = [client.post("/api/expenses", headers=admin_headers, json={
         "client_uuid": str(uuid4()), "truck_case_id": case["id"], "category_id": category["id"],
         "amount_rial": 1000 + i, "occurred_at": "2026-11-08T11:00:00+03:30"}).json() for i in range(2)]
-    png = b"\x89PNG\r\n\x1a\n" + b"shared-receipt"
+    png = make_png('shared-receipt')
     for exp in expenses:
         r = client.post(f"/api/cases/{case['id']}/attachments", headers=admin_headers, data={"expense_id": exp["id"]},
                         files={"file": ("receipt.png", io.BytesIO(png), "image/png")})

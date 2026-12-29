@@ -15,14 +15,20 @@ const BY_STATUS: Record<string, CaseAction[]> = {
 };
 
 const NEXT_STEP: Record<string, string> = {
-  OPEN: 'ثبت‌کننده ورود را ثبت کرده؛ مدیر عملیات باید «شروع عملیات» را بزند.',
-  IN_PROGRESS: 'کاربر محوطه هزینه‌ها را ثبت می‌کند؛ سپس مدیر عملیات پرونده را «آماده حسابداری» می‌کند.',
+  OPEN: 'ثبت‌کننده ورود ثبت شده است؛ ثبت‌کننده یا مدیر عملیات می‌تواند «شروع عملیات» را بزند.',
+  IN_PROGRESS: 'کاربر محوطه هزینه‌ها را ثبت می‌کند؛ سپس ثبت‌کننده یا مدیر عملیات پرونده را «آماده حسابداری» می‌کند.',
   READY_FOR_ACCOUNTING: 'حسابداری اسناد را تأیید و در بخش «صندوق حسابداری» برای حسابدار مربوط ارسال می‌شود.',
   EXPORTED: 'به حسابداری ارسال شد؛ مدیر عملیات می‌تواند پرونده را ببندد.',
   CLOSED: 'پرونده بسته شده و کاری باقی نمانده است.',
 };
 
 export function caseActions(role: string | undefined, status: string): CaseAction[] {
+  if (role === 'RECORDER') {
+    if (status === 'OPEN') return BY_STATUS.OPEN;
+    if (status === 'IN_PROGRESS') return BY_STATUS.IN_PROGRESS.filter(a => a.to === 'READY_FOR_ACCOUNTING');
+    return [];
+  }
+  if (role === 'ACCOUNTING') return status === 'READY_FOR_ACCOUNTING' || status === 'EXPORTED' ? (BY_STATUS[status] || []) : [];
   if (!role || !MANAGERS.includes(role)) return [];
   return BY_STATUS[status] || [];
 }

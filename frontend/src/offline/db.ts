@@ -62,6 +62,20 @@ export async function setMeta(key: string, value: any) { const db = await localD
 export async function getMeta(key: string) { const db = await localDB(); return db.get('meta', key); }
 export async function countPending(ownerUserId?: string) { return (await allQueue()).filter(x => (!ownerUserId || x.owner_user_id === ownerUserId || !x.owner_user_id)).length; }
 
+export async function clearOfflineData() {
+  const db = await localDB();
+  const stores = ['cases', 'drivers', 'owners', 'categories', 'expenses', 'attachments', 'queue', 'meta', 'imports'] as const;
+  const tx = db.transaction(stores, 'readwrite');
+  await Promise.all(stores.map((name) => tx.objectStore(name).clear()));
+  await tx.done;
+  // A full reset must also forget the incremental cursor and ETag; otherwise the next
+  // sync would ask only for changes after an old cursor and never rebuild the cache.
+  try {
+    for (const key of Object.keys(localStorage)) {
+      if (key.startsWith('gm_sync_cursor_') || key.startsWith('gm_sync_etag_')) localStorage.removeItem(key);
+    }
+  } catch { /* storage unavailable */ }
+}
 export async function putImport(value: any) { const db = await localDB(); await db.put('imports', value); }
 export async function getAllImports() { const db = await localDB(); return db.getAll('imports'); }
 export async function deleteImport(id: string) { const db = await localDB(); await db.delete('imports', id); }

@@ -20,8 +20,8 @@ function suggestRemedy(platform, stage, logText) {
   if (platform === 'Android' && has(/api url|localhost|127\.0\.0\.1/)) {
     return 'نشانی API را با http:// یا https:// وارد کنید. برای گوشی از IP شبکه رایانه استفاده کنید، نه localhost یا 127.0.0.1؛ اگر هنوز سرور ندارید Enter بزنید.';
   }
-  if (platform === 'Android' && has(/java_home|jdk 17|javac|java version|requires java/)) {
-    return 'JDK 17 کامل را نصب کنید و JAVA_HOME و PATH را به همان نسخه اشاره دهید. در Command Prompt خروجی java -version و javac -version باید 17 باشد.';
+  if (platform === 'Android' && has(/java_home|jdk 17|jdk 21|javac|java version|requires java/)) {
+    return 'JDK 21 کامل را نصب کنید و JAVA_HOME و PATH را به همان نسخه اشاره دهید. در Command Prompt خروجی java -version و javac -version باید 21 باشد.';
   }
   if (platform === 'Android' && has(/android sdk|android_sdk_root|android_home|sdkmanager|platform-tools|licenses?/)) {
     return 'در Android Studio از SDK Manager گزینه‌های Android SDK Platform و Platform-tools را نصب کنید، ANDROID_SDK_ROOT را به پوشه SDK بدهید و مجوزهای SDK را بپذیرید.';

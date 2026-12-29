@@ -3,8 +3,9 @@ const { contextBridge, ipcRenderer } = require('electron');
 const runtime = ipcRenderer.sendSync('gomrok:runtime') || {};
 contextBridge.exposeInMainWorld('gomrokDesktop', Object.freeze({
   platform: 'windows-desktop',
-  backendOrigin: 'http://127.0.0.1:8765',
   edition: runtime.edition || 'multi',
+  // Only the single-user edition has a bundled service on this computer.
+  backendOrigin: runtime.edition === 'single' ? 'http://127.0.0.1:8765' : '',
   localToken: runtime.localToken || '',
   diagnostics: () => ipcRenderer.invoke('gomrok:diagnostics')
 }));

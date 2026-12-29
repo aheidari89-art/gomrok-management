@@ -37,20 +37,23 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
           cache: gradle
 
       - name: Build signed release APK
         working-directory: frontend
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          # Server address baked into the release APK. Change the repository variable
+          # VITE_API_BASE_URL to point it at another server without editing code.
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || 'http://10.66.50.145:8000/api' }}
           GOMROK_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           GOMROK_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           GOMROK_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
@@ -62,6 +65,14 @@ jobs:
           npm ci
           npm run build
           npx cap sync android
+          case "$VITE_API_BASE_URL" in
+            http://*)
+              grep -q '"allowMixedContent": *true' android/app/src/main/assets/capacitor.config.json || {
+                echo "FAIL: capacitor.config.json blocks HTTP; check VITE_API_BASE_URL before cap sync."
+                exit 1
+              }
+              ;;
+          esac
           echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
           export GOMROK_KEYSTORE_PATH="$RUNNER_TEMP/release.jks"
           cd android
@@ -105,7 +116,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 

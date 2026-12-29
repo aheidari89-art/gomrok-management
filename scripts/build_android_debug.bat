@@ -5,9 +5,9 @@ setlocal EnableExtensions DisableDelayedExpansion
 cd /d "%~dp0..\frontend" || (echo [ERROR] frontend folder not found.& exit /b 1)
 
 echo [STAGE] Android preflight: Node, JDK and SDK
-where node >nul 2>nul || (echo [ERROR] Node.js 20+ is required.& exit /b 1)
+where node >nul 2>nul || (echo [ERROR] Node.js 22+ is required.& exit /b 1)
 where npm >nul 2>nul || (echo [ERROR] npm is required.& exit /b 1)
-where java >nul 2>nul || (echo [ERROR] JDK 17 is required.& exit /b 1)
+where java >nul 2>nul || (echo [ERROR] JDK 21 is required.& exit /b 1)
 
 REM ---- Android SDK location (Gradle needs it) ----
 if not defined ANDROID_SDK_ROOT if defined ANDROID_HOME set "ANDROID_SDK_ROOT=%ANDROID_HOME%"

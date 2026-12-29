@@ -8,7 +8,7 @@ vi.mock('./services/api', () => ({
   serverReachable: () => true,
 }));
 
-import { AuditLogPanel } from './AdminExtras';
+import { AuditLogPanel, UserModulesEditor } from './AdminExtras';
 
 type AuditRow = {
   id: string; created_at: string; full_name: string | null; username: string;
@@ -78,5 +78,34 @@ describe('AuditLogPanel', () => {
     const bodyRows = within(table).getAllByRole('row').slice(1);
     expect(within(bodyRows[0]).getByText('خروجی گزارش ممیزی')).toBeTruthy();
     expect(within(bodyRows[0]).getByText(`format=${format}`)).toBeTruthy();
+  });
+});
+
+describe('UserModulesEditor', () => {
+  const checked = (name: string) => (screen.getByRole('checkbox', { name }) as HTMLInputElement).checked;
+
+  it('shows sub-sections under each module and saves the chosen ones', async () => {
+    const user = userEvent.setup();
+    const onSave = vi.fn();
+    render(<UserModulesEditor value={null} onSave={onSave} />);
+    await user.click(screen.getByRole('button', { name: /همه بخش‌ها/ }));
+    expect(checked('گزارش‌ها')).toBe(true);
+    expect(checked('گزارش حساب‌های بانکی')).toBe(true);
+
+    await user.click(screen.getByRole('checkbox', { name: 'همه بخش‌های مجاز نقش' }));
+    await user.click(screen.getByRole('checkbox', { name: 'گزارش حساب‌های بانکی' }));
+    await user.click(screen.getByRole('button', { name: 'ذخیره' }));
+    const saved = onSave.mock.calls[0][0] as string[];
+    expect(saved).toContain('reports');
+    expect(saved).toContain('reports:aging');
+    expect(saved).not.toContain('reports:bank');
+  });
+
+  it('shows legacy module-only values with all of their sub-sections checked', async () => {
+    const user = userEvent.setup();
+    render(<UserModulesEditor value={['reports']} onSave={vi.fn()} />);
+    await user.click(screen.getByRole('button', { name: /بخش/ }));
+    expect(checked('گزارش حساب‌های بانکی')).toBe(true);
+    expect(checked('پرونده‌های تریلی')).toBe(false);
   });
 });

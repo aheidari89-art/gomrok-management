@@ -13,7 +13,7 @@ const MAX_ATTEMPTS = 5;
 const LOCK_MS = 5 * 60 * 1000;
 const LOCK_MESSAGE = 'تلاش‌های ناموفق زیاد بود. چند دقیقه دیگر دوباره تلاش کنید.';
 
-type Record_ = { username: string; salt: string; hash: string; iterations: number; savedAt: number; user: any };
+type Record_ = { username: string; salt: string; hash: string; iterations: number; savedAt: number; user: any; system?: string };
 type Lock_ = { failures: number; lockedUntil: number };
 
 const b64 = (buf: ArrayBuffer | Uint8Array) => btoa(String.fromCharCode(...new Uint8Array(buf as ArrayBuffer)));
@@ -44,10 +44,10 @@ function safeEqual(a: string, b: string) {
   return d === 0;
 }
 
-export async function saveOfflineCredential(username: string, password: string, user: any) {
+export async function saveOfflineCredential(username: string, password: string, user: any, systemSlug = 'default') {
   try {
     const salt = crypto.getRandomValues(new Uint8Array(16));
-    const rec: Record_ = { username: norm(username), salt: b64(salt), hash: await derive(password, salt, ITERATIONS), iterations: ITERATIONS, savedAt: Date.now(), user };
+    const rec: Record_ = { username: norm(username), salt: b64(salt), hash: await derive(password, salt, ITERATIONS), iterations: ITERATIONS, savedAt: Date.now(), user, system: (systemSlug || 'default').toLowerCase() };
     localStorage.setItem(KEY, JSON.stringify(rec));
     writeLock({ failures: 0, lockedUntil: 0 });
   } catch { /* offline login simply stays unavailable */ }
@@ -64,13 +64,17 @@ export function offlineSessionUser(): any | null {
 }
 
 /** Returns the stored user when username + password match, otherwise throws a Persian message. */
-export async function verifyOfflineLogin(username: string, password: string): Promise<any> {
+export async function verifyOfflineLogin(username: string, password: string, systemSlug?: string): Promise<any> {
   const lock = readLock();
   if (Date.now() < lock.lockedUntil) throw new Error(LOCK_MESSAGE);
   let rec: Record_ | null = null;
   try { rec = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch { rec = null; }
   if (!rec) throw new Error('اتصال به سرور برقرار نیست و ورود آفلاین برای این دستگاه فعال نشده است. یک بار با اینترنت وارد شوید.');
   if (Date.now() - rec.savedAt > MAX_AGE_MS) { clearOfflineCredential(); throw new Error('مهلت ورود آفلاین تمام شده است. برای ورود به اینترنت وصل شوید.'); }
+  const wantedSystem = (systemSlug || '').trim().toLowerCase();
+  if (wantedSystem && (rec.system || 'default') !== wantedSystem) {
+    throw new Error('ورود آفلاین این دستگاه برای این سیستم فعال نیست. با اتصال به سرور وارد شوید.');
+  }
   const ok = norm(username) === rec.username && safeEqual(await derive(password, unb64(rec.salt), rec.iterations), rec.hash);
   if (!ok) {
     // The attempt that reaches the limit tells the user about the lock, so the message matches the state.

@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:18
+        image: postgres:16.16-alpine3.24
         env:
           POSTGRES_DB: gomrok
           POSTGRES_USER: gomrok
@@ -29,41 +29,66 @@ jobs:
       POSTGRES_USER: gomrok
       POSTGRES_PASSWORD: change-me
       BACKUP_ENCRYPTION_KEY: drill-test-key-please-change
+      BACKUP_OFFSITE_DIR: /offsite
     steps:
       - uses: actions/checkout@v4
 
-      - name: Seed the database and files
+      - name: Use the PostgreSQL 16 client tools
+        # The runner's default pg_dump is newer than the PostgreSQL 16 server and writes
+        # settings (transaction_timeout) that the server does not know.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client-16
+          echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
+
+      - name: Seed the main database, a tenant database and files
         run: |
           export PGPASSWORD="$POSTGRES_PASSWORD"
           psql --host "$POSTGRES_HOST" --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" -v ON_ERROR_STOP=1 -c "CREATE TABLE drill (id integer, name text); INSERT INTO drill VALUES (1, 'before-backup');"
-          sudo mkdir -p /documents /exports /backups
-          sudo chown -R "$(id -u):$(id -g)" /documents /exports /backups
+          psql --host "$POSTGRES_HOST" --username "$POSTGRES_USER" --dbname postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE gomrok_branch;"
+          psql --host "$POSTGRES_HOST" --username "$POSTGRES_USER" --dbname gomrok_branch -v ON_ERROR_STOP=1 -c "CREATE TABLE drill (id integer, name text); INSERT INTO drill VALUES (1, 'tenant-before-backup');"
+          sudo mkdir -p /documents /exports /systems/branch/documents /accounting_inbox /backups /offsite
+          sudo chown -R "$(id -u):$(id -g)" /documents /exports /systems /accounting_inbox /backups /offsite
           echo "document-content" > /documents/a.txt
           echo "export-content" > /exports/b.txt
+          echo "system-document-content" > /systems/branch/documents/c.txt
+          echo "accounting-inbox-content" > /accounting_inbox/d.txt
 
       - name: Run the encrypted backup
         run: |
-          sudo mkdir -p /backups
-          sudo chmod 777 /backups /documents /exports
+          sudo mkdir -p /backups /offsite
+          sudo chmod 777 /backups /offsite /documents /exports /systems /accounting_inbox
           sh deployment/backup/backup_once.sh
-          ls -l /backups
+          ls -l /backups /backups/tenants /offsite /offsite/tenants
+          test -n "$(ls /offsite/database-*.sql.gz.enc)"
+          test -n "$(ls /offsite/SHA256-*.txt)"
 
       - name: Break the data and files
         run: |
           export PGPASSWORD="$POSTGRES_PASSWORD"
           psql --host "$POSTGRES_HOST" --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" -v ON_ERROR_STOP=1 -c "DROP TABLE drill;"
-          sudo rm -f /documents/a.txt /exports/b.txt
+          psql --host "$POSTGRES_HOST" --username "$POSTGRES_USER" --dbname gomrok_branch -v ON_ERROR_STOP=1 -c "DROP TABLE drill;"
+          sudo rm -f /documents/a.txt /exports/b.txt /systems/branch/documents/c.txt /accounting_inbox/d.txt
+          # Simulate losing the server-side backup folder; the separate offsite copy must restore alone.
+          sudo rm -rf /backups
 
       - name: Restore from the backup
         run: |
-          stamp="$(ls /backups/database-*.sql.gz.enc | sed 's#.*/database-##; s#\.sql\.gz\.enc##' | head -1)"
-          echo "Restoring stamp: $stamp"
-          sh deployment/backup/restore_backup.sh "$stamp"
+          stamp="$(ls /offsite/database-*.sql.gz.enc | sed 's#.*/database-##; s#\.sql\.gz\.enc##' | head -1)"
+          echo "Restoring stamp from offsite copy: $stamp"
+          BACKUPS_DIR=/offsite sh deployment/backup/restore_backup.sh "$stamp"
 
       - name: Verify the restore
         run: |
           export PGPASSWORD="$POSTGRES_PASSWORD"
           psql --host "$POSTGRES_HOST" --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" -v ON_ERROR_STOP=1 -c "SELECT * FROM drill;" | grep before-backup
+          psql --host "$POSTGRES_HOST" --username "$POSTGRES_USER" --dbname gomrok_branch -v ON_ERROR_STOP=1 -c "SELECT * FROM drill;" | grep tenant-before-backup
           test -f /documents/a.txt
           test -f /exports/b.txt
+          test -f /systems/branch/documents/c.txt
+          grep -q accounting-inbox-content /accounting_inbox/d.txt
+          if grep -rq "before-backup" /offsite; then
+            echo "Plaintext marker found in offsite backup folder" >&2
+            exit 1
+          fi
           echo "Backup restore drill passed."

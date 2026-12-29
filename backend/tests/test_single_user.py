@@ -14,7 +14,7 @@ from app.db.session import SessionLocal, engine
 from app.main import app
 from app.models import AuditLog, User
 from app.services import single_user
-from conftest import make_case
+from conftest import make_case, make_png
 
 OWNER = 'testadmin'
 OWNER_PASSWORD = 'TestAdmin-Password-123!'
@@ -150,7 +150,11 @@ def test_owner_does_every_step_alone_from_entry_to_accounting_and_deletion(singl
     inbox = single.get('/api/accounting/batches', headers=h).json()
     assert [b['id'] for b in inbox] == [batch_id] and inbox[0]['recipient_id'] == me['id']
     assert single.get(f'/api/accounting/batches/{batch_id}/download', headers=h).status_code == 200
-    assert single.post(f'/api/accounting/batches/{batch_id}/acknowledge', headers=h, json={'notes': 'دریافت'}).status_code == 200
+    assert single.post('/api/banks', headers=h, json={
+        'bank_name': 'ملت', 'account_title': 'حساب اصلی آزمایشی', 'opening_balance_rial': 200000}).status_code == 201
+    ack = single.post(f'/api/accounting/batches/{batch_id}/acknowledge', headers=h, json={
+        'notes': 'دریافت', 'payments': [{'case_id': case['id'], 'bank_account': 'حساب اصلی آزمایشی'}]})
+    assert ack.status_code == 200, ack.text
     closed = single.post(f"/api/cases/{case['id']}/status", headers=h, json={'version': 4, 'target': 'CLOSED'})
     assert closed.status_code == 200, closed.text
 
@@ -227,6 +231,29 @@ def test_dedicated_sqlite_database_stays_one_self_contained_file(tmp_path):
     assert sqlite3.connect(copy).execute('SELECT x FROM t').fetchone() == (42,)
 
 
+def test_sqlite_pragmas_switch_an_existing_wal_database_back_to_delete(tmp_path):
+    """A copied/previously WAL file becomes one self-contained file on the next connection."""
+    import sqlite3
+    from sqlalchemy import create_engine
+    from app.db.session import install_sqlite_pragmas
+    path = tmp_path / 'was-wal.sqlite3'
+    raw = sqlite3.connect(path)
+    raw.execute('PRAGMA journal_mode=WAL')
+    raw.execute('CREATE TABLE t (x INTEGER)')
+    raw.execute('INSERT INTO t VALUES (7)')
+    raw.commit()
+    raw.close()
+    local_engine = create_engine(f"sqlite:///{path}")
+    install_sqlite_pragmas(local_engine)
+    try:
+        with local_engine.begin() as connection:
+            assert connection.execute(text('PRAGMA journal_mode')).scalar().lower() == 'delete'
+            assert connection.execute(text('SELECT x FROM t')).scalar() == 7
+        assert not (tmp_path / 'was-wal.sqlite3-wal').exists()
+    finally:
+        local_engine.dispose()
+
+
 def test_case_list_always_includes_unfinished_trailers_and_caps_only_finished_ones(single, owner_headers, monkeypatch):
     """The list is read straight from the database: an old unfinished trailer must never fall off it."""
     from app.models import TruckCase
@@ -262,7 +289,7 @@ def test_ui_call_sequence_saves_straight_to_the_database_without_any_sync(single
         'occurred_at': '2026-12-01T10:00:00+03:30', 'description': None})
     assert expense.status_code == 201, expense.text
     receipt = single.post(f'/api/cases/{case_id}/attachments', headers=h, data={'expense_id': expense.json()['id']},
-                          files={'file': ('receipt.png', io.BytesIO(b'\x89PNG\r\n\x1a\n' + b'receipt'), 'image/png')})
+                          files={'file': ('receipt.png', io.BytesIO(make_png('receipt')), 'image/png')})
     assert receipt.status_code == 201, receipt.text
 
     # The screen reads everything back from the database in one call.

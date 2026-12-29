@@ -25,16 +25,16 @@ test('Windows report identifies the last completed stage marker and winCodeSign 
   assert.match(result.report, /windows-build\.log/);
 });
 
-test('Android report gives the JDK 17 remedy from a Gradle failure', () => {
+test('Android report gives the JDK 21 remedy from a Gradle failure', () => {
   const result = createFailureReport({
     platform: 'Android',
     fallbackStage: 'Unknown',
     exitCode: 2,
     logPath: 'D:\\project\\build-logs\\android-build.log',
-    logText: '[STAGE] Gradle assembleDebug\nJAVA_HOME does not point to JDK 17',
+    logText: '[STAGE] Gradle assembleDebug\nJAVA_HOME does not point to JDK 21',
   });
   assert.equal(result.stage, 'Gradle assembleDebug');
-  assert.match(result.remedy, /JDK 17/);
+  assert.match(result.remedy, /JDK 21/);
   assert.match(result.report, /کد خروج: 2/);
 });
 

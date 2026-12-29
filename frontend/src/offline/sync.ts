@@ -1,6 +1,26 @@
-import { api, serverReachable } from '../services/api';
+import { api, apiConditional, serverReachable } from '../services/api';
+import { clientErrorContext } from '../services/errorContext';
+import { getSyncIdentity } from '../services/session';
 import { allQueue, deleteQueue, deleteLocal, getAllLocal, putLocal, updateQueue } from './db';
 import type { QueueItem } from '../types';
+
+/** Record a failed queue item in the server error monitor without slowing or breaking sync. */
+function reportSyncFailure(item: QueueItem, error: any) {
+  if (!serverReachable()) return;
+  try {
+    const raw = error?.message || 'خطای همگام‌سازی';
+    void api('/errors/client', {
+      method: 'POST',
+      body: JSON.stringify({
+        message: String(raw).slice(0, 500), source: 'sync', path: `/sync/${item.type}`,
+        detail: (error?.body ? JSON.stringify(error.body) : (error?.stack || '')).slice(0, 4000),
+        sync_info: JSON.stringify({ queue_id: item.id, type: item.type, attempts: item.attempts, status: item.status,
+          server_detail: item.server_detail ?? error?.body?.detail ?? null, error: item.error ?? null }).slice(0, 4000),
+        ...clientErrorContext(),
+      }),
+    }).catch(() => {});
+  } catch { /* monitoring must never break sync */ }
+}
 
 /** Entity ids an operation touches or depends on; a blocked id holds back every later item that shares it. */
 export function queueItemKeys(item: QueueItem): string[] {
@@ -98,16 +118,18 @@ async function runSync(ownerUserId: string, onProgress?: (done: number, total: n
     } catch (error: any) {
       if (error instanceof TypeError || !serverReachable()) {
         // Network dropped: keep the item for the next run and stop; nothing later can succeed either.
-        item.status = 'FAILED'; item.error = 'اتصال به سرور قطع شد'; await updateQueue(item); failed += 1; break;
+        item.status = 'FAILED'; item.error = 'اتصال به سرور قطع شد'; await updateQueue(item); failed += 1;
+        reportSyncFailure(item, error); break;
       }
       if (error.status === 429) {
         // The server rate-limited this client. Keep the item and stop the run so later
         // operations stay PENDING instead of failing one by one.
         item.status = 'FAILED'; item.error = 'سرور درخواست‌های زیاد را موقتاً محدود کرد؛ کمی بعد دوباره تلاش کنید';
-        await updateQueue(item); failed += 1; break;
+        await updateQueue(item); failed += 1; reportSyncFailure(item, error); break;
       }
       item.status = error.status === 409 ? 'CONFLICT' : 'FAILED'; item.error = error.message || 'خطای همگام‌سازی';
       item.server_detail = error.body?.detail || null; await updateQueue(item); failed += 1;
+      reportSyncFailure(item, error);
       // Preserve ordering for dependants only: block the records this item touches.
       block(item);
     }
@@ -116,25 +138,66 @@ async function runSync(ownerUserId: string, onProgress?: (done: number, total: n
   return { done, failed, offline: false };
 }
 
-export async function refreshLocalCache() {
-  const data = await api<any>('/sync/bootstrap');
+export async function refreshLocalCache(): Promise<boolean> {
+  const identity = getSyncIdentity();
+  const scope = `${identity.userId || 'anon'}_${identity.apiBase}${identity.systemSlug ? `_${identity.systemSlug}` : ''}`;
+  const cursorKey = `gm_sync_cursor_${scope}`;
+  const etagKey = `gm_sync_etag_${scope}`;
+  let cursor = '', etag = '';
+  try { cursor = localStorage.getItem(cursorKey) || ''; etag = localStorage.getItem(etagKey) || ''; } catch { /* storage unavailable */ }
+  const response = await apiConditional<any>(`/sync/bootstrap${cursor ? `?since=${encodeURIComponent(cursor)}` : ''}`,
+    { etag: etag || null });
+  if (response.notModified) {
+    if (response.etag) { try { localStorage.setItem(etagKey, response.etag); } catch { /* storage unavailable */ } }
+    return false;
+  }
+  const data = response.data || {};
+  if (response.etag) {
+    try { localStorage.setItem(etagKey, response.etag); } catch { /* storage unavailable */ }
+  } else {
+    try { localStorage.removeItem(etagKey); } catch { /* storage unavailable */ }
+  }
+  if (data.server_time) {
+    try { localStorage.setItem(cursorKey, data.server_time); } catch { /* storage unavailable */ }
+  }
+  // Records with changes made on this device that are not sent yet must stay as they are.
+  // A server refresh must not overwrite them with an older server copy, so their data is not lost.
+  const unsent = new Set<string>();
+  for (const item of await allQueue()) {
+    const body = item.body || {};
+    if (['CREATE_CASE', 'UPDATE_CASE', 'CREATE_DRIVER', 'UPDATE_DRIVER', 'CREATE_OWNER', 'UPDATE_OWNER'].includes(item.type) && body.id) {
+      unsent.add(body.id);
+    }
+  }
+  for (const c of (await getAllLocal('cases')) as any[]) if (c.sync_status === 'PENDING') unsent.add(c.id);
+  for (const e of (await getAllLocal('expenses')) as any[]) if (e.sync_status === 'PENDING') unsent.add(e.id);
   // Trailers deleted on the server (approved deletion request) are removed from this device too.
   const removed = new Set<string>(data.deleted_case_ids || []);
   if (removed.size) {
-    for (const id of removed) await deleteLocal('cases', id);
-    for (const e of await getAllLocal('expenses')) if (removed.has((e as any).truck_case_id)) await deleteLocal('expenses', (e as any).id);
+    for (const id of removed) if (!unsent.has(id)) await deleteLocal('cases', id);
+    for (const e of await getAllLocal('expenses')) if (removed.has((e as any).truck_case_id) && !unsent.has((e as any).id)) await deleteLocal('expenses', (e as any).id);
     for (const d of await getAllLocal('attachments')) if (removed.has((d as any).truck_case_id)) await deleteLocal('attachments', (d as any).id);
   }
-  for (const x of data.cases || []) await putLocal('cases', { ...x, sync_status: 'SYNCED' });
-  for (const x of data.drivers || []) await putLocal('drivers', x);
-  for (const x of data.owners || []) await putLocal('owners', x);
+  for (const id of data.deleted_expense_ids || []) if (!unsent.has(id)) await deleteLocal('expenses', id);
+  for (const id of data.deleted_category_ids || []) await deleteLocal('categories', id);
+  for (const x of data.cases || []) {
+    if (unsent.has(x.id)) continue;
+    await putLocal('cases', { ...x, sync_status: 'SYNCED' });
+  }
+  for (const x of data.drivers || []) { if (!unsent.has(x.id)) await putLocal('drivers', x); }
+  for (const x of data.owners || []) { if (!unsent.has(x.id)) await putLocal('owners', x); }
   for (const x of data.categories || []) await putLocal('categories', x);
-  for (const x of data.expenses || []) await putLocal('expenses', { ...x, sync_status: 'SYNCED' });
+  for (const x of data.expenses || []) {
+    if (unsent.has(x.id)) continue;
+    await putLocal('expenses', { ...x, sync_status: 'SYNCED' });
+  }
   const localDocs = await getAllLocal('attachments');
   for (const x of data.attachments || []) {
     const old = localDocs.find((item: any) => item.id === x.id);
+    if (old?.sync_status === 'PENDING') continue;
     await putLocal('attachments', { ...old, ...x, filename: old?.filename || x.original_name, blob: old?.blob, sync_status: 'SYNCED' });
   }
+  return true;
 }
 
 

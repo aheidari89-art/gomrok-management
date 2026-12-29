@@ -77,7 +77,8 @@ def test_attachment_validation_link_and_duplicate(client, admin_headers):
         'client_uuid': str(uuid4()), 'truck_case_id': case['id'], 'category_id': category['id'],
         'amount_rial': 4000, 'occurred_at': '2026-11-08T11:00:00+03:30'
     }).json()
-    png = b'\x89PNG\r\n\x1a\n' + b'fake-png-test-content'
+    from conftest import make_png
+    png = make_png('fake-png-test-content')
     bad_case = make_case(client, admin_headers, tractor_plate='11-111ب11')
     wrong_link = client.post(f"/api/cases/{bad_case['id']}/attachments", headers=admin_headers,
                              data={'expense_id': exp['id']}, files={'file': ('receipt.png', io.BytesIO(png), 'image/png')})
@@ -100,7 +101,8 @@ def test_accounting_export_zip_and_acknowledgement(client, admin_headers):
         'client_uuid': str(uuid4()), 'truck_case_id': case['id'], 'category_id': category['id'],
         'amount_rial': 98765, 'occurred_at': '2026-11-08T11:00:00+03:30'
     }).json()
-    png = b'\x89PNG\r\n\x1a\n' + b'valid-enough-test-image'
+    from conftest import make_png
+    png = make_png('valid-enough-test-image')
     upload = client.post(f"/api/cases/{case['id']}/attachments", headers=admin_headers,
                          data={'expense_id': exp['id']}, files={'file': ('proof.png', io.BytesIO(png), 'image/png')})
     assert upload.status_code == 201
@@ -126,7 +128,11 @@ def test_accounting_export_zip_and_acknowledgement(client, admin_headers):
     batch_id = exported.headers['x-export-batch-id']
     duplicate_export = client.post('/api/accounting/export', headers=admin_headers, json=__import__('conftest').export_body(client, admin_headers, [case['id']]))
     assert duplicate_export.status_code == 409
-    ack = client.post(f'/api/accounting/batches/{batch_id}/acknowledge', headers=admin_headers, json={'notes': 'دریافت شد'})
+    bank = client.post('/api/banks', headers=admin_headers, json={
+        'bank_name': 'ملت', 'account_title': 'حساب پرداخت آزمایشی', 'opening_balance_rial': 500000})
+    assert bank.status_code == 201, bank.text
+    ack = client.post(f'/api/accounting/batches/{batch_id}/acknowledge', headers=admin_headers, json={
+        'notes': 'دریافت شد', 'payments': [{'case_id': case['id'], 'bank_account': 'حساب پرداخت آزمایشی'}]})
     assert ack.status_code == 200 and ack.json()['status'] == 'ACKNOWLEDGED'
 
 
@@ -286,7 +292,7 @@ def test_login_username_is_case_normalized_and_any_password_is_accepted(client, 
     assert signed_in.status_code == 200
 
 
-def test_accounting_role_is_read_only_for_operations_and_can_acknowledge(client, admin_headers):
+def test_accounting_role_can_manage_entries_but_not_export_and_can_acknowledge(client, admin_headers):
     from conftest import make_case
     case = make_case(client, admin_headers)
     client.post(f"/api/cases/{case['id']}/status", headers=admin_headers, json={'version': 1, 'target': 'IN_PROGRESS'})
@@ -297,9 +303,9 @@ def test_accounting_role_is_read_only_for_operations_and_can_acknowledge(client,
     assert exported.status_code == 200
     batch_id = exported.headers['x-export-batch-id']
     _, headers = __import__('conftest').make_accountant(client, admin_headers)
-    assert client.post('/api/cases', headers=headers, json={'tractor_plate': '22-222ب22', 'entry_at': '2026-11-08T10:00:00+03:30'}).status_code == 403
-    assert client.post('/api/drivers', headers=headers, json={'full_name': 'راننده ممنوع'}).status_code == 403
-    assert client.post('/api/expenses', headers=headers, json={}).status_code == 403
+    assert client.post('/api/cases', headers=headers, json={'tractor_plate': '22-222ب22', 'entry_at': '2026-11-08T10:00:00+03:30'}).status_code == 201
+    assert client.post('/api/drivers', headers=headers, json={'full_name': 'راننده حسابداری'}).status_code == 201
+    assert client.post('/api/categories', headers=headers, json={'name': 'دسته ممنوع', 'expense_type': 'VARIABLE'}).status_code == 403
     assert client.post('/api/accounting/export', headers=headers, json=__import__('conftest').export_body(client, admin_headers, [case['id']])).status_code == 403
     download = client.get(f'/api/accounting/batches/{batch_id}/download', headers=headers)
     assert download.status_code == 200 and download.content == exported.content
@@ -532,6 +538,55 @@ def test_user_code_modules_and_own_password(client, admin_headers):
     assert client.post('/api/auth/login', json={'username': 'rec1', 'password': 'NewPassword-12345'}).status_code == 200
     logs = client.get('/api/audit-logs?action=LOGIN', headers=admin_headers).json()
     assert any(x['username'] == 'rec1' for x in logs)
+
+
+def test_user_modules_accept_subsections_and_reject_unknown(client, admin_headers):
+    r = client.post('/api/users', headers=admin_headers, json={
+        'username': 'sub1', 'password': 'Recorder-Pass-1234', 'full_name': 'کاربر زیربخش',
+        'role': 'RECORDER', 'allowed_modules': ['reports', 'reports:bank', 'banks', 'banks:import']})
+    assert r.status_code == 201, r.text
+    assert r.json()['allowed_modules'] == ['banks', 'banks:import', 'reports', 'reports:bank']
+    user_id = r.json()['id']
+    patched = client.patch(f'/api/users/{user_id}', headers=admin_headers, json={
+        'allowed_modules': ['reports:aging', 'reports']})
+    assert patched.status_code == 200, patched.text
+    assert patched.json()['allowed_modules'] == ['reports', 'reports:aging']
+    bad = client.patch(f'/api/users/{user_id}', headers=admin_headers, json={'allowed_modules': ['reports:missing']})
+    assert bad.status_code == 422
+
+
+def _race_first_user_code(monkeypatch, module):
+    """Make the first next-code read collide with the seeded admin code, then use real codes."""
+    real_next = module.next_user_code
+    calls = []
+
+    def racing_next(db):
+        calls.append(1)
+        return 'U-0001' if len(calls) == 1 else real_next(db)
+
+    monkeypatch.setattr(module, 'next_user_code', racing_next)
+    return calls
+
+
+def test_user_code_collision_retries_without_409(client, admin_headers, monkeypatch):
+    from app.api import router as api_router
+    calls = _race_first_user_code(monkeypatch, api_router)
+    created = client.post('/api/users', headers=admin_headers, json={
+        'username': 'race-user', 'password': 'Race-User-123!', 'full_name': 'کاربر هم‌زمان', 'role': 'RECORDER'})
+    assert created.status_code == 201, created.text
+    assert created.json()['user_code'] == 'U-0002' and len(calls) == 2
+
+
+def test_system_member_user_code_collision_retries_without_409(client, admin_headers, monkeypatch):
+    from app.api import systems as api_systems
+    from app.services.tenancy import DEFAULT_SYSTEM_ID
+    calls = _race_first_user_code(monkeypatch, api_systems)
+    created = client.post(f'/api/systems/{DEFAULT_SYSTEM_ID}/members', headers=admin_headers, json={
+        'username': 'race-member', 'password': 'Race-Member-123!', 'full_name': 'عضو هم‌زمان', 'role': 'RECORDER'})
+    assert created.status_code == 201, created.text
+    users = client.get('/api/users', headers=admin_headers).json()
+    member = next(u for u in users if u['username'] == 'race-member')
+    assert member['user_code'] == 'U-0002' and len(calls) == 2
 
 
 def test_modules_admin_only_and_users_screen_stays_enabled(client, admin_headers):

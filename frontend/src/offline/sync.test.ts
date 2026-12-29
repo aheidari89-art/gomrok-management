@@ -5,8 +5,8 @@ import { IDBFactory } from 'fake-indexeddb';
 
 // The sync engine talks to the server only through services/api. Mock it so the queue,
 // ordering and conflict rules can be stressed without a real network.
-const mocks = vi.hoisted(() => ({ api: vi.fn(), reachable: vi.fn(() => true) }));
-vi.mock('../services/api', () => ({ api: mocks.api, serverReachable: mocks.reachable }));
+const mocks = vi.hoisted(() => ({ api: vi.fn(), apiConditional: vi.fn(), reachable: vi.fn(() => true) }));
+vi.mock('../services/api', () => ({ api: mocks.api, apiConditional: mocks.apiConditional, serverReachable: mocks.reachable }));
 
 type DB = typeof import('./db');
 type Sync = typeof import('./sync');
@@ -31,7 +31,13 @@ function serve(handler: (path: string, options: RequestInit) => unknown) {
 beforeEach(async () => {
   vi.resetModules();
   mocks.api.mockReset();
+  mocks.apiConditional.mockReset();
+  mocks.apiConditional.mockImplementation(async (path: string, options: any) => {
+    const data = await mocks.api(path, options);
+    return { notModified: false, data, etag: 'W/"test-etag"' };
+  });
   mocks.reachable.mockReset().mockReturnValue(true);
+  try { localStorage.clear(); } catch { /* storage unavailable */ }
   // A fresh IndexedDB per test: the module caches one connection, so reset it too.
   (globalThis as any).indexedDB = new IDBFactory();
   if (!(globalThis as any).crypto?.randomUUID) {
@@ -229,5 +235,117 @@ describe('conflict resolution', () => {
     const remaining = await db.allQueue();
     expect(remaining).toHaveLength(1);
     expect(remaining[0].type).toBe('CREATE_DRIVER');
+  });
+});
+
+describe('automatic server refresh', () => {
+  it('takes server changes but keeps an unsent local case and its pending update', async () => {
+    await db.putLocal('cases', { id: 'local1', case_number: 'آفلاین-1', status: 'OPEN', version: 1, sync_status: 'PENDING', entry_at: '2026-12-20T09:00:00+03:30' });
+    await db.addQueue('CREATE_CASE', { id: 'local1', tractor_plate: '11-222ب33' }, 'u1');
+    await db.putLocal('cases', { id: 'remote1', case_number: 'TR-1', status: 'OPEN', version: 1, sync_status: 'SYNCED', entry_at: '2026-12-18T09:00:00+03:30' });
+    await db.addQueue('UPDATE_CASE', { id: 'remote1', payload: { notes: 'محلی' } }, 'u1');
+    serve(() => ({
+      cases: [
+        { id: 'local1', case_number: 'TR-LOCAL', status: 'IN_PROGRESS', version: 5 },
+        { id: 'remote1', case_number: 'TR-1', status: 'IN_PROGRESS', version: 2 },
+        { id: 'remote2', case_number: 'TR-2', status: 'OPEN', version: 1 },
+      ],
+      drivers: [], owners: [], categories: [], expenses: [], attachments: [], deleted_case_ids: [],
+    }));
+
+    await sync.refreshLocalCache();
+
+    const cases = await db.getAllLocal('cases');
+    expect(cases.find(c => c.id === 'local1')).toMatchObject({ case_number: 'آفلاین-1', status: 'OPEN', version: 1, sync_status: 'PENDING' });
+    expect(cases.find(c => c.id === 'remote1')).toMatchObject({ status: 'OPEN', version: 1, sync_status: 'SYNCED' });
+    expect(cases.find(c => c.id === 'remote2')).toMatchObject({ status: 'OPEN', version: 1, sync_status: 'SYNCED' });
+    expect(await db.allQueue()).toHaveLength(2);
+  });
+
+  it('keeps a driver with a pending update and a pending expense while other server rows come in', async () => {
+    await db.putLocal('drivers', { id: 'd1', full_name: 'نام محلی' });
+    await db.addQueue('UPDATE_DRIVER', { id: 'd1', payload: { full_name: 'نام محلی' } }, 'u1');
+    await db.putLocal('expenses', { id: 'loc-exp', truck_case_id: 'c1', amount_rial: 500, sync_status: 'PENDING' });
+    await db.addQueue('CREATE_EXPENSE', { local_expense_id: 'loc-exp', truck_case_id: 'c1', client_uuid: 'cu1', amount_rial: 500 }, 'u1');
+    serve(() => ({
+      cases: [], deleted_case_ids: [],
+      drivers: [{ id: 'd1', full_name: 'نام سرور' }, { id: 'd2', full_name: 'راننده تازه' }],
+      owners: [{ id: 'o1', full_name: 'مالک تازه' }],
+      categories: [], attachments: [],
+      expenses: [{ id: 'exp1', truck_case_id: 'c1', amount_rial: 900 }, { id: 'loc-exp', truck_case_id: 'c1', amount_rial: 1 }],
+    }));
+
+    await sync.refreshLocalCache();
+
+    const drivers = await db.getAllLocal('drivers');
+    expect(drivers.find((d: any) => d.id === 'd1')?.full_name).toBe('نام محلی');
+    expect(drivers.find((d: any) => d.id === 'd2')?.full_name).toBe('راننده تازه');
+    expect((await db.getAllLocal('owners')).some((o: any) => o.id === 'o1')).toBe(true);
+    const expenses = await db.getAllLocal('expenses');
+    expect(expenses.find((e: any) => e.id === 'loc-exp')).toMatchObject({ amount_rial: 500, sync_status: 'PENDING' });
+    expect(expenses.find((e: any) => e.id === 'exp1')).toMatchObject({ amount_rial: 900, sync_status: 'SYNCED' });
+    expect(await db.allQueue()).toHaveLength(2);
+  });
+
+  it('sends the saved cursor and ETag, and applies 304 without rewriting local data', async () => {
+    await db.putLocal('cases', { id: 'c1', case_number: 'TR-1', status: 'OPEN', version: 1, sync_status: 'SYNCED' });
+    serve(() => ({
+      cases: [{ id: 'c2', case_number: 'TR-2', status: 'OPEN', version: 1 }],
+      deleted_case_ids: [], deleted_expense_ids: [], deleted_category_ids: [],
+      drivers: [], owners: [], categories: [], expenses: [], attachments: [], incremental: false,
+      server_time: '2026-12-27T10:00:00+00:00',
+    }));
+
+    expect(await sync.refreshLocalCache()).toBe(true);
+    expect(mocks.apiConditional).toHaveBeenCalledWith('/sync/bootstrap', { etag: null });
+    const cursorKey = Object.keys(localStorage).find(k => k.startsWith('gm_sync_cursor_'))!;
+    const etagKey = Object.keys(localStorage).find(k => k.startsWith('gm_sync_etag_'))!;
+    expect(localStorage.getItem(cursorKey)).toBe('2026-12-27T10:00:00+00:00');
+    expect(localStorage.getItem(etagKey)).toBe('W/"test-etag"');
+
+    mocks.apiConditional.mockReset();
+    mocks.apiConditional.mockResolvedValueOnce({ notModified: true, data: null, etag: 'W/"test-etag"' });
+    expect(await sync.refreshLocalCache()).toBe(false);
+    expect(mocks.apiConditional).toHaveBeenCalledWith('/sync/bootstrap?since=2026-12-27T10%3A00%3A00%2B00%3A00',
+      { etag: 'W/"test-etag"' });
+    expect(localStorage.getItem(cursorKey)).toBe('2026-12-27T10:00:00+00:00');
+    expect((await db.getAllLocal('cases')).map((x: any) => x.id).sort()).toEqual(['c1', 'c2']);
+  });
+
+  it('removes deleted cases, expenses and categories from the local cache', async () => {
+    await db.putLocal('cases', { id: 'c1', case_number: 'TR-1', sync_status: 'SYNCED' });
+    await db.putLocal('cases', { id: 'c2', case_number: 'TR-2', sync_status: 'SYNCED' });
+    await db.putLocal('expenses', { id: 'e1', truck_case_id: 'c1', sync_status: 'SYNCED' });
+    await db.putLocal('expenses', { id: 'e2', truck_case_id: 'c2', sync_status: 'SYNCED' });
+    await db.putLocal('attachments', { id: 'a1', truck_case_id: 'c1' });
+    await db.putLocal('categories', { id: 'cat1', name: 'old' });
+    await db.putLocal('categories', { id: 'cat2', name: 'current' });
+    mocks.apiConditional.mockResolvedValueOnce({
+      notModified: false, etag: 'W/"etag-2"',
+      data: { cases: [], drivers: [], owners: [], categories: [], expenses: [], attachments: [],
+        deleted_case_ids: ['c1'], deleted_expense_ids: ['e1'], deleted_receipt_ids: ['r1'],
+        deleted_category_ids: ['cat1'], incremental: true, server_time: '2026-12-27T10:05:00+00:00' },
+    });
+
+    expect(await sync.refreshLocalCache()).toBe(true);
+
+    expect((await db.getAllLocal('cases')).map((x: any) => x.id)).toEqual(['c2']);
+    expect((await db.getAllLocal('expenses')).map((x: any) => x.id)).toEqual(['e2']);
+    expect((await db.getAllLocal('attachments')).map((x: any) => x.id)).toEqual([]);
+    expect((await db.getAllLocal('categories')).map((x: any) => x.id)).toEqual(['cat2']);
+  });
+});
+
+describe('cache reset', () => {
+  it('clears the saved sync cursor and ETag with the offline cache', async () => {
+    localStorage.setItem('gm_sync_cursor_u1_http://server/api', '2026-12-27T10:00:00+00:00');
+    localStorage.setItem('gm_sync_etag_u1_http://server/api', 'W/"etag"');
+    localStorage.setItem('unrelated', 'keep');
+
+    await db.clearOfflineData();
+
+    expect(localStorage.getItem('gm_sync_cursor_u1_http://server/api')).toBeNull();
+    expect(localStorage.getItem('gm_sync_etag_u1_http://server/api')).toBeNull();
+    expect(localStorage.getItem('unrelated')).toBe('keep');
   });
 });
