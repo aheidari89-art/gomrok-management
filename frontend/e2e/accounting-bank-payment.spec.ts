@@ -9,7 +9,7 @@ test('accountant picks a bank account per truck and cannot make the balance nega
   expect(adminLogin.ok()).toBeTruthy();
   const adminHeaders = { Authorization: `Bearer ${(await adminLogin.json()).access_token}` };
 
-  const accountantUsername = `acc${stamp}`;
+  const accountantUsername = `accpay${stamp}`;
   const accountantPassword = 'Accountant-E2E-123!';
   const accountant = await request.post(`${API}/users`, {
     headers: adminHeaders,

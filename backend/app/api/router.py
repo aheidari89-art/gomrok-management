@@ -802,46 +802,43 @@ def create_user(data: UserCreate, request: Request, db: Session = Depends(get_db
     if tenancy.username_used_by_other_system(data.username, system_id):
         raise HTTPException(409, "این نام کاربری در سیستم دیگری ثبت شده است؛ هر کاربر فقط به یک سیستم تعلق دارد")
     password_hash = hash_password(data.password)
-    obj = User(id=str(uuid4()), username=data.username, password_hash=password_hash,
-               full_name=data.full_name, mobile=data.mobile, role=data.role, is_active=True,
-               user_code=next_user_code(db), allowed_modules=encode_modules(data.allowed_modules))
-    if system_id == DEFAULT_SYSTEM_ID:
-        # The main database holds both users and memberships, so one transaction is atomic.
+    allowed_modules = encode_modules(data.allowed_modules)
+    # The unique index on user_code guards the next-code read; retry a few times under concurrent requests.
+    for attempt in range(4):
+        obj = User(id=str(uuid4()), username=data.username, password_hash=password_hash,
+                   full_name=data.full_name, mobile=data.mobile, role=data.role, is_active=True,
+                   user_code=next_user_code(db), allowed_modules=allowed_modules)
         try:
-            db.add(obj)
-            tenancy.upsert_membership(db, system_id, obj, active=obj.is_active)
-            log_action(db, user.id, "CREATE", "User", obj.id, new_value=user_dict(obj))
-            db.commit()
+            if system_id == DEFAULT_SYSTEM_ID:
+                # The main database holds both users and memberships, so one transaction is atomic.
+                db.add(obj)
+                tenancy.upsert_membership(db, system_id, obj, active=obj.is_active)
+                log_action(db, user.id, "CREATE", "User", obj.id, new_value=user_dict(obj))
+                db.commit()
+            else:
+                # Tenant databases are separate from the control database. Reserve the username in the
+                # control database first; the database unique index picks the winner in a race.
+                with tenancy.claimed_membership(system_id, obj):
+                    db.add(obj)
+                    db.flush()
+                    log_action(db, user.id, "CREATE", "User", obj.id, new_value=user_dict(obj))
+                    db.commit()
+            db.refresh(obj)
+            return user_dict(obj)
         except HTTPException:
             db.rollback()
             raise
         except IntegrityError as exc:
             db.rollback()
-            raise HTTPException(409, "این نام کاربری قبلاً ثبت شده است") from exc
+            if (db.scalar(select(User.id).where(func.lower(User.username) == data.username))
+                    or tenancy.username_used_by_other_system(data.username, system_id)):
+                raise HTTPException(409, "این نام کاربری قبلاً ثبت شده است") from exc
+            if attempt == 3:
+                raise HTTPException(409, "کد کاربر هم‌زمان تخصیص یافت؛ دوباره تلاش کنید") from exc
+            # Another request took this user code; re-read the highest code and retry.
         except Exception:
             db.rollback()
             raise
-        db.refresh(obj)
-        return user_dict(obj)
-    # Tenant databases are separate from the control database. Reserve the username in the
-    # control database first; the database unique index picks the winner in a race.
-    try:
-        with tenancy.claimed_membership(system_id, obj):
-            db.add(obj)
-            db.flush()
-            log_action(db, user.id, "CREATE", "User", obj.id, new_value=user_dict(obj))
-            db.commit()
-    except HTTPException:
-        db.rollback()
-        raise
-    except IntegrityError as exc:
-        db.rollback()
-        raise HTTPException(409, "این نام کاربری قبلاً ثبت شده است") from exc
-    except Exception:
-        db.rollback()
-        raise
-    db.refresh(obj)
-    return user_dict(obj)
 
 
 @router.patch("/users/{user_id}")

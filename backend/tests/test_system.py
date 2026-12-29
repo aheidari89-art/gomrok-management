@@ -540,6 +540,43 @@ def test_user_code_modules_and_own_password(client, admin_headers):
     assert any(x['username'] == 'rec1' for x in logs)
 
 
+def test_user_code_collision_retries_without_409(client, admin_headers, monkeypatch):
+    from app.api import router as api_router
+    real_next = api_router.next_user_code
+    calls = []
+
+    def racing_next(db):
+        code = real_next(db)
+        calls.append(code)
+        return 'U-0001' if len(calls) == 1 else code
+
+    monkeypatch.setattr(api_router, 'next_user_code', racing_next)
+    created = client.post('/api/users', headers=admin_headers, json={
+        'username': 'race-user', 'password': 'Race-User-123!', 'full_name': 'کاربر هم‌زمان', 'role': 'RECORDER'})
+    assert created.status_code == 201, created.text
+    assert created.json()['user_code'] == 'U-0002' and len(calls) == 2
+
+
+def test_system_member_user_code_collision_retries_without_409(client, admin_headers, monkeypatch):
+    from app.api import systems as api_systems
+    from app.services.tenancy import DEFAULT_SYSTEM_ID
+    real_next = api_systems.next_user_code
+    calls = []
+
+    def racing_next(db):
+        code = real_next(db)
+        calls.append(code)
+        return 'U-0001' if len(calls) == 1 else code
+
+    monkeypatch.setattr(api_systems, 'next_user_code', racing_next)
+    created = client.post(f'/api/systems/{DEFAULT_SYSTEM_ID}/members', headers=admin_headers, json={
+        'username': 'race-member', 'password': 'Race-Member-123!', 'full_name': 'عضو هم‌زمان', 'role': 'RECORDER'})
+    assert created.status_code == 201, created.text
+    users = client.get('/api/users', headers=admin_headers).json()
+    member = next(u for u in users if u['username'] == 'race-member')
+    assert member['user_code'] == 'U-0002' and len(calls) == 2
+
+
 def test_modules_admin_only_and_users_screen_stays_enabled(client, admin_headers):
     r = client.put('/api/settings/modules', headers=admin_headers, json={'modules': {'sync': {'enabled': False}, 'users': {'enabled': False}}})
     assert r.status_code == 200, r.text

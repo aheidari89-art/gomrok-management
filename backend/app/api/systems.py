@@ -98,12 +98,24 @@ def _save_user_account(db: Session, username: str, password: str | None, full_na
             raise HTTPException(422, "برای کاربر جدید رمز عبور را وارد کنید")
         if len(full_name) < 2:
             raise HTTPException(422, "نام کامل کاربر جدید را وارد کنید")
-        user = User(id=str(uuid4()), username=username, password_hash=hash_password(password),
-                    full_name=full_name, role=role_override or "RECORDER", is_active=True,
-                    user_code=next_user_code(db), allowed_modules=None)
-        db.add(user)
-        db.flush()
-        return user
+        password_hash = hash_password(password)
+        # The unique index on user_code guards the next-code read; retry a few times under concurrent requests.
+        for attempt in range(4):
+            user = User(id=str(uuid4()), username=username, password_hash=password_hash,
+                        full_name=full_name, role=role_override or "RECORDER", is_active=True,
+                        user_code=next_user_code(db), allowed_modules=None)
+            db.add(user)
+            try:
+                db.flush()
+                return user
+            except IntegrityError as exc:
+                db.rollback()
+                if db.scalar(select(User.id).where(func.lower(User.username) == username)) is not None:
+                    raise HTTPException(409, "این نام کاربری قبلاً ثبت شده است") from exc
+                if attempt == 3:
+                    raise HTTPException(409, "کد کاربر هم‌زمان تخصیص یافت؛ دوباره تلاش کنید") from exc
+                # Another request took this user code; re-read the highest code and retry.
+        raise HTTPException(409, "کد کاربر هم‌زمان تخصیص یافت؛ دوباره تلاش کنید")
     new_role = role_override or user.role
     if user.role == "ADMIN" and user.is_active and new_role != "ADMIN":
         admins = db.scalar(select(func.count()).select_from(User).where(

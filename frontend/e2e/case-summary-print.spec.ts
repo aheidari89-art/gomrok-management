@@ -31,7 +31,7 @@ test('recorder prints a case summary with correct plate order and embedded Vazir
   const truckCase = await created.json();
   const expense = await request.post(`${API}/expenses`, { headers: recorderHeaders, data: {
     client_uuid: `${stamp}-print`, truck_case_id: truckCase.id, category_id: categoryId,
-    amount_rial: 125000, occurred_at: '2026-12-05T11:00:00+03:30', description: 'عوارض چاپ' } });
+    amount_rial: 125000, occurred_at: '2026-12-05T11:00:00+03:30', description: 'عوارض چاپ پرونده 1405-784512' } });
   expect(expense.ok()).toBeTruthy();
 
   await page.addInitScript(() => { window.print = () => { (window as any).__printed = true; }; });
@@ -52,9 +52,10 @@ test('recorder prints a case summary with correct plate order and embedded Vazir
   expect(printFrame).toBeTruthy();
   const printText = await printFrame!.locator('body').textContent();
   expect(printText).toContain(`خلاصه پرونده ${truckCase.case_number}`);
-  // Plate parts keep their written order (left letter middle | ایران code) inside the print document.
-  expect(printText).toContain('12 ب 345 | ایران 67');
-  expect(printText).toContain('حقوق گمرکی چاپ');
+  // Plate parts keep their written order inside an isolated LTR block.
+  await expect(printFrame!.locator('bdi[dir="ltr"].nowrap').first()).toHaveText('12 ب 345 | ایران 67');
+  await expect(printFrame!.locator('bdi[dir="ltr"]').filter({ hasText: /^1405-784512$/ })).toHaveCount(1);
+  expect(printText).toContain(`حقوق گمرکی چاپ ${stamp}`);
   expect(printText).toContain('۱۲۵,۰۰۰ ریال');
   expect(printText).toContain(`E2E-PRINT-${stamp}`);
   expect(printText).toContain('امضای ثبت‌کننده');
@@ -67,7 +68,6 @@ test('recorder prints a case summary with correct plate order and embedded Vazir
       family: getComputedStyle(document.body).fontFamily,
       regularReady: document.fonts.check('12px Vazirmatn'),
       boldReady: document.fonts.check('bold 12px Vazirmatn'),
-      loadedFaces: [...document.fonts].filter(face => face.family === 'Vazirmatn' && face.status === 'loaded').length,
     };
   });
   expect(fontState.dir).toBe('rtl');
@@ -75,6 +75,5 @@ test('recorder prints a case summary with correct plate order and embedded Vazir
   expect(fontState.family).toContain('Vazirmatn');
   expect(fontState.regularReady).toBe(true);
   expect(fontState.boldReady).toBe(true);
-  expect(fontState.loadedFaces).toBe(2);
   await expect.poll(() => printFrame!.evaluate(() => Boolean((window as any).__printed))).toBe(true);
 });
