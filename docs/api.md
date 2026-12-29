@@ -69,9 +69,9 @@
 
 - `GET /api/sync/bootstrap`: دریافت داده اولیه یا افزایشی متناسب با نقش (جزئیات بالا).
 - `GET /api/dashboard`
-- `GET /api/reports/expense-summary?group_by=category|owner|type|user`
-- `GET /api/reports/owner-profit`: سود هر صاحب بار (جمع واریزی منهای جمع هزینه‌ها) با فیلتر اختیاری `from_date` و `to_date` روی تاریخ ورود پرونده
-- `GET /api/reports/incomplete-documents`
+- `GET /api/reports/expense-summary?group_by=category|owner|type|user` و `GET /api/reports/expense-summary/export.pdf`: خلاصه هزینه‌ها و خروجی PDF استاندارد A4 آن با همان فیلترها.
+- `GET /api/reports/owner-profit` و `GET /api/reports/owner-profit/export.pdf`: سود هر صاحب بار (جمع واریزی منهای جمع هزینه‌ها) با فیلتر اختیاری `from_date` و `to_date` روی تاریخ ورود پرونده و خروجی PDF استاندارد A4 آن.
+- `GET /api/reports/incomplete-documents` و `GET /api/reports/incomplete-documents/export.pdf`: هزینه‌های فاقد سند اجباری و خروجی PDF استاندارد A4 آن.
 - `GET /api/reports/cases?from_date=&to_date=&case_ids=`: فهرست پرونده‌های در دسترس نقش با ریز هزینه‌های هر پرونده. ثبت‌کننده فقط پرونده‌های خودش را می‌بیند.
 - `GET /api/reports/export.pdf?from_date=&to_date=&case_ids=`: خروجی PDF استاندارد A4 شامل هر پرونده و تمام هزینه‌های آن.
 - `GET /api/reports/export.xlsx?report_type=cases|expenses&from_date=&to_date=&case_ids=`: خروجی Excel. برای `cases` برگه‌های `Trucks` و `Expenses` ساخته می‌شود. `case_ids` فهرست شناسه‌های جداشده با ویرگول است و برای `cases` پرونده‌های انتخابی را محدود می‌کند (حداکثر ۵۰۰ پرونده)؛ بدون آن همه پرونده‌های بازه زمانی گرفته می‌شوند.

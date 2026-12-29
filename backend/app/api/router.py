@@ -58,7 +58,8 @@ from app.services.audit_retention import get_retention, retention_status, save_r
 from app.services.serials import next_case_number
 from app.services.reports_pdf import (build_bank_reconciliation_pdf, build_bank_report_pdf, build_case_breakdown_pdf,
                                       build_case_profit_pdf, build_cases_report_pdf, build_dashboard_pdf,
-                                      build_data_health_pdf, build_receivables_aging_pdf)
+                                      build_data_health_pdf, build_expense_summary_pdf, build_incomplete_documents_pdf,
+                                      build_owner_profit_pdf, build_receivables_aging_pdf)
 from app.services import single_user, tenancy
 from app.services.tenancy import (DEFAULT_SYSTEM_ID, tenant_context, tenant_upload_dir, tenant_export_dir,
                                   tenant_inbox_dir)
@@ -1776,6 +1777,10 @@ def _expense_summary_report(db: Session, user: User, from_date: datetime | None,
     return [{"group": key, "amount_rial": amount} for key, amount in sorted(grouped.items())]
 
 
+_EXPENSE_SUMMARY_GROUP_LABELS = {"category": "نوع هزینه", "owner": "صاحب بار", "type": "ثابت / متغیر",
+                                 "user": "کاربر ثبت‌کننده"}
+
+
 @router.get("/reports/expense-summary")
 def expense_summary(from_date: datetime | None = None, to_date: datetime | None = None,
                     group_by: str = Query(default="category", pattern="^(category|owner|type|user)$"),
@@ -1784,6 +1789,17 @@ def expense_summary(from_date: datetime | None = None, to_date: datetime | None 
               "to_date": to_date.isoformat() if to_date else None, "group_by": group_by}
     return cached_summary(db, "expense-summary", user, params,
                           lambda: _expense_summary_report(db, user, from_date, to_date, group_by))
+
+
+@router.get("/reports/expense-summary/export.pdf")
+def export_expense_summary_pdf(from_date: datetime | None = None, to_date: datetime | None = None,
+                               group_by: str = Query(default="category", pattern="^(category|owner|type|user)$"),
+                               db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    rows = _expense_summary_report(db, user, from_date, to_date, group_by)
+    group_label = _EXPENSE_SUMMARY_GROUP_LABELS[group_by]
+    range_label = _report_range_label(from_date, to_date)
+    return _report_pdf(db, "expense-summary",
+                       lambda: build_expense_summary_pdf(rows, group_label, range_label, _report_prepared_at()))
 
 
 def _owner_profit_report(db: Session, user: User, from_date: datetime | None, to_date: datetime | None) -> list[dict]:
@@ -1827,8 +1843,16 @@ def owner_profit(from_date: datetime | None = None, to_date: datetime | None = N
                           lambda: _owner_profit_report(db, user, from_date, to_date))
 
 
-@router.get("/reports/incomplete-documents")
-def incomplete_documents(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+@router.get("/reports/owner-profit/export.pdf")
+def export_owner_profit_pdf(from_date: datetime | None = None, to_date: datetime | None = None,
+                            db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    rows = _owner_profit_report(db, user, from_date, to_date)
+    range_label = _report_range_label(from_date, to_date)
+    return _report_pdf(db, "owner-profit",
+                       lambda: build_owner_profit_pdf(rows, range_label, _report_prepared_at()))
+
+
+def _incomplete_documents_report(db: Session, user: User) -> list[dict]:
     stmt = select(TruckCase).options(joinedload(TruckCase.expenses)).where(TruckCase.status.in_(["OPEN", "IN_PROGRESS", "READY_FOR_ACCOUNTING"]))
     if user.role == "RECORDER": stmt = stmt.where(TruckCase.created_by == user.id)
     if user.role == "ACCOUNTING": stmt = stmt.where(TruckCase.status == "READY_FOR_ACCOUNTING")
@@ -1847,6 +1871,18 @@ def incomplete_documents(db: Session = Depends(get_db), user: User = Depends(get
                     result.append({"case_number": c.case_number, "expense_id": e.id, "category": e.category_name_snapshot, "amount_rial": e.amount_rial})
                     enforce_report_limit(len(result), "سند ناقص")
     return result
+
+
+@router.get("/reports/incomplete-documents")
+def incomplete_documents(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    return _incomplete_documents_report(db, user)
+
+
+@router.get("/reports/incomplete-documents/export.pdf")
+def export_incomplete_documents_pdf(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    rows = _incomplete_documents_report(db, user)
+    return _report_pdf(db, "incomplete-documents",
+                       lambda: build_incomplete_documents_pdf(rows, _report_prepared_at()))
 
 
 def _parse_report_case_ids(raw: str | None) -> list[str]:
@@ -1982,6 +2018,13 @@ def _bytes_file_response(data: bytes, media_type: str, filename: str, suffix: st
 
 def _pdf_response(pdf: bytes, filename: str) -> StreamingResponse:
     return _bytes_file_response(pdf, "application/pdf", filename, ".pdf")
+
+
+def _report_pdf(db: Session, name: str, build) -> StreamingResponse:
+    """Build one report PDF under the active system labels and return it with the Jalali-stamped file name."""
+    with use_labels(db):
+        pdf = build()
+    return _pdf_response(pdf, f"Gomrok-{name}-{file_stamp()}.pdf")
 
 
 def _localize_workbook(wb: Workbook, labels: dict[str, str]) -> Workbook:
@@ -2294,11 +2337,10 @@ def export_bank_report_pdf(from_date: datetime | None = None, to_date: datetime 
     report = _bank_report(db, from_date, to_date, bank_account, user)
     if not report["accounts"]:
         raise HTTPException(404, "حساب بانکی برای گزارش یافت نشد")
-    prepared_at = _report_prepared_at()
-    with use_labels(db):
-        pdf = build_bank_report_pdf(report, _report_range_label(from_date, to_date), bank_account or "همه حساب‌ها", prepared_at)
-    filename = f"Gomrok-bank-accounts-{file_stamp()}.pdf"
-    return _pdf_response(pdf, filename)
+    range_label = _report_range_label(from_date, to_date)
+    account_label = bank_account or "همه حساب‌ها"
+    return _report_pdf(db, "bank-accounts",
+                       lambda: build_bank_report_pdf(report, range_label, account_label, _report_prepared_at()))
 
 
 def _reconciliation_report(db: Session, user: User, bank_account: str | None,
@@ -2394,12 +2436,10 @@ def export_bank_reconciliation_pdf(from_date: datetime | None = None, to_date: d
     report = _reconciliation_report(db, user, bank_account, from_date, to_date)
     if not report["available_accounts"]:
         raise HTTPException(404, "حساب بانکی برای گزارش یافت نشد")
-    prepared_at = _report_prepared_at()
-    with use_labels(db):
-        pdf = build_bank_reconciliation_pdf(report, _report_range_label(from_date, to_date),
-                                            bank_account or "همه حساب‌ها", prepared_at)
-    filename = f"Gomrok-bank-reconciliation-{file_stamp()}.pdf"
-    return _pdf_response(pdf, filename)
+    range_label = _report_range_label(from_date, to_date)
+    account_label = bank_account or "همه حساب‌ها"
+    return _report_pdf(db, "bank-reconciliation",
+                       lambda: build_bank_reconciliation_pdf(report, range_label, account_label, _report_prepared_at()))
 
 
 def _data_health_report(db: Session) -> dict:
@@ -2443,11 +2483,7 @@ def export_data_health_xlsx(db: Session = Depends(get_db),
 def export_data_health_pdf(db: Session = Depends(get_db),
                            user: User = Depends(require_roles(*FOLLOWUP_ROLES))):
     report = _data_health_report(db)
-    prepared_at = _report_prepared_at()
-    with use_labels(db):
-        pdf = build_data_health_pdf(report, prepared_at)
-    filename = f"Gomrok-data-health-{file_stamp()}.pdf"
-    return _pdf_response(pdf, filename)
+    return _report_pdf(db, "data-health", lambda: build_data_health_pdf(report, _report_prepared_at()))
 
 
 FOLLOWUP_EXCEL_HEADERS = ("followup_status", "followup_label", "promise_date_jalali", "reminder")
@@ -2572,11 +2608,8 @@ def export_receivables_aging_xlsx(filters: dict = Depends(_aging_query), db: Ses
 def export_receivables_aging_pdf(filters: dict = Depends(_aging_query), db: Session = Depends(get_db),
                                  user: User = Depends(get_current_user)):
     aging = _receivables_aging_report(db, user, **filters)
-    prepared_at = _report_prepared_at()
-    with use_labels(db):
-        pdf = build_receivables_aging_pdf(aging, aging["as_of_jalali"], prepared_at)
-    filename = f"Gomrok-receivables-aging-{file_stamp()}.pdf"
-    return _pdf_response(pdf, filename)
+    return _report_pdf(db, "receivables-aging",
+                       lambda: build_receivables_aging_pdf(aging, aging["as_of_jalali"], _report_prepared_at()))
 
 
 def _case_profit_report(db: Session, user: User, from_date: datetime | None, to_date: datetime | None,
@@ -2648,12 +2681,9 @@ def export_case_profit_pdf(from_date: datetime | None = None, to_date: datetime 
                            owner_id: str | None = Query(default=None, max_length=36),
                            db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     report = _case_profit_report(db, user, from_date, to_date, owner_id)
-    prepared_at = _report_prepared_at()
     owner_label = report["filters"]["owner_name"] or "همه صاحبان بار"
-    with use_labels(db):
-        pdf = build_case_profit_pdf(report, report["range_label"], owner_label, prepared_at)
-    filename = f"Gomrok-case-profit-{file_stamp()}.pdf"
-    return _pdf_response(pdf, filename)
+    return _report_pdf(db, "case-profit",
+                       lambda: build_case_profit_pdf(report, report["range_label"], owner_label, _report_prepared_at()))
 
 
 def _breakdown_query(
@@ -2751,11 +2781,7 @@ def export_case_breakdown_xlsx(filters: dict = Depends(_breakdown_query),
 def export_case_breakdown_pdf(filters: dict = Depends(_breakdown_query),
                               db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     report = _case_breakdown_report(db, user, **filters)
-    prepared_at = _report_prepared_at()
-    with use_labels(db):
-        pdf = build_case_breakdown_pdf(report, prepared_at)
-    filename = f"Gomrok-case-breakdown-{file_stamp()}.pdf"
-    return _pdf_response(pdf, filename)
+    return _report_pdf(db, "case-breakdown", lambda: build_case_breakdown_pdf(report, _report_prepared_at()))
 
 
 def _day_start(db: Session, day) -> datetime:
@@ -2916,11 +2942,7 @@ def export_dashboard_xlsx(filters: dict = Depends(_dashboard_query), db: Session
 def export_dashboard_pdf(filters: dict = Depends(_dashboard_query), db: Session = Depends(get_db),
                          user: User = Depends(get_current_user)):
     report = _dashboard_report(db, user, **filters)
-    prepared_at = _report_prepared_at()
-    with use_labels(db):
-        pdf = build_dashboard_pdf(report, prepared_at)
-    filename = f"Gomrok-dashboard-{file_stamp()}.pdf"
-    return _pdf_response(pdf, filename)
+    return _report_pdf(db, "dashboard", lambda: build_dashboard_pdf(report, _report_prepared_at()))
 
 
 def _save_followup(db: Session, user: User, target_type: str, target_key: str, data: ReceivableFollowUpIn,
@@ -2975,11 +2997,7 @@ def export_report_pdf(from_date: datetime | None = None, to_date: datetime | Non
     expenses = _case_expenses(db, [c.id for c in cases])
     items = [_report_case_item(c, expenses.get(c.id, [])) for c in cases]
     range_label = _report_range_label(from_date, to_date)
-    prepared_at = _report_prepared_at()
-    with use_labels(db):
-        pdf = build_cases_report_pdf(items, range_label, prepared_at)
-    filename = f"Gomrok-cases-{file_stamp()}.pdf"
-    return _pdf_response(pdf, filename)
+    return _report_pdf(db, "cases", lambda: build_cases_report_pdf(items, range_label, _report_prepared_at()))
 
 
 def _format_report_sheet(ws) -> None:

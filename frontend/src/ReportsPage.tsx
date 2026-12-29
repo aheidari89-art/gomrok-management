@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
 import { api, hasToken } from './services/api';
-import { formatJalaliDateTime, jalaliDateToIsoRange } from './services/date';
+import { jalaliDateToIsoRange } from './services/date';
 import { formatNumber } from './services/number';
 import { money, percentNumber, saveReportBlob, signedMoney } from './services/display';
 import { tr, trHtml } from './services/labels';
-import { blank, esc, printHtmlDocument } from './services/print';
+import { blank, esc, plateHtml, printHtmlDocument, standardPrintDocument, textWithPlates } from './services/print';
 import { Field } from './components/Fields';
 import { JalaliDateInput } from './components/JalaliDateInput';
 import { PlateView } from './Plate';
@@ -24,25 +24,10 @@ function printBankReport(report: any, account: string, fromDate: string, toDate:
   const amount = (v: number) => v < 0 ? `<bdi dir="ltr">${esc(formatNumber(v))}</bdi> ریال` : esc(money(v));
   const range = fromDate || toDate ? `${fromDate ? `از ${fromDate}` : ''}${fromDate && toDate ? ' ' : ''}${toDate ? `تا ${toDate}` : ''}` : 'همه تاریخ‌ها';
   const accountRows = report.accounts.map((a: any) => `<tr><td>${blank(a.account_title)}${a.is_active ? '' : ' · غیرفعال'}</td><td>${blank(a.bank_name)}</td><td class="mono">${blank(a.account_number)}</td><td class="money">${esc(money(a.opening_balance_rial))}</td><td class="money">${esc(money(a.period_credit_rial))}</td><td class="money">${esc(money(a.period_debit_rial))}</td><td class="money">${esc(money(a.closing_balance_rial))}</td><td class="money${a.balance_rial < 0 ? ' due' : ''}">${amount(a.balance_rial)}</td></tr>`).join('');
-  const lineRows = report.lines.map((l: any) => `<tr><td class="nowrap">${blank(l.date_jalali)}</td><td class="nowrap">${blank(l.time)}</td><td>${blank(l.bank_account)}</td><td>${esc([l.title, l.description, l.reason].filter(Boolean).join(' — ') || '—')}</td><td class="mono">${blank(l.reference)}</td><td class="nowrap">${blank(l.tractor_plate)}</td><td>${blank(l.owner_name)}</td><td class="money">${l.debit_rial ? esc(money(l.debit_rial)) : '—'}</td><td class="money">${l.credit_rial ? esc(money(l.credit_rial)) : '—'}</td><td class="money${l.balance_after_rial < 0 ? ' due' : ''}">${amount(l.balance_after_rial)}</td><td>${blank(l.created_by_name)}</td></tr>`).join('');
+  const lineRows = report.lines.map((l: any) => `<tr><td class="nowrap">${blank(l.date_jalali)}</td><td class="nowrap">${blank(l.time)}</td><td class="nowrap">${blank(l.bank_account)}</td><td>${textWithPlates([l.title, l.description, l.reason].filter(Boolean).join(' — ') || '—')}</td><td class="mono">${blank(l.reference)}</td><td>${plateHtml(l.tractor_plate)}</td><td>${blank(l.owner_name)}</td><td class="money">${l.debit_rial ? esc(money(l.debit_rial)) : '—'}</td><td class="money">${l.credit_rial ? esc(money(l.credit_rial)) : '—'}</td><td class="money${l.balance_after_rial < 0 ? ' due' : ''}">${amount(l.balance_after_rial)}</td><td class="nowrap">${blank(l.created_by_name)}</td></tr>`).join('');
   const expenseItems = report.expense_items || [];
-  const expenseRows = expenseItems.map((x: any, i: number) => `<tr><td class="nowrap">${esc(formatNumber(i + 1))}</td><td class="nowrap">${blank(x.line_date_jalali)}</td><td>${blank(x.bank_account)}</td><td class="mono">${blank(x.case_number)}</td><td class="nowrap">${blank(x.tractor_plate)}</td><td>${blank(x.owner_name)}</td><td>${blank(x.category_name)}</td><td class="nowrap">${x.expense_type === 'FIXED' ? 'ثابت' : 'متغیر'}</td><td class="nowrap">${blank(x.expense_date_jalali)}</td><td>${blank(x.description)}</td><td class="money">${esc(money(x.amount_rial))}</td></tr>`).join('');
-  const html = `<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8"><title>گزارش حساب‌های بانکی</title><style>
-    @page{size:A4 landscape;margin:10mm}
-    *{box-sizing:border-box}
-    body{font-family:Tahoma,'Segoe UI',sans-serif;font-size:11px;color:#111;margin:0}
-    h1{font-size:18px;margin:0 0 2px} h2{font-size:13px;margin:16px 0 6px;border-bottom:1px solid #999;padding-bottom:3px;page-break-after:avoid}
-    .head{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:10px}
-    .head small{color:#555}
-    table{width:100%;border-collapse:collapse;margin-top:4px}
-    th,td{border:1px solid #999;padding:4px 6px;text-align:right;vertical-align:top;overflow-wrap:break-word}
-    th{background:#eee;font-weight:700}
-    thead{display:table-header-group} tr{page-break-inside:avoid}
-    .nowrap,th{white-space:nowrap} td.money{white-space:nowrap} td.mono{direction:ltr;text-align:right;white-space:nowrap}
-    .totals{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:8px;page-break-inside:avoid}
-    .totals span{white-space:nowrap} .due{color:#b00020;font-weight:700}
-  </style></head><body>
-  <div class="head"><div><h1>گزارش حساب‌های بانکی</h1><small>سامانه جامع مدیریت عملیات گمرکی</small><br><small>حساب: ${esc(account || 'همه حساب‌ها')} · بازه: ${esc(range)}</small></div><div><small>تاریخ چاپ: ${esc(formatJalaliDateTime(new Date().toISOString()))}</small></div></div>
+  const expenseRows = expenseItems.map((x: any, i: number) => `<tr><td class="nowrap">${esc(formatNumber(i + 1))}</td><td class="nowrap">${blank(x.line_date_jalali)}</td><td>${blank(x.bank_account)}</td><td class="mono">${blank(x.case_number)}</td><td>${plateHtml(x.tractor_plate)}</td><td>${blank(x.owner_name)}</td><td>${blank(x.category_name)}</td><td class="nowrap">${x.expense_type === 'FIXED' ? 'ثابت' : 'متغیر'}</td><td class="nowrap">${blank(x.expense_date_jalali)}</td><td>${blank(x.description)}</td><td class="money">${esc(money(x.amount_rial))}</td></tr>`).join('');
+  const html = standardPrintDocument('گزارش حساب‌های بانکی', `
   <h2>خلاصه حساب‌ها (${formatNumber(report.accounts.length)} حساب)</h2>
   <table><thead><tr><th>حساب</th><th>بانک</th><th>شماره حساب</th><th>موجودی اولیه</th><th>واریز بازه</th><th>برداشت بازه</th><th>مانده پایان بازه</th><th>مانده فعلی</th></tr></thead><tbody>${accountRows}</tbody></table>
   <div class="totals"><span>جمع مانده فعلی: <b>${amount(report.totals.balance_rial)}</b></span><span>جمع واریز بازه: <b>${esc(money(report.totals.period_credit_rial))}</b></span><span>جمع برداشت بازه: <b>${esc(money(report.totals.period_debit_rial))}</b></span><span>جمع مانده پایان بازه: <b>${esc(money(report.totals.closing_balance_rial))}</b></span></div>
@@ -50,7 +35,10 @@ function printBankReport(report: any, account: string, fromDate: string, toDate:
   ${report.lines.length ? `<table><thead><tr><th>تاریخ</th><th>ساعت</th><th>حساب</th><th>شرح</th><th>مرجع</th><th>پلاک تریلی</th><th>صاحب تریلی</th><th>برداشت</th><th>واریز</th><th>مانده پس از تراکنش</th><th>ثبت‌کننده</th></tr></thead><tbody>${lineRows}</tbody></table>` : '<p>در این بازه تراکنشی ثبت نشده است.</p>'}
   <h2>جزئیات هزینه‌ها (${formatNumber(expenseItems.length)} مورد)</h2>
   ${expenseItems.length ? `<table><thead><tr><th>ردیف</th><th>تاریخ پرداخت</th><th>حساب</th><th>شماره پرونده</th><th>پلاک تریلی</th><th>صاحب تریلی</th><th>عنوان هزینه</th><th>نوع</th><th>تاریخ هزینه</th><th>توضیح</th><th>مبلغ</th></tr></thead><tbody>${expenseRows}</tbody></table>` : '<p>برای تراکنش‌های این بازه جزئیات هزینه‌ای ثبت نشده است.</p>'}
-  </body></html>`;
+  `, {
+    landscape: true,
+    details: `حساب: ${esc(account || 'همه حساب‌ها')} · بازه: ${esc(range)}`,
+  });
   printHtmlDocument(trHtml(html), 'چاپ گزارش بانکی ممکن نشد.');
 }
 
@@ -472,6 +460,23 @@ function ReportsPage({ user }: { user: User }) {
     try { saveReportBlob(await api<Blob>(`/reports/export.xlsx?${params}`), 'Gomrok-expenses-report.xlsx'); }
     catch(e:any) { alert(tr(e.message)); }
   }
+  async function downloadExpensesPdf() {
+    if (!hasToken()) { alert('برای دریافت گزارش از سرور وارد حساب کاربری شوید.'); return; }
+    const params = new URLSearchParams({ group_by: groupBy });
+    for (const [key, value] of rangeParams()) params.set(key, value);
+    try { saveReportBlob(await api<Blob>(`/reports/expense-summary/export.pdf?${params}`), 'Gomrok-expense-summary.pdf'); }
+    catch(e:any) { alert(tr(e.message)); }
+  }
+  async function downloadOwnerProfitPdf() {
+    if (!hasToken()) { alert('برای دریافت گزارش از سرور وارد حساب کاربری شوید.'); return; }
+    try { saveReportBlob(await api<Blob>(`/reports/owner-profit/export.pdf?${rangeParams()}`), 'Gomrok-owner-profit.pdf'); }
+    catch(e:any) { alert(tr(e.message)); }
+  }
+  async function downloadIncompletePdf() {
+    if (!hasToken()) { alert('برای دریافت گزارش از سرور وارد حساب کاربری شوید.'); return; }
+    try { saveReportBlob(await api<Blob>('/reports/incomplete-documents/export.pdf'), 'Gomrok-incomplete-documents.pdf'); }
+    catch(e:any) { alert(tr(e.message)); }
+  }
   const chosenIds = caseRows.filter(c => selectedCases[c.id]).map(c => c.id);
   const allSelected = caseRows.length > 0 && chosenIds.length === caseRows.length;
   function toggleAll(checked: boolean) {
@@ -504,7 +509,7 @@ function ReportsPage({ user }: { user: User }) {
   const followEditor = (kind: 'case' | 'owner') => canEditAging && followEdit?.kind === kind
     ? <div className="follow-editor"><b>ثبت پیگیری برای {tr(followTitle)}</b>{followForm}</div> : null;
   return <section className="content"><PageTitle title="گزارش‌ها" subtitle="گزارش هزینه بر اساس دسته، نوع، صاحب بار یا کاربر؛ گزارش پرونده‌ها با بازه زمانی و خروجی Excel و PDF؛ سود صاحب بار؛ گزارش حساب‌های بانکی برای حسابدار." />
-    <div className="panel report-filter"><Field label="گروه‌بندی"><select value={groupBy} onChange={e=>setGroupBy(e.target.value)}><option value="category">{tr("نوع هزینه")}</option><option value="type">ثابت / متغیر</option><option value="owner">{tr("صاحب بار")}</option><option value="user">کاربر ثبت‌کننده</option></select></Field><Field label="از تاریخ شمسی"><JalaliDateInput placeholder="۱۴۰۵/۰۸/۰۱" value={fromDate} onChange={setFromDate} /></Field><Field label="تا تاریخ شمسی"><JalaliDateInput placeholder="۱۴۰۵/۰۸/۳۰" value={toDate} onChange={setToDate} /></Field><button className="primary" onClick={runReport} disabled={loading}>{loading?'در حال دریافت…':'اجرای گزارش'}</button><div className="export-actions"><button className="secondary" onClick={downloadExpenses}>{tr("خروجی هزینه‌ها Excel")}</button></div></div>
+    <div className="panel report-filter"><Field label="گروه‌بندی"><select value={groupBy} onChange={e=>setGroupBy(e.target.value)}><option value="category">{tr("نوع هزینه")}</option><option value="type">ثابت / متغیر</option><option value="owner">{tr("صاحب بار")}</option><option value="user">کاربر ثبت‌کننده</option></select></Field><Field label="از تاریخ شمسی"><JalaliDateInput placeholder="۱۴۰۵/۰۸/۰۱" value={fromDate} onChange={setFromDate} /></Field><Field label="تا تاریخ شمسی"><JalaliDateInput placeholder="۱۴۰۵/۰۸/۳۰" value={toDate} onChange={setToDate} /></Field><button className="primary" onClick={runReport} disabled={loading}>{loading?'در حال دریافت…':'اجرای گزارش'}</button><div className="export-actions"><button className="secondary" onClick={downloadExpenses}>{tr("خروجی هزینه‌ها Excel")}</button><button className="secondary" type="button" onClick={downloadExpensesPdf}>خروجی PDF هزینه‌ها</button></div></div>
     {canViewBankReports && <div className="panel">
       <div className="panel-head"><div><h2>گزارش حساب‌های بانکی</h2><p>{tr('مانده واقعی، واریز و برداشت هر حساب در بازه زمانی و گردش تراکنش‌ها با پلاک و صاحب تریلی و جزئیات هزینه‌ها؛ همراه خروجی Excel و PDF و چاپ گزارش.')}</p></div><b>{bankReport ? money(bankReport.totals?.balance_rial || 0) : '—'}</b></div>
       <div className="inline-actions report-actions">
@@ -623,8 +628,8 @@ function ReportsPage({ user }: { user: User }) {
       </> : <p className="muted">{tr("در این بازه زمانی پرونده‌ای وجود ندارد.")}</p>}
     </div>
     <div className="panel"><div className="panel-head"><div><h2>{tr("خلاصه هزینه‌ها")}</h2><p>{formatNumber(rows.length)} گروه</p></div><b>{money(rows.reduce((sum,x)=>sum+x.amount_rial,0))}</b></div>{rows.length?<VirtualTable rows={rows} rowKey={(x:any) => x.group} colSpan={2} ariaLabel={tr('خلاصه هزینه‌ها')} columns={<><th>گروه</th><th>مبلغ (ریال)</th></>} renderRow={(x:any)=><tr key={x.group}><td>{x.group}</td><td>{money(x.amount_rial)}</td></tr>} />:<EmptyState title="داده‌ای برای گزارش وجود ندارد" text="پس از ثبت هزینه‌ها، گزارش در این بخش نمایش داده می‌شود."/>}</div>
-    <div className="panel"><div className="panel-head"><div><h2>{tr("سود صاحب بار")}</h2><p>{tr("جمع واریزی‌ها منهای جمع هزینه‌ها برای هر صاحب بار")}</p></div><b className={totalProfit < 0 ? 'amount-due' : undefined}><span className="muted">جمع سود: </span>{signedMoney(totalProfit)}</b></div>{profitRows.length?<VirtualTable rows={profitRows} rowKey={(x:any) => x.owner} className="profit-table" colSpan={5} ariaLabel={tr('سود صاحب بار')} columns={<><th>{tr("صاحب بار")}</th><th>{tr("تعداد پرونده")}</th><th>{tr("جمع هزینه‌ها")}</th><th>{tr("جمع واریزی")}</th><th>سود</th></>} renderRow={(x:any)=><tr key={x.owner}><td>{x.owner}</td><td>{formatNumber(x.case_count)}</td><td>{money(x.expenses_rial)}</td><td>{money(x.receipts_rial)}</td><td className={x.profit_rial < 0 ? 'amount-due' : undefined}>{signedMoney(x.profit_rial)}</td></tr>} />:<EmptyState title="داده‌ای برای گزارش وجود ندارد" text="پس از ثبت پرونده، هزینه و واریزی، سود هر صاحب بار اینجا نمایش داده می‌شود."/>}</div>
-    <div className="panel"><div className="panel-head"><div><h2>{tr("هزینه‌های فاقد سند اجباری")}</h2><p>مواردی که پیش از آماده‌سازی حسابداری باید تکمیل شوند.</p></div><b>{formatNumber(incomplete.length)} مورد</b></div>{incomplete.length?<VirtualTable rows={incomplete} rowKey={(x:any) => x.expense_id} colSpan={3} ariaLabel={tr('هزینه‌های فاقد سند اجباری')} columns={<><th>{tr("پرونده")}</th><th>{tr("هزینه")}</th><th>مبلغ</th></>} renderRow={(x:any)=><tr key={x.expense_id}><td>{x.case_number}</td><td>{x.category}</td><td>{money(x.amount_rial)}</td></tr>} />:<p className="muted">مورد ناقصی در محدوده قابل مشاهده وجود ندارد.</p>}</div>
+    <div className="panel"><div className="panel-head"><div><h2>{tr("سود صاحب بار")}</h2><p>{tr("جمع واریزی‌ها منهای جمع هزینه‌ها برای هر صاحب بار")}</p></div><b className={totalProfit < 0 ? 'amount-due' : undefined}><span className="muted">جمع سود: </span>{signedMoney(totalProfit)}</b></div><div className="inline-actions report-actions"><button className="secondary" type="button" onClick={downloadOwnerProfitPdf}>خروجی PDF سود صاحب بار</button></div>{profitRows.length?<VirtualTable rows={profitRows} rowKey={(x:any) => x.owner} className="profit-table" colSpan={5} ariaLabel={tr('سود صاحب بار')} columns={<><th>{tr("صاحب بار")}</th><th>{tr("تعداد پرونده")}</th><th>{tr("جمع هزینه‌ها")}</th><th>{tr("جمع واریزی")}</th><th>سود</th></>} renderRow={(x:any)=><tr key={x.owner}><td>{x.owner}</td><td>{formatNumber(x.case_count)}</td><td>{money(x.expenses_rial)}</td><td>{money(x.receipts_rial)}</td><td className={x.profit_rial < 0 ? 'amount-due' : undefined}>{signedMoney(x.profit_rial)}</td></tr>} />:<EmptyState title="داده‌ای برای گزارش وجود ندارد" text="پس از ثبت پرونده، هزینه و واریزی، سود هر صاحب بار اینجا نمایش داده می‌شود."/>}</div>
+    <div className="panel"><div className="panel-head"><div><h2>{tr("هزینه‌های فاقد سند اجباری")}</h2><p>مواردی که پیش از آماده‌سازی حسابداری باید تکمیل شوند.</p></div><b>{formatNumber(incomplete.length)} مورد</b></div><div className="inline-actions report-actions"><button className="secondary" type="button" onClick={downloadIncompletePdf}>خروجی PDF هزینه‌های فاقد سند</button></div>{incomplete.length?<VirtualTable rows={incomplete} rowKey={(x:any) => x.expense_id} colSpan={3} ariaLabel={tr('هزینه‌های فاقد سند اجباری')} columns={<><th>{tr("پرونده")}</th><th>{tr("هزینه")}</th><th>مبلغ</th></>} renderRow={(x:any)=><tr key={x.expense_id}><td>{x.case_number}</td><td>{x.category}</td><td>{money(x.amount_rial)}</td></tr>} />:<p className="muted">مورد ناقصی در محدوده قابل مشاهده وجود ندارد.</p>}</div>
   </section>;
 }
 export default ReportsPage;

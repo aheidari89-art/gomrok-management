@@ -3,10 +3,10 @@ import { v4 as uuid } from 'uuid';
 import { api, getApiBase, hasToken, login, logout, setApiBase, serverReachable, probeServer, setSessionUser, onSessionExpired, fetchMode, localSignIn, getRefreshToken, signInWithRefreshToken, fetchSystems, getSystemSlug, getActiveSystem, type AppMode, type SystemInfo } from './services/api';
 import { saveOfflineCredential, verifyOfflineLogin, offlineSessionUser } from './services/offlineAuth';
 import { biometricAvailable, biometricEnrolled, disableBiometric, refreshStoredBiometricToken, unlockWithBiometric } from './services/biometric';
-import { formatJalaliDate, jalaliDateTimeToIso, jalaliDateToIsoRange, currentTimeInZone, formatJalaliDateTime, tehranDateKey, timeInZone, stampedFileName, fileStamp as fileStampNow } from './services/date';
+import { formatJalaliDate, jalaliDateTimeToIso, jalaliDateToIsoRange, currentTimeInZone, tehranDateKey, timeInZone, stampedFileName, fileStamp as fileStampNow } from './services/date';
 import type { CaseBreakdownReport, CaseProfitReport, DashboardCard, DashboardReport, DataHealthReport, FollowUpFields, ReceivablesAging } from './types';
 import { standardizeImage } from './services/image';
-import { parseIranPlate, plateText } from './services/plate';
+import { plateText } from './services/plate';
 import { PlateInput, PlateView } from './Plate';
 import { caseActions, caseNextStep } from './services/caseActions';
 import { type ModuleRules, canSeeModule, loadModuleRules, fetchModuleRules } from './services/modules';
@@ -27,7 +27,7 @@ import { ReceiptForm } from './receipts/ReceiptForm';
 import { ReceiptEditForm } from './receipts/ReceiptEditForm';
 import { receiptTypeNames, type ReceiptPayload } from './receipts/receiptPayload';
 import { optionalNumber, optionalText } from './services/form';
-import { blank, esc, printHtmlDocument } from './services/print';
+import { blank, esc, plateHtml, printHtmlDocument, standardPrintDocument } from './services/print';
 import { VirtualTable } from './components/VirtualTable';
 
 // Pages are split into separate chunks and load on first visit.
@@ -931,41 +931,15 @@ function printCaseSummary(c: TruckCase, docs: any[]) {
   const balance = caseBalance(c);
   const rows = expenses.map(e => `<tr><td>${esc(e.category_name)}${e.description ? ` <small>(${esc(e.description)})</small>` : ''}</td><td>${e.expense_type === 'FIXED' ? 'ثابت' : 'متغیر'}</td><td>${esc(dateText(e.occurred_at))}</td><td>${esc(money(e.amount_rial))}</td></tr>`).join('');
   const docList = docs.length ? docs.map(d => `<li><bdi dir="ltr">${esc(d.filename || d.original_name || 'سند')}</bdi></li>`).join('') : '<li>سندی ثبت نشده است.</li>';
-  // Each plate part is isolated, so the Persian letter and the word ایران do not push the digits out of order.
-  const plate = parseIranPlate(c.tractor_plate);
-  const plateHtml = plate
-    ? [plate.left, plate.letter, plate.middle, '|', 'ایران', plate.code].map((part, i) => i === 3 ? '|' : `<bdi dir="auto">${esc(part)}</bdi>`).join(' ')
-    : esc(c.tractor_plate || '—');
-  const html = `<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8"><title>خلاصه پرونده ${esc(c.case_number)}</title><style>
-    @page{size:A4;margin:14mm}
-    *{box-sizing:border-box}
-    body{font-family:Tahoma,'Segoe UI',sans-serif;font-size:12px;color:#111;margin:0}
-    h1{font-size:18px;margin:0 0 2px} h2{font-size:13px;margin:16px 0 6px;border-bottom:1px solid #999;padding-bottom:3px;page-break-after:avoid}
-    .head{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:10px}
-    .head small{color:#555}
-    .grid{display:grid;grid-template-columns:1fr 1fr;gap:4px 18px;margin-top:8px}
-    .grid div{min-width:0} .grid div b{font-weight:700;overflow-wrap:anywhere} .grid div span{color:#555}
-    table{width:100%;border-collapse:collapse;margin-top:4px}
-    th,td{border:1px solid #999;padding:4px 6px;text-align:right;vertical-align:top;overflow-wrap:break-word}
-    th{background:#eee;font-weight:700}
-    thead{display:table-header-group} tr{page-break-inside:avoid}
-    th:nth-child(2),td:nth-child(2),th:nth-child(3),td:nth-child(3),th:last-child,td:last-child{white-space:nowrap}
-    td:last-child,th:last-child{direction:ltr;text-align:left}
-    .totals{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:8px;page-break-inside:avoid}
-    .totals span{white-space:nowrap}
-    .due{color:#b00020;font-weight:700}
-    ul{margin:4px 0;padding-right:18px} li{overflow-wrap:anywhere}
-    .sign{margin-top:28px;display:flex;justify-content:space-between;color:#555;page-break-inside:avoid}
-  </style></head><body>
-  <div class="head"><div><h1>خلاصه پرونده ${esc(c.case_number)}</h1><small>سامانه جامع مدیریت عملیات گمرکی</small></div><div><small>تاریخ چاپ: ${esc(formatJalaliDateTime(new Date().toISOString()))}</small><br><small>وضعیت: ${esc(statusNames[c.status] || c.status)}</small></div></div>
+  const html = standardPrintDocument(`خلاصه پرونده ${c.case_number}`, `
   <div class="grid">
-    <div><span>پلاک کشنده: </span><b dir="ltr">${plateHtml}</b></div>
+    <div><span>پلاک کشنده: </span><b>${plateHtml(c.tractor_plate)}</b></div>
     <div><span>تاریخ ورود: </span><b>${esc(dateText(c.entry_at))}</b></div>
     <div><span>راننده: </span><b>${blank(c.driver?.full_name)}</b></div>
     <div><span>موبایل راننده: </span><b dir="ltr">${blank(c.driver?.mobile)}</b></div>
     <div><span>صاحب بار: </span><b>${blank(c.cargo_owner?.name)}</b></div>
     <div><span>موبایل صاحب بار: </span><b dir="ltr">${blank(c.cargo_owner?.mobile)}</b></div>
-    <div><span>شماره اظهارنامه: </span><b>${blank(c.declaration_number)}</b></div>
+    <div><span>شماره اظهارنامه: </span><b><bdi dir="ltr">${blank(c.declaration_number)}</bdi></b></div>
     <div><span>شرح کالا: </span><b>${blank(c.cargo_description)}</b></div>
     <div style="grid-column:1/-1"><span>توضیحات: </span><b>${blank(c.notes)}</b></div>
   </div>
@@ -974,7 +948,9 @@ function printCaseSummary(c: TruckCase, docs: any[]) {
   <div class="totals"><span>ثابت: <b>${esc(money(fixed))}</b></span><span>متغیر: <b>${esc(money(variable))}</b></span><span>جمع هزینه‌ها: <b>${esc(money(total))}</b></span><span>جمع واریزی: <b>${esc(money(receipts))}</b></span><span class="${balance > 0 ? 'due' : ''}">مانده: <b>${balance < 0 ? `<bdi dir="ltr">${esc(formatNumber(balance))}</bdi> ریال` : esc(money(balance))}</b></span></div>
   <h2>مدارک و تصاویر (${formatNumber(docs.length)} سند)</h2><ul>${docList}</ul>
   <div class="sign"><span>امضای ثبت‌کننده: ............................</span><span>امضای حسابداری: ............................</span></div>
-  </body></html>`;
+  `, {
+    meta: [`وضعیت: ${esc(statusNames[c.status] || c.status)}`],
+  });
   printHtmlDocument(trHtml(html), tr('چاپ خلاصه پرونده ممکن نشد.'));
 }
 
